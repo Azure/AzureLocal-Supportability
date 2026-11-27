@@ -9,6 +9,7 @@ This is a public repository for all of Azure Local Troubleshooting guides (TSGs)
 - [Language assistance guidelines](#language-assistance-guidelines)
 - [PowerShell code guidelines](#powershell-code-guidelines)
   - [Describing step impact](#describing-step-impact)
+  - [Steps that need a person](#steps-that-need-a-person)
 - [Link guidelines](#link-guidelines)
 - [New file guidelines](#new-file-guidelines)
 
@@ -71,6 +72,7 @@ Format each review comment with:
 - [ ] Resolution steps are distinct from diagnostic steps
 - [ ] State-changing steps describe their impact with a `**Changes:**` line, plus `**Plan for:**` or a `> [!WARNING]` callout when needed, and no `[LOW RISK]`, `[MEDIUM RISK]`, or `[READ-ONLY]` label (see [Describing step impact](#describing-step-impact))
 - [ ] Preconditions, workload impact, rollback, and escalation criteria are explicit
+- [ ] A step that needs a person, such as a physical or off-machine action or an owner's decision, starts with `**Operator action.**` or `**Stop here and confirm.**` and is followed by a read-only check or a "Done when" sentence (see [Steps that need a person](#steps-that-need-a-person))
 - [ ] Verification steps confirm issue resolution
 - [ ] PowerShell code follows safety guidelines
 - [ ] Causal claims are framed as evidence-backed contributing factors
@@ -88,6 +90,7 @@ Use the administrator-surface states consistently:
 - [ ] Numbered step-by-step instructions
 - [ ] Each step has a single, clear action
 - [ ] Each state-changing step includes a `**Changes:**` statement, workload impact, expected result, and rollback
+- [ ] A step that needs a person starts with `**Operator action.**` or `**Stop here and confirm.**` and is followed by a read-only check or a "Done when" sentence (see [Steps that need a person](#steps-that-need-a-person))
 - [ ] Verification steps follow configuration changes
 - [ ] Expected outcomes are clearly documented
 - [ ] Alternative approaches mentioned where applicable
@@ -171,6 +174,45 @@ Readers want to know what a step changes, not a threat rating. Describe impact i
 Use the word "risk" in a label only for `[HIGH RISK]`. Do not add `[LOW RISK]`, `[MEDIUM RISK]`, or `[READ-ONLY]` labels to new or edited steps. These statements replace those labels only. Every state-changing step still needs its pre-check, expected result, stop condition, rollback, verification, required privilege, maintenance gate, and escalation path.
 
 Existing articles that still use the older bracketed labels, such as `[READ-ONLY]`, `[LOW RISK]`, or `[MEDIUM RISK]`, are acceptable and are not required to change. Do not flag them or block a pull request on them.
+
+### Steps that need a person
+
+Some steps can't be completed from a PowerShell session on the machine. They need a physical or
+off-machine action, such as using the BMC, power, cabling, a firewall appliance, or the Azure portal,
+or a decision that a named owner must make before the next step. Mark each of these steps the same
+way, so that anyone following the steps in order knows where a person has to act and how to tell
+that the action worked:
+
+1. Put the action in its own paragraph that starts with one of these bold lead-ins:
+   - `**Operator action.**` for a physical or off-machine action.
+   - `**Stop here and confirm.**` for a decision that a named owner must make before the next step.
+
+   Start a paragraph with the lead-in, or make it the first text of a top-level numbered step.
+   Don't use it inside a bulleted or nested list item, a table, a block quote, a code block, or a
+   heading.
+2. In the same paragraph, say who acts and what done looks like.
+3. Follow the paragraph with a read-only check block that prints a fixed result when the action
+   worked, and name that result in the paragraph, for example `FILES_RELEASED` or `NO-MANUAL-RESTART`.
+   Write the result in capital letters, digits, underscores, and hyphens, starting with a letter and
+   at least three characters long. If no check can run on the machine, end the paragraph with a
+   sentence that starts with "Done when", for example "Done when the BMC shows the machine as
+   powered on."
+4. If the next block needs a value that only the person can supply, keep it as a visible
+   placeholder, such as `<machine-name>`. Don't put a sample value there.
+5. Keep the `**Changes:**` and `**Plan for:**` lines on state-changing steps.
+
+Example:
+
+````markdown
+**Operator action.** On the machine's BMC, power the machine on. Then run the check below on a
+running machine in the cluster; it prints `ALL-NODES-UP` when every machine is back in the cluster.
+
+```powershell
+if (@(Get-ClusterNode | Where-Object { $_.State -ne 'Up' }).Count -eq 0) { 'ALL-NODES-UP' } else { 'NODE-NOT-UP' }
+```
+
+Continue only when the check prints `ALL-NODES-UP`.
+````
 
 ## Link Guidelines
 - Check for broken internal links and references

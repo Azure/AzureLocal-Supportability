@@ -306,6 +306,24 @@ Use this compact set when the article needs a decision owner, customer context, 
 | Escalation path | <who to contact and what evidence to include> |
 ```
 
+### Step that needs a person
+
+Use one of these lead-ins when a step needs a physical or off-machine action, or a decision by a
+named owner. The full rules are in
+[Steps that need a person](../../.github/copilot-instructions.md#steps-that-need-a-person).
+
+````markdown
+**Operator action.** <Who acts> <does what, and where>. Then run the check below; it prints `<RESULT>` when the action worked.
+
+```powershell
+# Read-only check. Prints <RESULT> when the action worked.
+```
+
+Continue only when the check prints `<RESULT>`.
+
+**Stop here and confirm.** <Named owner> confirms <the decision> before the next step. Done when <how the confirmation is recorded>.
+````
+
 ---
 
 ## Worked safe-action and rollout snippets
