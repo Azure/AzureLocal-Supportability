@@ -189,7 +189,8 @@ that the action worked:
 
    Start a paragraph with the lead-in, or make it the first text of a top-level numbered step.
    Don't use it inside a bulleted or nested list item, a table, a block quote, a code block, or a
-   heading.
+   heading. Use the lead-ins in the sections that fix the problem, roll it back, retry, or work
+   around it, and in the procedure sections of a how-to guide.
 2. In the same paragraph, say who acts and what done looks like.
 3. Follow the paragraph with a read-only check block that prints a fixed result when the action
    worked, and name that result in the paragraph, for example `FILES_RELEASED` or `NO-MANUAL-RESTART`.
