@@ -196,7 +196,7 @@ interface Vlan7
   mtu 9216
   ip address 10.101.176.2/24
   hsrp 7
-    ip 100.101.176.1
+    ip 10.101.176.1
 
 interface Vlan201
   description Compute
@@ -204,7 +204,7 @@ interface Vlan201
   mtu 9216
   ip address 10.101.177.2/24
   hsrp 201
-    ip 100.101.177.1
+    ip 10.101.177.1
 
 interface Ethernet1/1-3
   description To_Azure_Local_Host_FullyConverged
@@ -234,7 +234,7 @@ interface Vlan7
   mtu 9216
   ip address 10.101.176.3/24
   hsrp 7
-    ip 100.101.176.1
+    ip 10.101.176.1
 
 interface Vlan201
   description Compute
@@ -242,7 +242,7 @@ interface Vlan201
   mtu 9216
   ip address 10.101.177.3/24
   hsrp 201
-    ip 100.101.177.1
+    ip 10.101.177.1
 
 interface Ethernet1/1-3
   description To_Azure_Local_Host_FullyConverged
@@ -333,11 +333,11 @@ Host4      c$        Administrator Administrator 3.1.1   2
 Verify Top-of-Rack switch configuration and MAC address learning to ensure proper connectivity.
 
 > [!NOTE]
-> With Switch Embedded Teaming (SET), storage VLAN traffic load balancing is dynamic. MAC addresses for VLANs 711 and 712 may appear on different ToR switches or ports depending on active traffic patterns and SET's load distribution. You may need to generate storage traffic to observe MAC learning.
+> With one storage VLAN per ToR, MAC addresses for storage VLAN 711 are learned only on TOR-A, and MAC addresses for storage VLAN 712 only on TOR-B, on the ports that connect the hosts. You may need to generate storage traffic to observe MAC learning.
 
 **Step 1: Verify VLAN Configuration**
 
-Confirm that storage VLANs 711 and 712 are allowed on the trunk to the host:
+Confirm that each ToR's trunk to the host has native VLAN 7 and allows VLANs 7 and 201 plus that ToR's storage VLAN (711 on TOR-A, 712 on TOR-B):
 
 ```console
 # Verify VLANs are allowed on the interface trunk
@@ -346,17 +346,28 @@ TOR-A# show interface ethernet 1/3 trunk
 Port          Native  Status        Port
               Vlan                  Channel
 ---------------------------------------------------------------------------
-Eth1/3        1       trunking      --
+Eth1/3        7       trunking      --
 
 Port          Vlans Allowed on Trunk
 ---------------------------------------------------------------------------
-Eth1/3        1,7,711-712
+Eth1/3        7,201,711
+
+TOR-B# show interface ethernet 1/3 trunk
+
+Port          Native  Status        Port
+              Vlan                  Channel
+---------------------------------------------------------------------------
+Eth1/3        7       trunking      --
+
+Port          Vlans Allowed on Trunk
+---------------------------------------------------------------------------
+Eth1/3        7,201,712
 
 ```
 
 **Step 2: Verify MAC Address Learning**
 
-Check MAC address table entries for storage VLANs. The example below shows one possible state - actual results will vary based on active traffic and SET load balancing decisions:
+Check the MAC address table for each ToR's storage VLAN: VLAN 711 on TOR-A and VLAN 712 on TOR-B. The example below shows the two storage adapters of Host3 from the host validation above; which hosts appear depends on active storage traffic:
 
 ```console
 # Check per-VLAN MAC table entries across the ToR
@@ -369,7 +380,7 @@ Legend:
 ---------+-----------------+--------+---------+------+----+------------------
 *  711     0200.0000.0106   dynamic  0         F      F    Eth1/3
 
-TOR-A# show mac address-table vlan 712
+TOR-B# show mac address-table vlan 712
 Legend:
         * - primary entry, G - Gateway MAC, (R) - Routed MAC, O - Overlay MAC
         age - seconds since last seen,+ - primary entry using vPC Peer-Link,
@@ -381,9 +392,9 @@ Legend:
 ```
 
 **Expected Results:**
-- VLANs 711 and 712 must be allowed on the trunk interface
-- MAC addresses for storage VLANs should be learned on the ToR switches when storage traffic is active
-- Due to SET load balancing, MAC addresses may appear on either ToR switch and on different ports depending on traffic distribution
+- Each ToR's host trunks have native VLAN 7 and allow VLANs 7 and 201 plus that ToR's own storage VLAN: 711 on TOR-A, 712 on TOR-B
+- MAC addresses for VLAN 711 are learned only on TOR-A, and MAC addresses for VLAN 712 only on TOR-B, on the ports that connect the hosts, when storage traffic is active
+- If you use the optional design that configures both storage VLANs on both ToR switches (see the FAQ), each trunk allows both 711 and 712
 - If no MACs are visible for a VLAN, generate storage traffic (e.g., copy files between cluster nodes) and recheck
 
 ## Quality of Service (QoS)
