@@ -73,7 +73,8 @@ $dnsServer = "<dns-server-ip>"
 
 foreach ($node in $nodes) {
     $fqdn = "$node.$domainFqdn"
-    $result = Resolve-DnsName -Name $fqdn -Type A -Server $dnsServer -ErrorAction SilentlyContinue
+    $result = Resolve-DnsName -Name $fqdn -Type A -Server $dnsServer -ErrorAction SilentlyContinue |
+        Where-Object { $_.Type -eq 'A' }
     if ($result) {
         Write-Host "[OK]      $fqdn -> $($result.IPAddress -join ', ')" -ForegroundColor Green
     }
@@ -112,7 +113,8 @@ Start-Sleep -Seconds 30
 ```powershell
 foreach ($node in $affectedNodes) {
     $fqdn = "$node.$domainFqdn"
-    $result = Resolve-DnsName -Name $fqdn -Type A -Server $dnsServer -ErrorAction SilentlyContinue
+    $result = Resolve-DnsName -Name $fqdn -Type A -Server $dnsServer -ErrorAction SilentlyContinue |
+        Where-Object { $_.Type -eq 'A' }
     if ($result) {
         Write-Host "[FIXED]   $fqdn -> $($result.IPAddress -join ', ')" -ForegroundColor Green
     }
