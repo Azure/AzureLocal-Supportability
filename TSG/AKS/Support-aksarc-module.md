@@ -145,7 +145,7 @@ try {
     $scheduled = @($updates | Where-Object { [string]$_.State -eq 'ScheduledToInstall' })
     $schedules = @()
     if (Get-Command Get-SolutionUpdateSchedule -ErrorAction SilentlyContinue) {
-        $schedules = @(Get-SolutionUpdateSchedule -ErrorAction Stop | Where-Object { [string]$_.State -in 'Pending', 'Triggering' })
+        $schedules = @(Get-SolutionUpdateSchedule -ErrorAction Stop | Where-Object { [string]$_.State -in 'Pending', 'NotReady', 'Triggering' })
     }
     $starting = @($schedules | Where-Object { [string]$_.State -eq 'Triggering' })
     if ($running.Count -gt 0 -or $starting.Count -gt 0) {
@@ -167,7 +167,7 @@ try {
 ```
 
 - `NO-UPDATE-IN-PROGRESS`: no solution update is running or scheduled. Continue with the next check.
-- `UPDATE-SCHEDULED`: a solution update is scheduled, and it starts by itself at its start time without anyone running a command. The lines after it name the update and its start time. If it would start before you finish everything in this section, including the owner's review and the command in [If the fix would remove VMs](#if-the-fix-would-remove-vms), don't run anything else in this section. Wait until the update finishes or fails, and then run the test in [Test for known issues](#test-for-known-issues) again. Continue with the next check only if the start time leaves enough time to finish.
+- `UPDATE-SCHEDULED`: a solution update is scheduled, and it starts by itself without anyone running a command. The lines after it name the update and its start time. The update starts at the time shown, or as soon as it can be installed again if that is later, up to 2 hours after the time shown. If it would start before you finish everything in this section, including the owner's review and the command in [If the fix would remove VMs](#if-the-fix-would-remove-vms), don't run anything else in this section. Wait until the update finishes or fails, and then run the test in [Test for known issues](#test-for-known-issues) again. Continue with the next check only if the start time leaves enough time to finish.
 - `UPDATE-IN-PROGRESS`: the lines after it name the update and its state. Don't run anything else in this section. Wait until the update finishes or fails, and then run the test in [Test for known issues](#test-for-known-issues) again: a result from while the update ran, such as `Validate MOC Powershell Not Stuck in Updating` failing, can be wrong.
 - `UPDATE-CHECK-ERROR`: the state of the solution updates or their schedules couldn't be read. Don't run anything else in this section. Run this check again in a few minutes. If it keeps failing, contact Microsoft Support.
 
