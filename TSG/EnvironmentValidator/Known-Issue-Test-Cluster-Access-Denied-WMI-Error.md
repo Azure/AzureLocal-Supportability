@@ -73,7 +73,8 @@ $dnsServer = "<dns-server-ip>"
 
 foreach ($node in $nodes) {
     $fqdn = "$node.$domainFqdn"
-    $result = Resolve-DnsName -Name $fqdn -Type A -Server $dnsServer -ErrorAction SilentlyContinue
+    $result = Resolve-DnsName -Name $fqdn -Type A -Server $dnsServer -ErrorAction SilentlyContinue |
+        Where-Object { $_.Type -eq 'A' }
     if ($result) {
         Write-Host "[OK]      $fqdn -> $($result.IPAddress -join ', ')" -ForegroundColor Green
     }
@@ -83,7 +84,9 @@ foreach ($node in $nodes) {
 }
 ```
 
-If all nodes resolve successfully, DNS is not the cause. Contact Microsoft Support for further assistance.
+If all nodes resolve successfully, DNS is not the cause. The same error messages also appear in
+[Known Issue: Test-Cluster Administrative Privileges Failure During Deployment](Known-Issue-Test-Cluster-Administrative-Privileges-Failure.md),
+so check that article next. If neither applies, contact Microsoft Support.
 
 ### Step 2: Register DNS on each affected node
 
@@ -105,20 +108,30 @@ Write-Host "Waiting 30 seconds for DNS propagation..." -ForegroundColor Yellow
 Start-Sleep -Seconds 30
 ```
 
+A node that has no A record may not be reachable by name, so `Invoke-Command` can fail for it. In that case,
+sign in to the node directly (its console, its BMC remote console, or Remote Desktop to its IP address),
+run `ipconfig /registerdns` there, wait 30 seconds, and then continue with Step 3.
+
 ### Step 3: Verify the DNS records now exist
 
 ```powershell
 foreach ($node in $affectedNodes) {
     $fqdn = "$node.$domainFqdn"
-    $result = Resolve-DnsName -Name $fqdn -Type A -Server $dnsServer -ErrorAction SilentlyContinue
+    $result = Resolve-DnsName -Name $fqdn -Type A -Server $dnsServer -ErrorAction SilentlyContinue |
+        Where-Object { $_.Type -eq 'A' }
     if ($result) {
         Write-Host "[FIXED]   $fqdn -> $($result.IPAddress -join ', ')" -ForegroundColor Green
     }
     else {
-        Write-Host "[MISSING] $fqdn - see Step 4" -ForegroundColor Red
+        Write-Host "[MISSING] $fqdn - still missing, do not resume yet" -ForegroundColor Red
     }
 }
 ```
+
+If a record is still missing, do not resume the deployment: cluster validation fails again. Ask the
+Active Directory or DNS administrator to check why the node cannot register its record in the
+zone, for example the zone's secure dynamic update setting or the permissions on an existing
+record for that name. When Step 3 shows every record, continue with Step 4.
 
 ### Step 4: Resume deployment
 
