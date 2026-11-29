@@ -108,6 +108,10 @@ Write-Host "Waiting 30 seconds for DNS propagation..." -ForegroundColor Yellow
 Start-Sleep -Seconds 30
 ```
 
+A node that has no A record may not be reachable by name, so `Invoke-Command` can fail for it. In that case,
+sign in to the node directly (its console, its BMC remote console, or Remote Desktop to its IP address),
+run `ipconfig /registerdns` there, wait 30 seconds, and then continue with Step 3.
+
 ### Step 3: Verify the DNS records now exist
 
 ```powershell
