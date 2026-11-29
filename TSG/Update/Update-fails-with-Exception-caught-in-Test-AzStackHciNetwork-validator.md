@@ -34,7 +34,7 @@ You will see below failed action plan instance(s)
 Check Update readiness           Failed 5/29/2025 11:54:27 PM 5/30/2025 12:50:25 AM 00000000-0000-0000-0000-000000000001
 Check System Update readiness    Failed 5/30/2025 7:14:26 PM  5/30/2025 7:22:29 PM  00000000-0000-0000-0000-000000000002
 ```
-* Start-MonitoringActionPlanInstanceToComplete -ationPlanInstanceID <ACTION PLAN ID GOT FROM ABOVE FAILED "Check Update readiness">
+* Start-MonitoringActionPlanInstanceToComplete -actionPlanInstanceID <ACTION PLAN ID GOT FROM ABOVE FAILED "Check Update readiness">
 You could see below error information:
 ```
 Error Details:

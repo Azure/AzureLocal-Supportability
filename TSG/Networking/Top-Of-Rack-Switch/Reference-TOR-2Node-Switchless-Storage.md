@@ -45,7 +45,7 @@
 ## Example Device
 
 - **Make**: Cisco
-- **Model**: Nexus 98180YC-FX
+- **Model**: Nexus 93180YC-FX
 - **Firmware**: 10.3(4a)
 
 ## Scope
@@ -186,7 +186,7 @@ interface Vlan7
   hsrp version 2
   hsrp 7
     priority 150 forwarding-threshold lower 1 upper 150
-    ip 100.101.176.1
+    ip 10.101.176.1
 !
 interface Vlan8
   description Compute
@@ -198,7 +198,7 @@ interface Vlan8
   hsrp version 2
   hsrp 8
     priority 150 forwarding-threshold lower 1 upper 150
-    ip 100.101.177.1
+    ip 10.101.177.1
 ```
 
 ### Host Side Configuration
@@ -282,7 +282,7 @@ spanning-tree mst configuration
 
 vpc domain 1
   role priority 1
-  peer-keepalive destination 10.100.19.18 source 10.100.19.17 vrf default
+  peer-keepalive destination 10.10.19.18 source 10.10.19.17 vrf default
   delay restore 150
   peer-gateway
   auto-recovery
@@ -499,7 +499,7 @@ This approach is particularly useful in environments where dynamic routing proto
 **Cisco Nexus 93180YC-FX Configuration:**
 
 ```console
-  ip route 10.101.177.226/32 10.68.239.0/24
+  ip route 10.68.239.0/24 10.101.177.226
 ```
 
 ## Reference Documents
