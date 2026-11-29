@@ -45,12 +45,103 @@ A table mapping rule names to rule GUIDs is also available [here](https://learn.
 
 ## Mitigation Details
 
-1. Modify the rule from block (value 1) to audit (value 2) to prevent it from blocking Azure Local Solution Update installer with this powershell command:
+The fix depends on your Azure Local version. To find it, run this command on any node and read the second number in `CurrentVersion` (for example, `2610` in a version that starts with `12.2610`). For more information, see [Verify the installation](https://learn.microsoft.com/azure/azure-local/update/update-via-powershell-23h2#step-8-verify-the-installation).
+
+```powershell
+Get-SolutionUpdateEnvironment | Format-Table State, CurrentVersion
+```
+
+- Version 2609 and earlier: follow [Version 2609 and earlier](#version-2609-and-earlier).
+- Version 2610 and later: follow [Version 2610 and later](#version-2610-and-later).
+
+### Version 2609 and earlier
+
+1. On every node in the cluster, modify the rule from block (value 1) to audit (value 2) to prevent it from blocking Azure Local Solution Update installer with this powershell command. The command changes only the node you run it on, and the CAU run installs updates on every node, so any node you skip still blocks the installer:
 
 ```
 Set-OSConfigDesiredConfiguration -Scenario Defender/Antivirus -Setting ASRBlockProcessCreationFromPSExecAndWMICommands -Value "2"
 ```
 2. There are other places that this rule can be enabled, such as [Group policy (GP)](https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#group-policy "https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#group-policy"), [Mobile Device Management (MDM)](https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#mdm "https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#mdm"), and [Microsoft Configuration Manager](https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#microsoft-configuration-manager "https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#microsoft-configuration-manager").  You may need to explore these configurations and modify the rule there as well to avoid them overwriting the Azure Local security baseline setting configured in step 1.
+
+### Version 2610 and later
+
+Starting with version 2610, this rule is one of the [settings you can't customize](https://learn.microsoft.com/azure/azure-local/manage/manage-secure-baseline#settings-you-cant-customize). `Set-AzsSecurity` rejects a new value for it, and on versions 2610 and 2611 it also refuses to reset it with `-Default`. Changing it any other way, including with `Set-OSConfigDesiredConfiguration`, Group Policy or the registry, isn't supported. The baseline value is Audit (value 2), so a node that has the rule in Block mode got that value from a source outside Azure Local, such as Group Policy, Mobile Device Management (MDM), Microsoft Defender for Endpoint or Microsoft Configuration Manager.
+
+1. Check the rule on every node: the value Defender applies, whether drift control is on, and whether a Group Policy object (GPO) sets the rule. Run this from one node. It only reads settings:
+
+```powershell
+$ruleId = 'd1e49aac-8f56-4280-b9ba-993a6d77406c'
+$nodes = (Get-ClusterNode).Name
+Invoke-Command -ComputerName $nodes -ArgumentList $ruleId -ScriptBlock {
+    param($ruleId)
+    $pref = Get-MpPreference -ErrorAction Stop
+    $ids = @($pref.AttackSurfaceReductionRules_Ids)
+    $actions = @($pref.AttackSurfaceReductionRules_Actions)
+    $action = 'Not configured'
+    for ($i = 0; $i -lt $ids.Count; $i++) {
+        if ($ids[$i] -eq $ruleId) {
+            switch ([int]$actions[$i]) {
+                0 { $action = 'Disabled (0)' }
+                1 { $action = 'Block (1)' }
+                2 { $action = 'Audit (2)' }
+                6 { $action = 'Warn (6)' }
+                default { $action = "Other ($($actions[$i]))" }
+            }
+        }
+    }
+    try {
+        Import-Module AzureStackOSConfigAgent -ErrorAction Stop 3>$null 4>$null
+        $drift = Get-AzsSecurity -FeatureName DriftControl -Local 3>$null 4>$null
+        $driftControl = if ($null -eq $drift) { 'Unknown' } else { [string]$drift }
+    }
+    catch {
+        $driftControl = "Unknown: $($_.Exception.Message)"
+    }
+    try {
+        $gpoNames = @{}
+        Get-CimInstance -Namespace 'root\rsop\computer' -ClassName 'RSOP_GPO' -ErrorAction Stop | ForEach-Object { $gpoNames[$_.id] = $_.name }
+        $gpoRows = @(Get-CimInstance -Namespace 'root\rsop\computer' -ClassName 'RSOP_RegistryPolicySetting' -Filter "RegistryKey = 'Software\\Policies\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard\\ASR\\Rules'" -ErrorAction Stop |
+            Where-Object { $_.ValueName -eq $ruleId -and $_.Precedence -eq 1 })
+        $groupPolicy = 'None'
+        if ($gpoRows.Count -gt 0) {
+            $groupPolicy = ($gpoRows | ForEach-Object {
+                $name = if ($gpoNames.ContainsKey($_.GPOID)) { $gpoNames[$_.GPOID] } else { $_.GPOID }
+                $value = ([System.Text.Encoding]::Unicode.GetString([byte[]]$_.Value)).Trim([char]0)
+                "$($name): $value"
+            }) -join '; '
+        }
+    }
+    catch {
+        $groupPolicy = "Unknown: $($_.Exception.Message)"
+    }
+    [pscustomobject]@{ Node = $env:COMPUTERNAME; RuleAction = $action; DriftControl = $driftControl; GroupPolicy = $groupPolicy }
+} | Select-Object Node, RuleAction, DriftControl, GroupPolicy | Format-List
+```
+
+Read the result like this:
+
+- **RuleAction** is the value Defender applies on the node now. **GroupPolicy** names the GPO that sets this rule on the node and the value it sets, for example `Default Domain Policy: 1`; `None` means no GPO sets it. Settings from MDM, Microsoft Defender for Endpoint and Configuration Manager don't appear in this field, so check those in their own consoles. `Unknown` in either field means the check couldn't read that value on the node; RuleAction is still valid.
+- **DriftControl `True`:** Azure Local keeps this rule's baseline value, Audit (2), in the same registry value that Group Policy writes, and drift control writes it back at its next refresh, within 90 minutes. A GPO that sets Block writes it again the next time it applies, so the rule can switch between the two values: a node can show `Audit (2)` while a GPO still sets `1`, and the update can fail on some attempts and not others. Use the GroupPolicy field, not RuleAction alone, to find the nodes a GPO still targets.
+- **DriftControl `False`:** nothing writes the baseline value back. A node that shows `Block (1)` keeps it for as long as the source applies it, so every update attempt fails the same way. After you remove a GPO in step 2, the rule shows `Not configured` instead of `Audit (2)`, because removing the GPO deletes the value and drift control doesn't restore it.
+
+2. For each node that shows `Block (1)`, or where GroupPolicy names a GPO that sets `1`, remove the Block setting for this rule at the source that sets it: [Group policy (GP)](https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#group-policy), [Mobile Device Management (MDM)](https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#mdm), Microsoft Defender for Endpoint security settings management, or [Microsoft Configuration Manager](https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#microsoft-configuration-manager). If you skip this step, that source applies Block again.
+
+    That source is usually a policy that also applies to other devices, so don't remove Block from the policy itself. Agree the change with the owner of the policy, record its current setting for this rule and its assignments, and then change it only for the Azure Local nodes: exclude the nodes from the assignment that sets Block, or assign the nodes a policy that sets this rule to Audit or Not configured.
+
+    **Changes:** Stops that source from setting this rule to Block on the Azure Local nodes. Once the change reaches the nodes, [drift control](https://learn.microsoft.com/azure/azure-local/concepts/security-features) returns the rule to the baseline value, Audit (value 2), at its next refresh, which can take up to 90 minutes, so this step stops the blocking. If drift control is off, the rule is left `Not configured` instead, which also stops the blocking. The policy doesn't change for any other device.
+
+    **Plan for:** The agreement of the policy owner and your security team, because the rule stops blocking on the Azure Local nodes, and the time the policy takes to reach the nodes, for example the next Group Policy refresh or `gpupdate /force` on each node.
+
+> [!WARNING]
+> This step stops Defender from blocking process creation from PSExec and WMI commands on the Azure Local nodes; where drift control is on, it logs it instead. On a node where drift control is off, the rule is left [Not configured](https://learn.microsoft.com/defender-endpoint/attack-surface-reduction-rules-overview#modes-for-asr-rules), so Defender neither blocks nor logs process creation from PSExec and WMI commands there until drift control is turned back on. On version 2610 and later this can't be undone with a supported method: Audit is the baseline value for this setting, and Block isn't supported.
+
+If the change reaches devices other than the Azure Local nodes, put back the setting and assignments you recorded for those devices. Don't put Block back on the Azure Local nodes: on version 2610 and later it isn't a supported value for this rule, and it blocks the update installer again.
+
+3. After the change from step 2 reaches the nodes, allow up to 90 minutes for drift control to set the rule back to Audit (value 2). Then run the command from step 1 again and confirm that every node shows `Audit (2)`, and that GroupPolicy no longer names a GPO that sets `1`. On a node where DriftControl is `False`, expect `Not configured` instead of `Audit (2)`; the rule no longer blocks there either. In Audit mode Defender logs event ID 1122 instead of blocking, so new event ID 1121 entries for rule ID D1E49AAC-8F56-4280-B9BA-993A6D77406C should stop. Then [resume the update](https://learn.microsoft.com/azure/azure-local/update/update-via-powershell-23h2#step-7-resume-the-update-if-needed).
+
+    If a node still shows `Block (1)`, or GroupPolicy still names a GPO that sets `1`, stop and don't resume the update. A node that still shows Block is usually still in scope of the source from step 2, so check that source again. If the source no longer applies to the node and it still shows Block after 90 minutes, contact Microsoft Support with the output of step 1.
+
+    To return a `Not configured` node to the baseline value, turn drift control back on as described in [Enable drift control](https://learn.microsoft.com/azure/azure-local/manage/manage-secure-baseline#enable-drift-control). Drift control then also sets every other protected setting that changed while it was off back to its baseline value, so agree this with your security team first. You don't need to do it before you resume the update.
 
 ### **Additional Notes**
 More background information on Defender attack surface reduction rules is available [here](https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction "https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction"):
