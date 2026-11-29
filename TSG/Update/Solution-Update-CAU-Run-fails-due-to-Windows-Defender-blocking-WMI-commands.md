@@ -115,13 +115,13 @@ Invoke-Command -ComputerName $nodes -ArgumentList $ruleId -ScriptBlock {
         $groupPolicy = "Unknown: $($_.Exception.Message)"
     }
     [pscustomobject]@{ Node = $env:COMPUTERNAME; RuleAction = $action; DriftControl = $driftControl; GroupPolicy = $groupPolicy }
-} | Select-Object Node, RuleAction, DriftControl, GroupPolicy | Format-Table -Wrap
+} | Select-Object Node, RuleAction, DriftControl, GroupPolicy | Format-List
 ```
 
 Read the result like this:
 
-- **RuleAction** is the value Defender applies on the node now. **GroupPolicy** names the GPO that sets this rule on the node and the value it sets, for example `Default Domain Policy: 1`; `None` means no GPO sets it. Settings from MDM, Microsoft Defender for Endpoint and Configuration Manager don't appear in this column, so check those in their own consoles. `Unknown` in either column means the check couldn't read that value on the node; RuleAction is still valid.
-- **DriftControl `True`:** Azure Local keeps this rule's baseline value, Audit (2), in the same registry value that Group Policy writes, and drift control writes it back at its next refresh, within 90 minutes. A GPO that sets Block writes it again the next time it applies, so the rule can switch between the two values: a node can show `Audit (2)` while a GPO still sets `1`, and the update can fail on some attempts and not others. Use the GroupPolicy column, not RuleAction alone, to find the nodes a GPO still targets.
+- **RuleAction** is the value Defender applies on the node now. **GroupPolicy** names the GPO that sets this rule on the node and the value it sets, for example `Default Domain Policy: 1`; `None` means no GPO sets it. Settings from MDM, Microsoft Defender for Endpoint and Configuration Manager don't appear in this field, so check those in their own consoles. `Unknown` in either field means the check couldn't read that value on the node; RuleAction is still valid.
+- **DriftControl `True`:** Azure Local keeps this rule's baseline value, Audit (2), in the same registry value that Group Policy writes, and drift control writes it back at its next refresh, within 90 minutes. A GPO that sets Block writes it again the next time it applies, so the rule can switch between the two values: a node can show `Audit (2)` while a GPO still sets `1`, and the update can fail on some attempts and not others. Use the GroupPolicy field, not RuleAction alone, to find the nodes a GPO still targets.
 - **DriftControl `False`:** nothing writes the baseline value back. A node that shows `Block (1)` keeps it for as long as the source applies it, so every update attempt fails the same way. After you remove a GPO in step 2, the rule shows `Not configured` instead of `Audit (2)`, because removing the GPO deletes the value and drift control doesn't restore it.
 
 2. For each node that shows `Block (1)`, or where GroupPolicy names a GPO that sets `1`, remove the Block setting for this rule at the source that sets it: [Group policy (GP)](https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#group-policy), [Mobile Device Management (MDM)](https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#mdm), Microsoft Defender for Endpoint security settings management, or [Microsoft Configuration Manager](https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#microsoft-configuration-manager). If you skip this step, that source applies Block again.
@@ -133,7 +133,7 @@ Read the result like this:
     **Plan for:** The agreement of the policy owner and your security team, because the rule stops blocking on the Azure Local nodes, and the time the policy takes to reach the nodes, for example the next Group Policy refresh or `gpupdate /force` on each node.
 
 > [!WARNING]
-> This step stops Defender from blocking process creation from PSExec and WMI commands on the Azure Local nodes; it logs it instead. On version 2610 and later this can't be undone with a supported method: Audit is the baseline value for this setting, and Block isn't supported.
+> This step stops Defender from blocking process creation from PSExec and WMI commands on the Azure Local nodes; where drift control is on, it logs it instead. On a node where drift control is off, the rule is left [Not configured](https://learn.microsoft.com/defender-endpoint/attack-surface-reduction-rules-overview#modes-for-asr-rules), so Defender neither blocks nor logs process creation from PSExec and WMI commands there until drift control is turned back on. On version 2610 and later this can't be undone with a supported method: Audit is the baseline value for this setting, and Block isn't supported.
 
 If the change reaches devices other than the Azure Local nodes, put back the setting and assignments you recorded for those devices. Don't put Block back on the Azure Local nodes: on version 2610 and later it isn't a supported value for this rule, and it blocks the update installer again.
 
