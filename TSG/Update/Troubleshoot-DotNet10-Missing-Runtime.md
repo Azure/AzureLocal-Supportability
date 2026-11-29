@@ -1,19 +1,11 @@
 <!-- tsg-metadata
 {
-  "schema": "azure-local-supportability/tsg-metadata/v1",
+  "schema": "azure-local-supportability/tsg-metadata/v2",
   "document_type": "troubleshoot",
   "products": ["Azure Local lifecycle management using .NET 10"],
   "detector": {
     "type": "command",
     "signal": "dotnet.exe --list-runtimes; Get-Service ECEAgent; Get-ClusterGroup *orch*"
-  },
-  "validation": {
-    "fidelity_level": "L0",
-    "technical_grade": null,
-    "reproduction_substrate": "none",
-    "automation_status": "manual",
-    "last_validated": null,
-    "spec_ref": ""
   }
 }
 -->
@@ -58,19 +50,19 @@ foreach ($node in $nodes) {
             $dotnet = Join-Path $env:ProgramW6432 'dotnet\dotnet.exe'
             $dotnet_exists = Test-Path -LiteralPath $dotnet -PathType Leaf
             if (!$dotnet_exists) {
-                Write-Output "dotnet.exe is missing; issue detected on $env:COMPUTERNAME."
+                Write-Host "dotnet.exe is missing; issue detected on $env:COMPUTERNAME."
                 $foundIssue = $true
             }
 
             $runtimes = @(& $dotnet --list-runtimes)
             if ($dotnet_exists -and -not ($runtimes -match '\s10\.0\.')) {
-                Write-Output "Required .NET 10 runtime is missing; issue detected on $env:COMPUTERNAME."
+                Write-Host "Required .NET 10 runtime is missing; issue detected on $env:COMPUTERNAME."
                 $foundIssue = $true
             }
 
             $service = Get-Service -Name 'ECEAgent'
             if ($service.Status -ne 'Running') {
-                Write-Output "ECEAgent is $($service.Status) on $env:COMPUTERNAME; node could be impacted."
+                Write-Host "ECEAgent is $($service.Status) on $env:COMPUTERNAME; node could be impacted."
                 $foundIssue = $true
             }
 
