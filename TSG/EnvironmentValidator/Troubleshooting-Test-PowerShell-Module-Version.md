@@ -1,19 +1,11 @@
 <!-- tsg-metadata
 {
-  "schema": "azure-local-supportability/tsg-metadata/v1",
+  "schema": "azure-local-supportability/tsg-metadata/v2",
   "document_type": "troubleshoot",
   "products": ["Azure Local"],
   "detector": {
     "type": "envchecker",
     "signal": "AzStackHci_ValidatedRecipe_PowerShellModule_Version"
-  },
-  "validation": {
-    "fidelity_level": "L4",
-    "technical_grade": "A",
-    "reproduction_substrate": "vm",
-    "automation_status": "proven",
-    "last_validated": "2026-11-25",
-    "spec_ref": "AzStackHci_ValidatedRecipe_PowerShellModule_Version"
   }
 }
 -->
@@ -27,10 +19,9 @@
 | Applicable products | Azure Local nodes with the Validated Recipe validator installed |
 | Applicability | Pre-update validation; the automatic remediation path additionally requires `AzureLocalImageModule` and `Remediate-PSModules` |
 | Severity | Critical validator failure; update readiness may be affected |
-| Time and impact | In the lab, the full check, helper repair, and recheck on one node took under 10 minutes; plan for 30 minutes per affected node plus the update retry. Neither remediation path restarts the node or moves virtual machines. Module replacement can interrupt a management operation that is using the module, so remediate in a maintenance window. |
+| Time and impact | Plan for 30 minutes per affected node plus the update retry. Neither remediation path restarts the node or moves virtual machines. Module replacement can interrupt a management operation that is using the module, so remediate in a maintenance window. |
 | Who acts | A local administrator on each affected node. The manual alternative runs only with Microsoft Support guidance. |
 | Execution surface | on-device |
-| Validation | On 2026-11-23, on a lab cluster (solution 12.2701.1004.15, validator 10.2701.0.2017, Windows PowerShell 5.1), the full loop ran with the recipe-aware helper path: baseline PASS; an injected missing module and, separately, a newer gallery module beside the recipe version each produced FAILURE; the image-module import and helper blocks remediated; and the check returned PASS. The manual alternative ran verbatim on the same build with the helper module temporarily moved out of the module path. With `Az.Accounts` 5.5.5 installed and the recipe version 5.5.3 missing, it installed 5.5.3, removed 5.5.5, kept the older 5.5.1, and the check returned PASS. The live run also showed that current Az modules declare their `Az.Accounts` minimum under `ModuleList`, not `RequiredModules`: the previous dependent-module guard removed `Az.Accounts` 5.5.5 while `Az.Storage` 9.8.0 still needed it, after which importing `Az.Storage` failed with `This module requires Az.Accounts version 5.5.5`. The guard now reads both lists and stopped before any change when `Az.KeyVault` 6.6.2 needed `Az.Accounts` 5.5.4. Health-fault clearing was not tested. On 2026-11-24, on the same build, the loop ran again with the system health check started while the module was missing, and each administrator surface was checked; see [Administrator detection surfaces](#administrator-detection-surfaces). Later on 2026-11-24 the dependent-module check in the manual alternative was revised (see [Revision history](#revision-history)). With simulated module folders, not on a cluster, the revised block stopped before any change when another module required an exact `Az.Accounts` version that would be removed, or a minimum or maximum version that no remaining version met, and it continued when every requirement was still met. On a lab node in Windows PowerShell 5.1, the revised check read the installed Az module manifests without reporting any of them, and it reported a scratch module that required exactly `Az.Accounts` 5.5.5. The complete manual block was not run again on a cluster after this revision. The recipe-aware helper loop ran again on the revised article and returned PASS. A further revision added the repository check and the wider dependency check (see [Revision history](#revision-history)). With simulated module folders, not on a cluster, the manual block stopped before any change when a version it would remove was not in the repository, when a dependent module's manifest could not be read or named the module by a file path, and when a dependent module was in another user's `Documents` folder, and it used the repository name in `$ApprovedRepository` for every repository command. In Windows PowerShell 5.1 on a lab node and in PowerShell 7, the dependency check agreed with `Import-Module` in all 54 combinations of exact, minimum, maximum, and wildcard maximum requirements that were tried, and on the lab node it parsed and read the installed Az module manifests without reporting any of them. The complete manual block was not run on a cluster after these revisions. A later 2026-11-24 revision made the manual block one statement and extended its checks (see [Revision history](#revision-history)). With simulated module folders, not on a cluster, it stopped before any change when a dependent module named `Az.Accounts` by a file path beside an ordinary requirement, when a requirement's module GUID matched only a version it would remove, and when a requirement was met only by recipe version `5.5.3.0`, which equals the installed `5.5.3` and is therefore not installed again; it stopped without removing anything when the version that installation actually added did not meet a dependent module's requirement. When installing `Az.Storage` 9.7.2 also installed `Az.Accounts` 5.5.5, it finished `Az.Storage` and then stopped with an error that named `Az.Accounts` 5.5.5; a second run for `Az.Accounts` removed it. Run one statement at a time, as a console can run pasted text, the previous block still reached `Uninstall-Module` after its dependency check had failed twice; the new block is one statement and stopped at the first failed check. On a lab node in Windows PowerShell 5.1, the new block parsed as one statement and stopped at its first check (`Use the recipe-aware helper instead of the manual alternative.`) without changing any module, and the dependency check agreed with `Import-Module` in the 54 earlier combinations and in 5 combinations of requirements with a module GUID. The complete manual block was still not run through an install and removal on a cluster. A further 2026-11-24 revision changed how the dependency check finds each user's module folder and reads requirements given as a path or with a module GUID (see [Revision history](#revision-history)). With simulated module folders, not on a cluster, the manual block stopped before any change when a dependent module named `Az.Accounts` only by a path to its manifest under `ModuleList`, when a requirement's module GUID matched only a copy in another user's `Documents` folder or a version that was not installed yet, when a signed-in user's `Documents` folder was redirected to another folder or to OneDrive and a module there needed `Az.Accounts` 5.5.4, and when a user's `Documents` folder could not be found or read. It continued when a path entry named a different module, when the module GUID matched the kept all-users copy, and when a service profile had no `Documents` folder, and the earlier simulated cases still passed. On a lab node with 19 user profiles, the check read every user's module folder without stopping, and in Windows PowerShell 5.1 it reported a module that named a scratch module only by a path under `ModuleList`. The complete manual block was still not run through an install and removal on a cluster. A last 2026-11-24 revision made the dependency check stop by default when a user who has a profile on the node is not signed in (see [Revision history](#revision-history)). With simulated module folders, not on a cluster, the manual block stopped before any change and listed the profile, or every such profile, when a user who was not signed in had a profile; with `$AssumeDefaultDocumentsForSignedOutUsers` set to `$true` it checked the `Documents` folder in that profile folder, stopped for a module there that pinned a version it would remove, and stopped when that folder did not exist; it still read a signed-in user's redirected folder, and it stopped when the setting was not `$false` or `$true`. The earlier simulated cases still passed. On 2026-11-24 the complete manual block then ran on a lab node (Windows PowerShell 5.1, three-node cluster, recipe `Az.Accounts` 5.5.3) in a new elevated session in which the recipe-aware helper was hidden from that session only, with only the module name (`Az.Accounts`) and the repository (`PSGallery`) set. With `Az.Accounts` 5.5.5 installed for all users beside 5.5.3 and an older 5.5.1, the read-only check returned `FAIL` (`Got '5.5.5' but expected less-than or equal to '5.5.3'`). The block as published stopped with `No changes were made` and listed the 5 profiles on the node whose users were not signed in. No loaded user registry on that node recorded a redirected `Documents` folder and no Folder Redirection policy had been applied, so `$AssumeDefaultDocumentsForSignedOutUsers` was then set to `$true`: the block completed, removed `Az.Accounts` 5.5.5, kept 5.5.1 and 5.5.3, and installed nothing, and the check returned `PASS`. Every file in the node's all-users module folder then matched a backup taken before the test, and the module folders on all three nodes matched their state before the test. That run did not exercise the installation path, because the recipe version was already installed. Later on 2026-11-24 the same block, run the same way on the same node (helper hidden from that session only, `Az.Accounts`, `PSGallery`, and `$AssumeDefaultDocumentsForSignedOutUsers` set to `$true` for the same reason), exercised it: with the recipe version `Az.Accounts` 5.5.3 uninstalled and 5.5.5 installed for all users beside 5.5.1, the check returned `FAIL` (`Got '5.5.5' but expected less-than or equal to '5.5.3'`). The block installed 5.5.3 from `PSGallery`, removed 5.5.5, and kept 5.5.1, and it did not stop with the `Install-Module also installed` error, because `Az.Accounts` declares no dependencies, so no second run was needed; the check then returned `PASS`. Following [Rollback and escalation](#rollback-and-escalation), `Install-Module` with `-RequiredVersion`, the repository `PSGallery`, and `-Scope AllUsers` then installed the removed version 5.5.5 again; `-Force` was added only because the PowerShell Gallery was not a trusted repository on that node and the remote session could not answer the confirmation prompt. Every file in the node's all-users module folder was then returned to a full backup taken before the run and matched it file by file, and the module folders on all three nodes matched their state before the test. A further 2026-11-24 revision added the read-only list of the modules that the helper would repair and the `NestedModules` check in the manual alternative (see [Revision history](#revision-history)). A probe at that time, in Windows PowerShell 5.1 on a lab node and in PowerShell 7, appeared to show that a `NestedModules` entry that named a scratch module with an exact or a minimum version did not load an installed copy of that module; that probe ran with errors set to stop the script, and the 2026-11-25 results below correct it. An entry that gave a path to an installed version loaded that version, and the module that listed it failed to import after that version was removed. With simulated module folders, not on a cluster, the manual block stopped before any change for a `NestedModules` entry that gave a path, directly or in a module specification, to a version it would remove, and continued for an entry that named the module (including one with an exact version, which the 2026-11-25 revision now stops on), for a module's own files listed there, and for a manifest that mentioned the module only in its description; the earlier simulated cases still passed. The read-only list showed the expected modules and versions, treated `5.5.3` and `5.5.3.0` as the same version, and stopped when the recipe could not be read. On a lab node it listed `Az.Accounts` 5.5.1, which is older than the recipe version 5.5.3 and is not named by the check, and the `PackageManagement` and `PowerShellGet` 1.0.0.1 versions that come with Windows, and changed no module; there, the revised dependency check read all 188 modules in the node's module paths and users' folders without reporting any of them for any recipe module. The complete manual block was not run again on a cluster after this revision. A last 2026-11-24 revision made the manual alternative check every file that a remaining module loads by path (see [Revision history](#revision-history)). With simulated module folders, not on a cluster, the manual block stopped before any change when a version of `Az.Accounts` that it kept, or another module, loaded a file from the version it would remove through `NestedModules`, `RootModule`, `RequiredAssemblies`, `ScriptsToProcess`, `TypesToProcess`, `FormatsToProcess`, or `FileList`, whether the path was a full path, a relative path that starts with `..`, or a path with an environment variable; when that module was in another user's `Documents` folder; when the manifest chose the file with an `if` on `$PSEdition`; and when a path used an environment variable that was not set. When the version that it installed loaded a file from the version it would remove, it stopped without removing anything. It continued for files in a module's own folder and for paths that led into a version it kept, and the earlier simulated cases still passed; the block as it was before this revision removed the version in most of these cases. On a lab node in Windows PowerShell 5.1, the revised check read the 158 module manifests among the 188 modules in the node's module paths and users' folders, including Windows modules that choose a file with `$PSEdition` or name one with `$env:windir`, without reporting any of them for any recipe module, in about 1.5 to 2.5 seconds, and changed no module. The complete manual block was not run again on a cluster after this revision. The final 2026-11-24 revision, which stops when a manifest builds a file path with an expression, was checked again with the earlier simulated cases, which still passed, and with new simulated cases in which joined strings or `-f` built a path into a version it would remove (the block stopped) or an `if` chose between files in the module's own folder (it continued), and read-only on the same lab node, where none of the 6 Windows manifests that can only be parsed builds a file path with an expression and the check reported none of the 158 manifests for any recipe module; the complete manual block was not run again end to end. On 2026-11-25, with the default error setting, a `NestedModules` entry that named `Az.Accounts` with the installed recipe version 5.5.3 as an exact version, or with 5.5.1 as a minimum, imported and loaded `Az.Accounts` from `C:\Program Files\WindowsPowerShell\Modules` in Windows PowerShell 5.1 on the lab node, and the same entries imported in PowerShell 7 with simulated module folders; an entry for a version that was not installed failed to import (`listed in field 'NestedModules' ... no valid module was found in any module directory`), and in PowerShell 7 a module that pinned a version failed to import once that version was removed. With errors set to stop the script, the same imports failed before the module path was searched, as the earlier probe had. In PowerShell 7, `Get-Module -ListAvailable` also left a module with such an entry out of its list when errors were set to stop. The revised manual block, with simulated module folders, stopped with `No changes were made` for a `NestedModules` entry that pinned the version it would remove, for a minimum or a minimum-and-maximum range that only that version met, for an entry whose module GUID only that version had, and for such an entry inside an `if` on `$PSEdition`; it continued for an entry that only named the module, and for a minimum or a wildcard maximum that a kept version met. Those simulated runs used PowerShell 7, which does not load a module while it lists modules; in Windows PowerShell 5.1 the block at that revision stopped in these continuing cases with `The module became loaded. No versions will be removed.`, which the later 2026-11-25 revision below corrects. The block as it was before this revision removed the version in each stopping case, after which the module that listed the entry failed to import. All earlier simulated cases still passed. The revised read-only list showed only modules that fail the test and, when one did, the other `Az.Accounts` versions; it showed no rows for a module with only an older version beside the recipe version. On the lab node in Windows PowerShell 5.1, the revised dependency check read the 188 modules in the node's module paths and users' folders for each of the 14 recipe modules without reporting any of them, the same 188 modules were listed whether or not errors were set to stop, and the revised read-only list showed no rows. Then, in a new elevated session with the recipe-aware helper hidden from that session only, `Az.Accounts` 5.5.5 installed for all users beside 5.5.1 and 5.5.3, `$AssumeDefaultDocumentsForSignedOutUsers` set to `$true` for the same reason as above, and a scratch module on that session's module path whose `NestedModules` entry required exactly `Az.Accounts` 5.5.5, the manual block stopped with `These installed modules need a version of Az.Accounts that this block would remove: TsgNestPinProbe 1.0.0 needs Az.Accounts exactly 5.5.5. ... No changes were made.`, kept 5.5.5, and the scratch module still imported. `Az.Accounts` 5.5.5 was then uninstalled, every file in the node's all-users module folder matched a full backup taken before the test, and the module folders on all three nodes matched their state before the test. A later 2026-11-25 revision lists the installed modules in a separate PowerShell process and looks for the helper only in `AzureLocalImageModule` (see [Revision history](#revision-history)). In Windows PowerShell 5.1, listing modules with errors set to continue had loaded the newest installed version of a module that another module's `NestedModules` entry names, so the block stopped with `The module became loaded` whenever such an entry existed, even when a version it keeps met that entry. On the lab node in Windows PowerShell 5.1, in a new elevated session with the recipe-aware helper hidden from that session only, `Az.Accounts` 5.5.5 installed for all users beside 5.5.1 and 5.5.3, `$AssumeDefaultDocumentsForSignedOutUsers` set to `$true` for the same reason as above, and a scratch module on that session's module path, the revised manual block completed when the scratch module's `NestedModules` entry required `Az.Accounts` 5.5.1 or later: it removed 5.5.5, kept 5.5.1 and 5.5.3, no Az module was loaded in the session afterwards, and the scratch module then imported with 5.5.3. With an entry that required exactly 5.5.5, it stopped with `These installed modules need a version of Az.Accounts that this block would remove: TsgNestPinProbe 1.0.0 needs Az.Accounts exactly 5.5.5. Contact Microsoft Support. No changes were made.` With simulated module folders in PowerShell 7, the earlier simulated cases still passed, and the dependency check stopped with `No changes were made` when the separate listing process could not start, failed, or returned an incomplete list. Every file in the node's all-users module folder then matched a full backup taken before the test, and the module folders on all three nodes matched their state before the test. |
 
 ## Table of contents
 
@@ -59,6 +50,11 @@
 | 2026-11-24 | The manual alternative's dependency check now stops with `No changes were made` when a module manifest builds a file path with an expression, such as joined strings or `-f`, that it cannot resolve without running the manifest, instead of checking the parts of the path separately. |
 | 2026-11-25 | The manual alternative's dependency check now treats a `NestedModules` entry that names the module with a version (`RequiredVersion`, `ModuleVersion`, or `MaximumVersion`, with or without a module GUID) as a requirement, as it does for `RequiredModules` and `ModuleList`, and stops with `No changes were made` when only a version that it would remove meets the entry. PowerShell loads such an entry from the module path, so the module that lists it cannot be imported once that version is gone; an entry that gives only the module name needs no particular version. The article previously said that these entries did not matter. The check also lists the modules that have such an entry, which `Get-Module` left out of its list when it ran with the block's setting to stop at the first error. The checklist before you run the recipe-aware helper, and its read-only list, now cover only the versions that the helper removes: those of the recipe modules that fail the same test as the validator, and the `Az.Accounts` versions other than the recipe version; a module that passes the test keeps its older versions. After the manual alternative, the stops that list users who are not signed in, or ask you to set `$AssumeDefaultDocumentsForSignedOutUsers` to `$false` or `$true`, now point to the steps for that stop; contact Microsoft Support only if the block still stops after those users sign in or the setting is changed. |
 | 2026-11-25 | The manual alternative now lists the installed modules in a separate PowerShell process (a background job) and reads back only their names, versions, paths, and requirements. In Windows PowerShell 5.1, listing them in the block's own session loaded the newest installed version of a module that another module names in `NestedModules`, and the block then stopped with `The module became loaded. No versions will be removed.` on every run, even when a version that it keeps met that entry. If the separate listing fails, the block stops with `No changes were made`. The check for the recipe-aware helper now looks only in `AzureLocalImageModule` (`Get-Command -Name Remediate-PSModules -Module AzureLocalImageModule`), as the import and helper blocks do, instead of searching every module. |
+| 2026-11-25 | When a check before the recipe-aware helper fails, the article now says that the manual alternative is for nodes without the helper and stops on a node that has it, with `Use the recipe-aware helper instead of the manual alternative.`, and that this message does not mean the helper is safe to run. Before, it pointed to the manual alternative as if it could run there. |
+| 2026-11-25 | In the per-node view of the last system health check in [Symptoms](#symptoms), a node that has no entry, or an entry without a `Detail`, now goes to the read-only check in [Issue validation](#issue-validation). The article no longer says why an entry can be missing. |
+| 2026-11-25 | [Administrator detection surfaces](#administrator-detection-surfaces) now covers Windows Admin Center in the Azure portal: its **Events** tool shows the same Event ID 17205 entry. |
+| 2026-11-26 | The manual alternative no longer asks you to type a module name and a repository name. It reads the module from the current validator failure, one module each time it runs (first a module that no other newer module requires; among those, Az modules other than `Az.Accounts` first, then `Az.Accounts`, then the others), and uses the registered repository that has the recipe version, as the helper does, and prints both. It stops before any change if the validator reports a module as not installed, or if no registered repository, or more than one, has the recipe version. When other modules are still newer than the recipe, it says so at the end, so you run it again. Because it installs with `-Force` and does not ask you to confirm the repository, you first confirm with Microsoft Support that every registered repository (`Get-PSRepository`) is an approved source. |
+| 2026-11-28 | When more than one module is newer than the recipe, the manual alternative now first repairs a module that no other newer module requires, as their installed manifests declare. Before, it picked the other modules by name, so when `moc` had a newer version together with the exact `DownloadSdk` and `TraceProvider` versions it requires, every run picked `DownloadSdk` and stopped with `No changes were made`, because the newer `moc` still needed it, and never reached `moc`. It now repairs `moc` first, then `DownloadSdk` and `TraceProvider`, and a newer `ArcHci`, which requires an exact `moc` version, before `moc`. The order for Az modules is unchanged. |
 
 ## Overview
 
@@ -107,7 +103,8 @@ This result means the validation found PowerShell Modules it was not expecting b
 
 On newer builds the system health check keeps one result per node, with the module detail. This
 read-only block, run on any node, lists each node's latest result. It reads the last completed
-health check; the `completed` time shows how old that result is.
+health check; the `completed` time shows how old that result is. Without
+`-FullHealthCheckDetails`, the same record returns only `FAILURE` results.
 
 ```powershell
 $checkName = 'AzStackHci_ValidatedRecipe_PowerShellModule_Version'
@@ -127,8 +124,8 @@ Expected result: one entry per node. A node with `Status : FAILURE` needs the st
 
 While a health check is running, the first line shows `InProgress` with a completion time of
 `01/01/0001` and no entries are listed; run the block again after it finishes. If a completed health
-check returns no entry, it did not evaluate this check; use the read-only check in
-[Issue validation](#issue-validation) on each node instead.
+check returns no entry for a node, or an entry without a `Detail`, use the read-only check in
+[Issue validation](#issue-validation) on that node instead.
 
 
 ## Issue Validation
@@ -304,13 +301,13 @@ and reinstalls modules whose versions differ from the recipe. It can affect more
 than the first module named in the validator result. For each module it repairs, it
 removes every installed version except the recipe version, older versions included,
 and whenever it repairs drift it also removes every `Az.Accounts` version except the
-recipe version. It removes those versions without checking whether other installed
+recipe version. For example, repairing a missing `ArcHci` also reinstalls its dependency
+modules and removes an older side-by-side `Az.Accounts` version that is not in the
+recipe. It removes those versions without checking whether other installed
 modules need them, so a module that needs one of them can fail to import afterward.
 It uninstalls before it reinstalls and has no rollback, so if the recipe version
 cannot be downloaded, a module whose only installed version was newer than the recipe
-can be left not installed at all. In the 2026-11-23 lab run,
-repairing a missing `ArcHci` also reinstalled its dependency modules and removed an
-older side-by-side `Az.Accounts` version that was not in the recipe.
+can be left not installed at all.
 
 > [!WARNING]
 > There is no automatic rollback for this helper. Replacing a module that a
@@ -340,9 +337,9 @@ Before you run the helper, check these with Microsoft Support:
    helper would remove. Current Az modules declare their
    `Az.Accounts` requirement under `ModuleList`. A requirement matters if only a
    version that would be removed meets it: an exact `RequiredVersion`, a minimum
-   `ModuleVersion` above the recipe version, or a `MaximumVersion` below it. In the
-   lab run for this article, `Az.KeyVault` 6.6.2 needed `Az.Accounts` 5.5.4, above
-   the recipe version 5.5.3. A file path matters if it leads into a version that would
+   `ModuleVersion` above the recipe version, or a `MaximumVersion` below it. For
+   example, `Az.KeyVault` 6.6.2 needs `Az.Accounts` 5.5.4, which is above a recipe
+   version of 5.5.3. A file path matters if it leads into a version that would
    be removed, including a relative path that starts with `..` or a path that uses an
    environment variable, because the module cannot be imported once that file is gone. A
    `NestedModules` entry that names one of those modules with a version is a
@@ -393,9 +390,11 @@ module fails the test, so the helper would change nothing. An error means the dr
 unknown: do not run the helper.
 
 If either check fails, do not run the helper; contact Microsoft Support. The
-[manual alternative](#manual-alternative-for-nodes-without-the-helper) makes the
-dependent-module check itself and stops before any change, but use it only with
-Microsoft Support guidance.
+[manual alternative](#manual-alternative-for-nodes-without-the-helper) checks
+dependent modules itself, but it is for nodes without the helper: on a node that
+has the helper, it stops before any change with
+`Use the recipe-aware helper instead of the manual alternative.` That message does
+not mean the helper is safe to run after a failed check.
 
 Paste or run the whole block at once. It runs as one statement, so if the helper is
 unavailable the check stops the block before `Remediate-PSModules` runs.
@@ -417,13 +416,29 @@ condition, not permission to repeatedly uninstall modules.
 ### Manual alternative for nodes without the helper
 
 Use this path only when the recipe-aware helper is unavailable,
-with Microsoft Support guidance and the recovery plan agreed above. Set only the
-module name from the current failure and the approved repository name. The block
-derives the exact target from `Get-ValidatedRecipe.RequiredVersion`. If that
+with Microsoft Support guidance and the recovery plan agreed above. You don't
+type a module name, version, or repository. The block runs the validator and
+repairs a module that the current failure reports as newer than the recipe. When
+more than one module is newer, it repairs one each time it runs, and it first picks
+a module that no other newer module requires, as their installed manifest files
+declare. A newer module can require exact newer versions of other recipe modules:
+for example, `moc` requires exact `DownloadSdk` and `TraceProvider` versions, and
+`ArcHci` requires an exact `moc` version, so the block repairs `ArcHci`, then `moc`,
+before `DownloadSdk` and `TraceProvider`. Among the modules it can pick, and when
+every newer module is required by another, it uses the order the helper removes
+versions: Az modules other than `Az.Accounts` first, then `Az.Accounts`, then the
+others. Run it again in a new session for the next one.
+It derives the exact target from `Get-ValidatedRecipe.RequiredVersion`. If that
 product authority is unavailable, empty, ambiguous, or invalid, the recipe-version
 guard throws before any install or removal. Do not replace that guard
 with the historical `4.0.2` example or interpret a validator upper bound as an
-exact pin.
+exact pin. Like the helper, it installs from the registered PowerShell repository
+that has the recipe version, and it prints that repository's name; if no
+registered repository has that version, or more than one does, it stops before
+any change. It installs with `-Force`, so it does not ask you to confirm a
+repository that is not trusted. Before you run it, list the registered
+repositories with `Get-PSRepository` and confirm with Microsoft Support that each
+one is an approved source; if one is not, do not run the block.
 
 This narrow fallback handles versioned, PowerShellGet-managed modules in the
 Windows PowerShell **AllUsers** directory only (`C:\Program Files\WindowsPowerShell\Modules`,
@@ -434,8 +449,8 @@ providing the validator and recipe commands; those require Support-led recovery.
 Install the recipe version side by side if missing, verify the exact installed
 path, and only then remove versions above the recipe upper bound. Preserve older
 versions; this validator message alone does not justify removing them. If the
-module is not installed at all, the block stops; use the recipe-aware helper or
-contact Microsoft Support. The block also stops, before any change, and names the
+validator reports a module as not installed, the block stops before any change;
+use the recipe-aware helper or contact Microsoft Support. The block also stops, before any change, and names the
 module, if another installed module declares a requirement that the remaining
 versions do not meet: an exact version (`RequiredVersion`) that would be removed,
 or a minimum (`ModuleVersion`) or maximum (`MaximumVersion`) version that no
@@ -487,9 +502,8 @@ copy in a user's `Documents` folder, or a version that the block has not
 installed yet, does not count. It
 compares versions the way PowerShell does when it loads a module, so a
 requirement of exactly `5.5.5.0` is not met by version `5.5.5`. The block also stops before any change if a version
-that it would remove is not available in `$ApprovedRepository`, because that
-repository is where the version would be restored from; use a repository that has
-those versions, or contact Microsoft Support. After an installation, the block
+that it would remove is not available in the repository it uses, because that
+repository is where the version would be restored from; contact Microsoft Support. After an installation, the block
 reads the inventory again and repeats these checks before it removes anything,
 because `Install-Module` can also install dependency modules. In that repeated
 check, only versions that are now installed count as kept.
@@ -502,10 +516,11 @@ the node, or delete module folders as a workaround.
 
 **[HIGH RISK]**
 
-**Changes:** For the one module you name, installs the recipe version if it is
-missing and uninstalls only versions newer than that recipe version. Older
-versions are not changed. Before any change, it confirms that every version it
-would remove is available in `$ApprovedRepository`. That check uses `Find-Module`, which
+**Changes:** For one module that the validator reports as newer than the recipe,
+installs the recipe version if it is missing and uninstalls only versions newer
+than that recipe version. Older versions are not changed. Before any change, it
+confirms that every version it would remove is available in the repository it
+uses. That check uses `Find-Module`, which
 does not show that the download hosts in [Preconditions](#preconditions) are reachable;
 the block installs before it removes, so a failed download stops it before any removal.
 When it installs the recipe version, `Install-Module`
@@ -517,9 +532,10 @@ repository has, even when a compatible version is already installed. For an Az
 module other than `Az.Accounts`, that usually adds an `Az.Accounts` version newer
 than the recipe. The block does not remove that version. After it finishes the
 named module, it stops with an error that names each added version that is newer
-than the recipe; then run this block again, in a new session, with
-`$RequiredModuleName` set to that module (for example `Az.Accounts`), because
-[Verify resolution](#verify-resolution) fails until you do.
+than the recipe; then run this block again in a new session, once for each module
+that is still newer, because [Verify resolution](#verify-resolution) fails until the
+block has repaired them. It repairs such a module after any newer module that
+requires it.
 No other modules are uninstalled. If it would remove a version while a user who
 has a profile on the node is not signed in, it stops before any change unless you
 set `$AssumeDefaultDocumentsForSignedOutUsers` as described above.
@@ -529,8 +545,8 @@ set `$AssumeDefaultDocumentsForSignedOutUsers` as described above.
 > management operation is using can interrupt that operation, so run it only in
 > the maintenance window agreed with Microsoft Support.
 
-Edit the two names on the lines near the top, and change
-`$AssumeDefaultDocumentsForSignedOutUsers` only as described above, then paste the whole block at once
+Change only `$AssumeDefaultDocumentsForSignedOutUsers`, and only as described
+above, then paste the whole block at once
 or save it as a `.ps1` file and run that file. The block is one statement,
 wrapped in `& { }`: the console reads it up to the closing brace before running
 any of it, and a failed check (`throw`) ends the whole block, so no install or
@@ -541,16 +557,10 @@ preceding guards and inventories are required in the same run.
 & {
     $ErrorActionPreference = 'Stop'
     if ($PSVersionTable.PSEdition -ne 'Desktop') { throw 'Run this block in Windows PowerShell 5.1. No changes were made.' }
-    $RequiredModuleName = '<module-from-current-failure>'
-    $ApprovedRepository = '<approved-repository>'
     # Leave $false unless your domain or endpoint administrator confirms that Documents folder redirection is not
     # used for the users that the block lists as not signed in.
     $AssumeDefaultDocumentsForSignedOutUsers = $false
 
-    if ($RequiredModuleName -notmatch '^[A-Za-z][A-Za-z0-9.]{0,99}$' -or
-        $ApprovedRepository -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$') {
-        throw 'Set the affected module and approved repository names. No changes were made.'
-    }
     if ($AssumeDefaultDocumentsForSignedOutUsers -isnot [bool]) { throw 'Set $AssumeDefaultDocumentsForSignedOutUsers to $false or $true. No changes were made.' }
 
     $imageModule = Get-Module -ListAvailable -Name AzureLocalImageModule |
@@ -562,21 +572,44 @@ preceding guards and inventories are required in the same run.
         throw 'Use the recipe-aware helper instead of the manual alternative.'
     }
     $checkName = 'AzStackHci_ValidatedRecipe_PowerShellModule_Version'
-    $escapedName = [regex]::Escape($RequiredModuleName)
-    $failurePattern = "Checking version of PS module '$escapedName' on host '[^']*'\. " +
-        "Got '[^']*' but expected less-than or equal to '[^']*' so it is invalid\."
-    $missingPattern = "Failed to parse installed version of PS module '$escapedName' on host '[^']*'\."
     $checks = @(Invoke-AzStackHciValidatedRecipeValidation -PassThru -Include Test-PSModules -ErrorAction Stop |
         Where-Object Name -eq $checkName)
-    if (@($checks | Where-Object { "$($_.Status)" -eq 'FAILURE' -and
-            ([string]$_.AdditionalData.Detail) -match $missingPattern }).Count -gt 0) {
-        throw "$RequiredModuleName is missing or its version is unreadable. Use the recipe-aware helper or contact Microsoft Support. No changes were made."
+    if ($checks.Count -eq 0 -or @($checks | Where-Object { "$($_.Status)" -notin @('SUCCESS', 'FAILURE') }).Count -gt 0) {
+        throw 'The validator did not return a clear result for this check. No changes were made.'
     }
-    if ($checks.Count -eq 0 -or @($checks | Where-Object { "$($_.Status)" -notin @('SUCCESS', 'FAILURE') }).Count -gt 0 -or
-        @($checks | Where-Object { "$($_.Status)" -eq 'FAILURE' -and
-            ([string]$_.AdditionalData.Detail) -match $failurePattern }).Count -eq 0) {
-        throw 'No confirmed validator failure for this module. No changes were made.'
+    # The module to repair comes from the current validator failure, so no name is typed in.
+    $failureText = @($checks | Where-Object { "$($_.Status)" -eq 'FAILURE' } | ForEach-Object { [string]$_.AdditionalData.Detail }) -join ';'
+    $missingNames = @([regex]::Matches($failureText, "Failed to parse installed version of PS module '([^']+)' on host '[^']*'\.") |
+        ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+    if ($missingNames.Count -gt 0) {
+        throw "$($missingNames -join ', ') is missing or its version is unreadable. Use the recipe-aware helper or contact Microsoft Support. No changes were made."
     }
+    $newerNames = @([regex]::Matches($failureText, "Checking version of PS module '([^']+)' on host '[^']*'\. " +
+            "Got '[^']*' but expected less-than or equal to '[^']*' so it is invalid\.") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+    if ($newerNames.Count -eq 0) { throw 'The validator reports no module newer than the recipe. No changes were made.' }
+    # One module each run: first a module that no other newer module requires, because the newer version of a module can
+    # pin the newer versions of the modules it requires (moc pins exact DownloadSdk and TraceProvider versions, and ArcHci
+    # pins moc), so those can be removed only after it. The installed manifests of the newer modules are read as data
+    # files, which loads no module; one that cannot be read adds nothing here, and the checks below still stop before any
+    # change. Ties, and a list in which every module is required by another, use the order the recipe-aware helper
+    # removes versions: Az modules other than Az.Accounts, then Az.Accounts, then Az, then the rest.
+    $requiredByOther = @(foreach ($owner in $newerNames) {
+        foreach ($copy in @(Get-InstalledModule -Name $owner -AllVersions -ErrorAction SilentlyContinue)) {
+            $data = $null
+            try { $data = Import-PowerShellDataFile -LiteralPath (Join-Path ([string]$copy.InstalledLocation) "$($copy.Name).psd1") -ErrorAction Stop } catch { continue }
+            $entries = @(@($data.RequiredModules) + @($data.ModuleList) + @(@($data.NestedModules) | Where-Object {
+                    $_ -is [hashtable] -and ($_.RequiredVersion -or $_.ModuleVersion -or $_.MaximumVersion) }) | Where-Object { $_ })
+            foreach ($entry in $entries) {
+                $name = $null
+                try { $name = ([Microsoft.PowerShell.Commands.ModuleSpecification]::new($entry)).Name } catch { continue }
+                if ($name -ne $owner -and $newerNames -contains $name) { $name }
+            }
+        }
+    })
+    $firstCandidates = @($newerNames | Where-Object { $requiredByOther -notcontains $_ })
+    if ($firstCandidates.Count -eq 0) { $firstCandidates = $newerNames }
+    $RequiredModuleName = @($firstCandidates | Sort-Object { if ($_ -eq 'Az.Accounts') { 1 } elseif ($_ -eq 'Az') { 2 } elseif ($_ -like 'Az.*') { 0 } else { 3 } }, { $_ })[0]
+    if ($RequiredModuleName -notmatch '^[A-Za-z][A-Za-z0-9.]{0,99}$') { throw 'The module name in the validator result is not valid. No changes were made.' }
     $artifactPath = Get-ASArtifactPath -NugetName Microsoft.AzureStack.VersionControl.Operations -ErrorAction Stop
     Import-Module (Join-Path $artifactPath 'content\Scripts\VersionControlHelpers.psm1') -Force -DisableNameChecking -ErrorAction Stop
     $recipeAll = @(Get-ValidatedRecipe -TypesToInclude @('PowerShell') -TagsToInclude @('Azure') -ErrorAction Stop)
@@ -846,6 +879,17 @@ preceding guards and inventories are required in the same run.
         try { $found = @(Find-Module -Name $Name -RequiredVersion ([string]$Version) -Repository $Repository) } catch { $found = @() }
         ($found.Count -eq 1) -and ((ConvertTo-FullVersion ([string]$found[0].Version)) -eq (ConvertTo-FullVersion $Version))
     }
+    # Like the recipe-aware helper, which installs from the registered repositories, use the registered repository that
+    # has the recipe version. If none has it, or more than one does, stop.
+    $sourceCandidates = @(Get-PSRepository -ErrorAction Stop | Where-Object { Test-RepositoryVersion -Name $RequiredModuleName -Version $targetVersion -Repository $_.Name } |
+        ForEach-Object { [string]$_.Name })
+    if ($sourceCandidates.Count -ne 1) {
+        throw ("$RequiredModuleName $RequiredModuleVersion is in " + $(if ($sourceCandidates.Count) { 'more than one registered repository (' + ($sourceCandidates -join ', ') + ')' } else { 'no registered repository' }) +
+            '. Contact Microsoft Support. No changes were made.')
+    }
+    $SourceRepository = $sourceCandidates[0]
+    if ($SourceRepository -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$') { throw 'The repository name is not valid. No changes were made.' }
+    "Repairing $RequiredModuleName to recipe version $RequiredModuleVersion from repository $SourceRepository."
     $targetFull = ConvertTo-FullVersion $targetVersion
     $before = @(Get-ScopedModuleInventory)
     $before | Select-Object Name, Version, InstalledLocation
@@ -867,11 +911,10 @@ preceding guards and inventories are required in the same run.
                 (($fileReferences | ForEach-Object { "$($_.Name) $($_.Version) loads $($_.Reference)" }) -join '; ') + '. Contact Microsoft Support. No changes were made.')
         }
         # A removed version can be restored only from a repository that has it.
-        Get-PSRepository -Name $ApprovedRepository -ErrorAction Stop | Out-Null
-        $missing = @($toRemove | Where-Object { -not (Test-RepositoryVersion -Name $RequiredModuleName -Version $_.Version -Repository $ApprovedRepository) })
+        $missing = @($toRemove | Where-Object { -not (Test-RepositoryVersion -Name $RequiredModuleName -Version $_.Version -Repository $SourceRepository) })
         if ($missing.Count -gt 0) {
-            throw ("These versions would be removed, but $ApprovedRepository does not have them, so they could not be restored: " +
-                (($missing | ForEach-Object { "$RequiredModuleName $($_.Version)" }) -join ', ') + '. Use a repository that has them, or contact Microsoft Support. No changes were made.')
+            throw ("These versions would be removed, but $SourceRepository does not have them, so they could not be restored: " +
+                (($missing | ForEach-Object { "$RequiredModuleName $($_.Version)" }) -join ', ') + '. Contact Microsoft Support. No changes were made.')
         }
     }
     # Install-Module -Force also installs the newest version of each dependency that the repository has, such as Az.Accounts.
@@ -879,11 +922,7 @@ preceding guards and inventories are required in the same run.
     $otherBefore = @()
     if ($otherNames.Count -gt 0) { $otherBefore = @(Get-Module -Name $otherNames -ListAvailable | ForEach-Object { $_.ModuleBase }) }
     if (@($before | Where-Object { (ConvertTo-FullVersion $_.Version) -eq $targetFull }).Count -eq 0) {
-        Get-PSRepository -Name $ApprovedRepository -ErrorAction Stop | Out-Null
-        if (-not (Test-RepositoryVersion -Name $RequiredModuleName -Version $targetVersion -Repository $ApprovedRepository)) {
-            throw 'The exact recipe package is unavailable. No changes were made.'
-        }
-        Install-Module -Name $RequiredModuleName -RequiredVersion $RequiredModuleVersion -Repository $ApprovedRepository -Scope AllUsers -Force -ErrorAction Stop
+        Install-Module -Name $RequiredModuleName -RequiredVersion $RequiredModuleVersion -Repository $SourceRepository -Scope AllUsers -Force -ErrorAction Stop
     }
     $installed = @(Get-ScopedModuleInventory)
     if (@($installed | Where-Object { (ConvertTo-FullVersion $_.Version) -eq $targetFull }).Count -ne 1) {
@@ -907,9 +946,9 @@ preceding guards and inventories are required in the same run.
             throw ("These installed modules load a file from a version of $RequiredModuleName that this block would remove: " +
                 (($fileReferences | ForEach-Object { "$($_.Name) $($_.Version) loads $($_.Reference)" }) -join '; ') + '. No versions were removed. Contact Microsoft Support.')
         }
-        $missing = @($toRemove | Where-Object { -not (Test-RepositoryVersion -Name $RequiredModuleName -Version $_.Version -Repository $ApprovedRepository) })
+        $missing = @($toRemove | Where-Object { -not (Test-RepositoryVersion -Name $RequiredModuleName -Version $_.Version -Repository $SourceRepository) })
         if ($missing.Count -gt 0) {
-            throw ("These versions would be removed, but $ApprovedRepository does not have them, so they could not be restored: " +
+            throw ("These versions would be removed, but $SourceRepository does not have them, so they could not be restored: " +
                 (($missing | ForEach-Object { "$RequiredModuleName $($_.Version)" }) -join ', ') + '. No versions were removed. Contact Microsoft Support.')
         }
     }
@@ -943,8 +982,11 @@ preceding guards and inventories are required in the same run.
     })
     if ($newer.Count -gt 0) {
         throw ("$RequiredModuleName now matches the recipe, but Install-Module also installed " + ($newer -join ', ') +
-            ', newer than the recipe. Run this block again in a new session for each of those modules, for example with $RequiredModuleName = ''' +
-            (($newer[0] -split ' ')[0]) + "'. Do not continue to other modules until then.")
+            ', newer than the recipe. Run this block again in a new session; each run repairs the next module that the validator reports.')
+    }
+    $others = @($newerNames | Where-Object { $_ -ne $RequiredModuleName })
+    if ($others.Count -gt 0) {
+        "Other modules are still newer than the recipe: $($others -join ', '). Run this block again in a new session for the next one."
     }
 }
 ```
@@ -959,8 +1001,10 @@ and contact Microsoft Support only if the block still stops after those users si
 or the setting is changed. If removal or final inventory fails, stop and retain the error for
 Microsoft Support. Do not continue to other modules after an error. The one
 exception is the error that says `Install-Module also installed` a version newer
-than the recipe: the named module is already done, so run this block again for
-each module it names, as the error says.
+than the recipe: the named module is already done, so run this block again in a
+new session, as the error says. When the block finishes with
+`Other modules are still newer than the recipe`, also run it again in a new
+session for the next one.
 After replacement, run [Verify resolution](#verify-resolution) in a new session.
 
 ## Rollback and escalation
@@ -971,10 +1015,13 @@ If installation, removal, or final validation fails, stop state-changing command
 and contact Microsoft Support with the before/after module inventory, validator
 details, and installation errors. Use only the recovery plan agreed before
 remediation; do not restore an arbitrary module version or apply a CLI upgrade.
-The manual alternative confirmed, before it changed anything, that every version
-it removed was available in `$ApprovedRepository`; if the recovery plan restores
-one, install that exact version from the same repository with `Install-Module`
-and `-RequiredVersion`.
+The manual alternative printed the repository it used and confirmed, before it
+changed anything, that every version it removed was available there; if the
+recovery plan restores one, install that exact version from that repository with
+`Install-Module` and `-RequiredVersion`. If that repository is not trusted on the
+node, `Install-Module` asks for confirmation, which a non-interactive remote session
+(for example `Invoke-Command`) cannot answer. Run the rollback in an interactive
+session, or add `-Force` only after confirming that repository is the approved source.
 
 ## Verify resolution
 
@@ -986,7 +1033,7 @@ resolution is not verified.
 The node-by-node view in [Symptoms](#symptoms) shows the last completed system health check, so
 it keeps showing `FAILURE` until a new system health check completes; it is not a resolution check.
 Do not start a system health check (`Invoke-SolutionUpdatePrecheck -SystemHealth`) while an update or
-another health check is in progress; in the lab one took about 11 to 26 minutes to complete.
+another health check is in progress; one can take about 11 to 26 minutes to complete.
 
 If a drift health fault was also present, check it with `Get-HealthFault` after
 the next scheduled drift-detection run. An on-demand validator result does not
@@ -994,21 +1041,17 @@ prove that a previously raised health fault has already cleared.
 
 ## Administrator detection surfaces
 
-These rows come from a lab run on 2026-11-24 (solution 12.2701.1004.15, three nodes): a recipe
-module was removed from one node, the system health check was started with
-`Invoke-SolutionUpdatePrecheck -SystemHealth`, and each surface was checked while the failure was
-present, for about 15 minutes, before the module was repaired.
+These rows apply while one node is missing a recipe module and a system health check
+(`Invoke-SolutionUpdatePrecheck -SystemHealth`) runs during that time. The `not evident` rows
+cover about 15 minutes in which the module is missing, before it is repaired.
 
 | Surface | Status | Evidence or validation gap |
 | --- | --- | --- |
 | PowerShell on a node | shown | The validator result and `AdditionalData.Detail`; use the PASS/FAIL script above. A missing module reads `Failed to parse installed version of PS module '<name>' on host '<node>'. Got 'N/A'.` From any node, `Get-SolutionUpdateEnvironment -FullHealthCheckDetails` lists every node's result from the last system health check (block in [Symptoms](#symptoms)). |
-| Azure portal | shown | Inferred, not viewed in the portal: the system health check that ran while the module was missing recorded `Test PowerShell Module Version` as `FAILURE` for the affected node and `SUCCESS` for the others in the update service's health check record, which the Azure portal shows under your Azure Local instance > **Updates**. Source: `Get-SolutionUpdateEnvironment -FullHealthCheckDetails`. |
+| Azure portal | shown | A system health check that runs while the module is missing records `Test PowerShell Module Version` as `FAILURE` for the affected node and `SUCCESS` for the others in the update service's health check record, which the Azure portal shows under your Azure Local instance > **Updates**. Source: `Get-SolutionUpdateEnvironment -FullHealthCheckDetails`; the **Updates** page view itself is not characterized. |
 | Windows event logs | shown | Event Viewer > Applications and Services Logs > **AzStackHciEnvironmentChecker**, source `AzStackHciEnvironmentChecker/Telemetry`, Event ID **17205**. Each run writes one event per node whose JSON message has `"Name": "AzStackHci_ValidatedRecipe_PowerShellModule_Version"`; the failing node's event is a Warning with `"Status": 1`, passing nodes are Information with `"Status": 0`. |
-| Cluster logs (`Get-ClusterLog`) | not evident | `Get-ClusterLog -TimeSpan 15` from all three nodes (about 65 MB), covering the time the module was missing and a full system health check, contains no entry for this check, its title, or `Test-PSModules`. |
-| Windows Failover Cluster Manager | not evident | No node, role, or resource changed state compared with a snapshot taken just before the module was removed, and `Microsoft-Windows-FailoverClustering/Operational` recorded no Critical, Error, or Warning event in the same 15 minutes. The other cluster-tool events in that time were `Microsoft-Windows-FailoverClustering-NetFt/Operational` Event ID 57344 timer-skew warnings and `Microsoft-Windows-FailoverClustering-Manager/Admin` Event ID 4657 errors about a `Get-ClusterParameter` property named `CauResourceName`; neither concerns PowerShell modules. |
-| Windows Admin Center (standalone) | shown | Inferred, not viewed in Windows Admin Center: on a node connection, the **Events** tool reads the same **AzStackHciEnvironmentChecker** log, so it carries the Event ID 17205 entry described in the Windows event logs row. The cluster dashboard **Alerts** do not carry this failure: no new Health Service fault was raised while the module was missing (`Get-HealthFault` compared with the snapshot taken just before). The **Updates** tool was not checked. |
-| Windows Admin Center in the Azure portal | absent | Not characterized. |
-| Component / tool log files | shown | Each system health check writes `HealthCheckResult.EnvironmentChecker.<date-time>.json` to `C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\Updates\HealthCheck\System`. In the lab run it listed this check as `FAILURE` for the affected node with the `Failed to parse installed version` detail. A validator run that you start yourself also writes `%USERPROFILE%\.AzStackHci\AzStackHciEnvironmentChecker.log`; retain both for support. |
-
-`absent` denotes an uncharacterized surface, not proof that no signal exists. Health-fault
-clearing was not tested.
+| Cluster logs (`Get-ClusterLog`) | not evident | `Get-ClusterLog -TimeSpan 15` from every node, covering the time the module was missing and a full system health check, contains no entry for this check, its title, or `Test-PSModules`. |
+| Windows Failover Cluster Manager | not evident | No node, role, or resource changes state compared with its state before the module goes missing, and `Microsoft-Windows-FailoverClustering/Operational` records no Critical, Error, or Warning event in the same 15 minutes. |
+| Windows Admin Center (standalone) | shown | On a node connection, the **Events** tool reads the same **AzStackHciEnvironmentChecker** log, so it carries the Event ID 17205 entry described in the Windows event logs row; the tool view itself is not characterized. The cluster dashboard **Alerts** do not carry this failure: `Get-HealthFault` shows no new Health Service fault while the module is missing. The **Updates** tool is not characterized. |
+| Windows Admin Center in the Azure portal | shown | Windows Admin Center in the Azure portal includes the same **Events** tool ([Manage Azure Local clusters using Windows Admin Center in Azure](https://learn.microsoft.com/windows-server/manage/windows-admin-center/azure/manage-hci-clusters)), so on a node connection it shows the Event ID 17205 entry described in the Windows event logs row; the tool view itself is not characterized. As in the standalone row, its dashboard alerts do not carry this failure. |
+| Component / tool log files | shown | Each system health check writes `HealthCheckResult.EnvironmentChecker.<date-time>.json` to `C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\Updates\HealthCheck\System`. It lists this check as `FAILURE` for the affected node with the `Failed to parse installed version` detail. A validator run that you start yourself also writes `%USERPROFILE%\.AzStackHci\AzStackHciEnvironmentChecker.log`; retain both for support. |

@@ -1,19 +1,11 @@
 <!-- tsg-metadata
 {
-  "schema": "azure-local-supportability/tsg-metadata/v1",
+  "schema": "azure-local-supportability/tsg-metadata/v2",
   "document_type": "reference",
   "products": ["replace-me"],
   "detector": {
     "type": "none",
     "signal": null
-  },
-  "validation": {
-    "fidelity_level": "L0",
-    "technical_grade": null,
-    "reproduction_substrate": "none",
-    "automation_status": "not-assessed",
-    "last_validated": null,
-    "spec_ref": ""
   }
 }
 -->
@@ -36,7 +28,7 @@ Style and publishing rules:
 
 Metadata marker:
 - Keep exactly one tsg-metadata HTML comment in each generated article.
-- Before publishing, replace products. If you select a detector, update detector.type and detector.signal together, then update validation fields if TSG-FORGE validation has run.
+- Before publishing, replace products. If you select a detector, update detector.type and detector.signal together.
 -->
 
 # {Title}
@@ -100,8 +92,8 @@ Use this summary so readers can decide whether this reference applies before cop
 | Customer impact | {What reader decision or operational outcome this reference supports} |
 | Expected decision time | {Estimated time to decide applicability, or why timing is not applicable} |
 | Maintenance-window length | {Expected maintenance-window length, or why no window is required} |
-| Downtime or workload risk | {None, read-only, maintenance window required, workload impact possible, or not applicable} |
-| Workload-impact checklist | {State whether the guidance can involve VM movement, drain, reboot, live migration, or application-availability risk} |
+| Effect on workloads | {None, read-only, maintenance window required, workload impact possible, or not applicable} |
+| Workload-impact checklist | {State whether the guidance can involve VM movement, drain, reboot, live migration, or application-availability impact} |
 | Handoff trigger and evidence | {When networking, OEM, Microsoft Customer Support Services (CSS), partner, or product group owns the next step, and the exact logs, command output, firmware data, or screenshots to attach} |
 | Fastest validation | {The shortest safe command or check that proves the configured state} |
 
@@ -174,7 +166,7 @@ Update this table of contents if you rename, add, or remove sections.
 - [Examples](#examples)
 - [Validation](#validation)
 - [Configuration comparison](#configuration-comparison)
-- [Future automation metadata](#future-automation-metadata)
+- [Metadata marker](#metadata-marker)
 - [Related documentation](#related-documentation)
 
 ## Configuration reference
@@ -194,12 +186,12 @@ Update this table of contents if you rename, add, or remove sections.
 
 #### Action or configuration example
 
-Classify the action type first. Use [READ-ONLY] for non-mutating inspection or validation. If the action changes or could change state, choose one canonical risk label: [LOW RISK] for low-impact state changes, [MEDIUM RISK] for reversible configuration changes that may affect availability or operations, and [HIGH RISK] for privileged, broad, hard-to-rollback, or workload-impacting changes.
+Classify the action type first. Read-only inspection or validation needs no label; you can write "This step changes nothing." If the action changes or could change state, write a `**Changes:**` statement that says what changes and what is not affected. Add `**Plan for:**` when the change affects availability or operations or needs a maintenance window. Add a `> [!WARNING]` callout when the change is privileged and broad, hard to roll back, can interrupt running workloads, changes firmware or security posture, or can lose data, and state the consequence in plain words. You can also label that action `[HIGH RISK]`. Do not use `[LOW RISK]`, `[MEDIUM RISK]`, or `[READ-ONLY]` labels.
 
 | Field | Required content |
 | ----- | ---------------- |
-| Action type | {[READ-ONLY] for non-mutating actions, otherwise state-changing} |
-| Risk label | {Not applicable for read-only action type, otherwise [LOW RISK], [MEDIUM RISK], or [HIGH RISK]} |
+| Action type | {Read-only for non-mutating actions, otherwise state-changing} |
+| What changes | {"This step changes nothing." for read-only actions, otherwise a `**Changes:**` statement, plus `**Plan for:**` when the action is disruptive. A table cell can't show a `> [!WARNING]` callout, so put any callout on its own lines above this table, followed by a blank line, and name the step in it} |
 | Privilege required | {None, local administrator, Azure role, OEM access, or other privilege} |
 | State-changing | {Yes or no} |
 | Workload impact | {Expected VM, cluster, network, storage, update, security, drain, reboot, live migration, or application-availability impact} |
@@ -253,15 +245,15 @@ Every generated action pattern must include all rows below. If a row does not ap
 
 | Pattern element | Author prompt |
 | --------------- | ------------- |
-| Action type | {[READ-ONLY] for non-mutating actions, otherwise state-changing} |
-| Risk label | {Not applicable for read-only action type, otherwise [LOW RISK], [MEDIUM RISK], or [HIGH RISK]} |
+| Action type | {Read-only for non-mutating actions, otherwise state-changing} |
+| What changes | {"This step changes nothing." for read-only actions, otherwise a `**Changes:**` statement, plus `**Plan for:**` when the action is disruptive. A table cell can't show a `> [!WARNING]` callout, so put any callout on its own lines above this table, followed by a blank line, and name the step in it} |
 | Privilege required | {None, local administrator, Azure role, OEM access, or other privilege} |
 | Workload impact | {Expected VM, cluster, network, storage, update, security, drain, reboot, live migration, or application-availability impact} |
 | Maintenance window or approval gate | {Required, recommended, not required, or not applicable, plus the approval owner when required} |
 | Pre-check | {What confirms the current state and proves it is safe to continue?} |
 | Action | {What exact command, portal operation, file edit, or configuration change should the reader perform?} |
 | Expected result or output | {What exact output or state should appear after the action?} |
-| Stop condition | {What error, missing prerequisite, unexpected state, or risk should make the reader stop?} |
+| Stop condition | {What error, missing prerequisite, unexpected state, or impact should make the reader stop?} |
 | Rollback | {How does the reader return to the prior state if the action fails or is no longer wanted?} |
 | Expected rollback output | {What output or state proves the rollback command succeeded?} |
 | Rollback verification | {What independent check proves rollback restored the previous or safe state?} |
@@ -282,7 +274,7 @@ Every generated action pattern must include all rows below. If a row does not ap
 - Supported versions: {Version or build range}
 - Ownership lane: {Customer IT, partner, Microsoft Customer Support Services (CSS), OEM, or product group}
 - Scale of application: {Per node, per cluster, per site, across a fleet, or not applicable}
-- Workload impact: {None, possible, expected, or unknown. Call out VM movement, drain, reboot, live migration, and application-availability risk when relevant.}
+- Workload impact: {None, possible, expected, or unknown. Call out VM movement, drain, reboot, live migration, and application-availability impact when relevant.}
 - Required privileges: {Privilege required}
 
 **Variables:**
@@ -296,8 +288,8 @@ Every generated action pattern must include all rows below. If a row does not ap
 
 | Field | Value |
 | ----- | ----- |
-| Action type | {[READ-ONLY] for non-mutating examples, otherwise state-changing} |
-| Risk label | {Not applicable for read-only action type, otherwise [LOW RISK], [MEDIUM RISK], or [HIGH RISK]} |
+| Action type | {Read-only for non-mutating examples, otherwise state-changing} |
+| What changes | {"This step changes nothing." for read-only actions, otherwise a `**Changes:**` statement, plus `**Plan for:**` when the action is disruptive. A table cell can't show a `> [!WARNING]` callout, so put any callout on its own lines above this table, followed by a blank line, and name the step in it} |
 | Pre-check | {Pre-check command or inspection} |
 | Action | {Configuration command or portal action} |
 | Expected result or output | {Exact expected result} |
@@ -333,8 +325,8 @@ Every generated action pattern must include all rows below. If a row does not ap
 
 | Field | Required content |
 | ----- | ---------------- |
-| Action type | {[READ-ONLY] for non-mutating validation, otherwise state-changing} |
-| Risk label | {Not applicable for read-only action type, otherwise [LOW RISK], [MEDIUM RISK], or [HIGH RISK]} |
+| Action type | {Read-only for non-mutating validation, otherwise state-changing} |
+| What changes | {"This step changes nothing." for read-only actions, otherwise a `**Changes:**` statement, plus `**Plan for:**` when the action is disruptive. A table cell can't show a `> [!WARNING]` callout, so put any callout on its own lines above this table, followed by a blank line, and name the step in it} |
 | Privilege required | {None, local administrator, Azure role, OEM access, or other privilege} |
 | Workload impact | {Expected VM, cluster, network, storage, update, security, drain, reboot, live migration, or application-availability impact} |
 | Maintenance window or approval gate | {Required, recommended, not required, or not applicable, plus the approval owner when required} |
@@ -376,40 +368,30 @@ Validation command:
 | Constraints | {Constraints} | {Constraints} | {Constraints} |
 | Supported versions | {Versions} | {Versions} | {Versions} |
 | Use case | {When to use} | {When to use} | {When to use} |
-| Action type | {[READ-ONLY] or state-changing} | {[READ-ONLY] or state-changing} | {[READ-ONLY] or state-changing} |
-| State-changing risk label | {Not applicable, [LOW RISK], [MEDIUM RISK], or [HIGH RISK]} | {Not applicable, [LOW RISK], [MEDIUM RISK], or [HIGH RISK]} | {Not applicable, [LOW RISK], [MEDIUM RISK], or [HIGH RISK]} |
+| Action type | {Read-only or state-changing} | {Read-only or state-changing} | {Read-only or state-changing} |
+| What changes | {Changes nothing, or what changes and what to plan for} | {Changes nothing, or what changes and what to plan for} | {Changes nothing, or what changes and what to plan for} |
 | Validation | {How to validate} | {How to validate} | {How to validate} |
 
-## Future automation metadata
+## Metadata marker
 
-Keep the `tsg-metadata` marker at the top of the generated article. Validate it against the [metadata JSON Schema](../Templates/tsg-metadata.schema.json) before publishing, then update these fields so future tooling can route, validate, and automate the reference without changing the article type.
+Keep the `tsg-metadata` marker at the top of the generated article. Validate it against the [metadata JSON Schema](../Templates/tsg-metadata.schema.json) before publishing, then update these fields so readers and tooling can find and route the reference without changing the article type. The marker records discovery metadata only: document type, applicable products, and detector. Keep validation records, such as test runs, grades, and lab details, out of the article and its marker.
 
 The schema link above is correct after copying this template to a component root folder, for example `TSG/Storage/Reference-Example.md`. If the article is copied into a nested topic folder, add one `../` for each extra folder level, for example `../../Templates/tsg-metadata.schema.json` from `TSG/Storage/Topic/Reference-Example.md`.
 
 | Metadata field | Required value |
 | -------------- | -------------- |
-| `schema` | `azure-local-supportability/tsg-metadata/v1` |
+| `schema` | `azure-local-supportability/tsg-metadata/v2` |
 | `document_type` | `reference` |
 | `products` | {Replace `replace-me` with explicit applicable products} |
-| `detector.type` | `none` unless this reference has an automation detector |
+| `detector.type` | `none` unless this reference has a detector |
 | `detector.signal` | Use JSON `null` when `detector.type` is `none`; when selecting a detector, set `detector.type` and `detector.signal` together. |
-| `validation.fidelity_level` | `L0` until live or static validation proves a higher fidelity level |
-| `validation.technical_grade` | JSON `null` until TSG-FORGE produces authoritative grade `A`, `B`, `C`, or `F` with report or spec evidence |
-| `validation.reproduction_substrate` | `none` unless validation requires `vm`, `hardware`, or `either` |
-| `validation.automation_status` | `not-assessed`, `scaffold`, `ready`, `proven`, `blocked`, or `manual` |
-| `validation.last_validated` | `null` or a date in `YYYY-MM-DD` format |
-| `validation.spec_ref` | {Path to the validation spec, or an empty string} |
 
-Use the definitions below when completing metadata. Keep execution surface separate from automation status: execution surface describes where a consumer runs the guidance, such as on-device, cloud, or mixed. Automation status describes how ready the automation is.
+Use the definitions below when completing metadata. Execution surface describes where a consumer runs the guidance, such as on-device, cloud, or mixed. Record it in the article body, not in the metadata marker.
 
 | Vocabulary | Values and meaning |
 | ---------- | ------------------ |
-| Fidelity level | `L0`: static lint and persona review only. `L1`: read-only commands or checks were validated. `L2`: faithful proxy or data-source validation was exercised. `L3`: scratch-object or isolated reproduction was exercised. `L4`: full inject, detect, mitigate, and revalidate loop was proven. |
-| Technical grade | `validation.technical_grade` is the authoritative technical grade. Use JSON `null` until TSG-FORGE produces `A`, `B`, `C`, or `F` with report or spec evidence. |
-| Reproduction substrate | `none`: no live substrate. `vm`: disposable virtual or nested environment. `hardware`: physical lab hardware. `either`: either VM or hardware can reproduce the validation. |
-| Automation status | `not-assessed`: no automation assessment yet. `scaffold`: metadata or helpers exist but are incomplete. `ready`: automation is designed and ready to run. `proven`: automation has been validated and has evidence. `blocked`: automation cannot proceed until a dependency is removed. `manual`: human validation is required. |
 | Detector type and signal | Allowed detector types are `command`, `control-plane`, `envchecker`, `eventlog`, `feature`, `manual`, `none`, `portal`, `registry`, `service`, and `telemetry`. `none` with `signal` set to JSON `null` means no detector. If the article uses a detector, choose the detector type and set `signal` to the command, event, telemetry table, portal location, or other observable signal together. |
-| Execution surface | This is separate from `validation.automation_status`. Use `on-device`, `mixed`, `cloud-diagnostic`, `cloud-control`, or `thin`. `thin` means prose-only reference content with no executable diagnostic or action. |
+| Execution surface | Use `on-device`, `mixed`, `cloud-diagnostic`, `cloud-control`, or `thin`. `thin` means prose-only reference content with no executable diagnostic or action. |
 | Admin surface state, if used | Use `shown`, `not-evident`, or `absent`. `not-evident` means the surface was checked and the issue is not expected there. `absent` means the surface is uncharacterized and is not publish-ready. |
 
 ## Related documentation
