@@ -9,6 +9,8 @@ Type 'UpdateArbAndExtensions' of Role 'MocArb' raised an exception:
 ```
 **Do not update the Az CLI or its extensions on Azure Local nodes outside of Azure Local. Each release installs the version it needs.**
 
+**Severity:** High. The solution update stops at this step and stays failed until you fix the Az CLI on each affected node and resume the update. Steps 1 to 8 of the mitigation change only the Az CLI and its settings on the node; they do not restart the node or stop virtual machines. An administrator of the nodes can do them without Microsoft support, unless a step says to stop.
+
 Releases that ship customlocation 0.1.4 or later are not affected: customlocation 0.1.4 requires Az CLI 2.70.0 or later and works with it. This is a software issue in the Az CLI on the nodes; no hardware, firmware, or driver action applies.
 
 # Symptoms
@@ -89,6 +91,20 @@ RESULT: NOT AFFECTED - Az CLI 2.90.0 works with customlocation 0.1.4.
 | `RESULT: AFFECTED` | The Az CLI is 2.70.0 or higher and the customlocation extension is earlier than 0.1.4. The `Az CLI packages in C:\NugetStore` list names the package of the Az CLI that the release ships, for example `2.67.0.1` for Az CLI 2.67.0. | Follow [Mitigation Details](#mitigation-details) on this node. |
 | `RESULT: NOT AFFECTED` | The installed Az CLI works with the installed customlocation extension: the Az CLI is earlier than 2.70.0, or customlocation is 0.1.4 or later. | Do not change the Az CLI on this node. If no node is affected and the update still fails with this error, contact Microsoft support. |
 | `RESULT: UNKNOWN` | The block could not read the versions. | Do what the line says. Do not change the Az CLI until Issue Validation prints `AFFECTED`. |
+
+# Where this failure appears
+The update error appears in the Azure portal and in PowerShell. The rows below also describe where the cause, an Az CLI version that Azure Local did not install, shows in each administrator tool.
+
+| Surface | Status | Evidence |
+| --- | --- | --- |
+| PowerShell on an Azure Local node | shown | [Issue Validation](#issue-validation) prints `RESULT: AFFECTED` with the installed Az CLI and customlocation versions. The block in [Symptoms](#symptoms) prints the error of the failed update step from `Get-SolutionUpdateRun`. |
+| Azure portal | shown | The **Update history** of your Azure Local instance shows the update as failed. Select **View details** on the error to see the failed step and the error text `Type 'UpdateArbAndExtensions' of Role 'MocArb' raised an exception`, which includes `'CredentialAdaptor' object has no attribute 'signed_session'`. |
+| Windows event logs | shown | The cause shows in Event Viewer > **Windows Logs** > **Application**, source **MsiInstaller**. Each install of an Az CLI msi, including an Az CLI upgrade, writes Event ID **1033** (`Windows Installer installed the product. Product Name: Microsoft Azure CLI (32-bit). Product Version: ...`) and Event ID **11707**, with the account that ran it, while the log still covers that time. The update error itself is not characterized in an event log. |
+| Cluster logs (`Get-ClusterLog`) | absent | Not characterized. |
+| Windows Failover Cluster Manager | absent | Not characterized. |
+| Windows Admin Center (standalone host) | absent | Not characterized. |
+| Windows Admin Center in the Azure portal | absent | Not characterized. |
+| Component / tool log files | shown | The Az CLI keeps a log of each of the last 25 az commands (or fewer) that an account ran, in `%USERPROFILE%\.azure\commands` of that account. The log of a failed customlocation command, named like `2025-03-20.10-15-30.customlocation_show.1234.log`, has the lines `extension name: customlocation` and `extension version: 0.1.3`, and the error. The update runs its az commands under a service account, so search every profile: `Get-ChildItem -Path 'C:\Users\*\.azure\commands\*customlocation*.log'`. |
 
 # Cause
 There was a breaking change introduced in Azure CLI 2.70.0, released on 03/03/2025. [Release notes: Release Azure CLI 2.70.0 · Azure/azure-cli](https://github.com/Azure/azure-cli/releases/tag/azure-cli-2.70.0)
