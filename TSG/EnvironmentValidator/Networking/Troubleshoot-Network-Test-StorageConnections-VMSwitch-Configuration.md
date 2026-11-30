@@ -159,14 +159,14 @@ testSwitch            True Contoso Network Adapter #2         True
 
 Expected result:
 
-- A node that the output reports as `has VMSwitch [testSwitch]` shows `testSwitch` with `CheckAccepts` set to `True`.
-- A node that the output reports as `has no VMSwitch assigned` shows no switch with `CheckAccepts` set to `True`. A switch with `EmbeddedTeaming` set to `False`, or with other members, is a switch that the check doesn't accept.
+- A node that the validator output reports as `has VMSwitch [testSwitch]` shows `testSwitch` with `CheckAccepts` set to `True`.
+- A node that the validator output reports as `has no VMSwitch assigned` shows no switch with `CheckAccepts` set to `True`. A switch with `EmbeddedTeaming` set to `False`, or with other members, is a switch that the check doesn't accept.
 
 The check passes when every node gives the same answer: every node shows a switch with `CheckAccepts` set to `True` and the same name, or no node does. Don't leave a switch that the check doesn't accept on the Storage Adapters: Network ATC reports [AdapterBindingConflict](https://learn.microsoft.com/windows-server/networking/network-atc/network-atc#error-adapterbindingconflict) when an adapter is bound to an existing switch that conflicts with the switch it deploys. Remove such a switch with Option 1.
 
 Stop and check the adapter names if `Get-NetAdapter` reports that an adapter isn't found.
 
-If the output reports every node as `has no VMSwitch assigned`, the check couldn't read the switches on at least one node, for example because the Hyper-V PowerShell module wasn't ready there. Run `Get-VMSwitch` on each node and fix any error that it reports before you change a switch.
+If the validator output reports every node as `has no VMSwitch assigned`, the check couldn't read the switches on at least one node, for example because the Hyper-V PowerShell module wasn't ready there. Run `Get-VMSwitch` on each node and fix any error that it reports before you change a switch.
 
 #### Remediation Steps
 
@@ -243,7 +243,7 @@ Compare the VMSwitch configuration across all nodes and ensure they are consiste
    The check accepts a switch on a node only when all of these are true:
 
    - It's a SET switch.
-   - Its members are exactly the adapters that the output lists for that node.
+   - Its members are exactly the adapters that the validator output lists for that node.
    - It has the same name as the switch on the other nodes.
 
    A switch created over one adapter without `-EnableEmbeddedTeaming $true` isn't a SET switch, so the check keeps reporting that node as "has no VMSwitch assigned".
