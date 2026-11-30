@@ -29,7 +29,7 @@ To install the updates, you can connect directly to the node (e.g. using remote 
 #-------------------
 
 $msuFilePath = "C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\CloudMedia\KBs\DotNet\CAUHotfix_All\Windows11.0-KB5049620-x64-NDP481.msu"
-$process = Start-Process -FilePath "C:\WINDOWS\system32\wusa.exe" -ArgumentList "$msuFilePath /quiet /norestart" -Wait -NoNewWindow -Verbose -PassThru
+$process = Start-Process -FilePath "C:\WINDOWS\system32\wusa.exe" -ArgumentList "$msuFilePath /quiet /norestart" -Wait -NoNewWindow -Verbose -PassThru
 $process.ExitCode
 ```
 
