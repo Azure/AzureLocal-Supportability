@@ -76,19 +76,32 @@ These steps are for results whose `Name` is `AzureLocal_Network_Test_StorageAdap
 
 Each failing result names one Storage Adapter on one node. The remediation steps change only that adapter, so take the node and the adapter name from your own failing result, not from this example.
 
-1. In your failing result, read the `TargetResourceID` field. The text before the comma is the node, shown as the name or IP address that the validator used to connect to it. The text after the comma is the adapter name.
-2. Sign in to that node and open a PowerShell window. Run all the remediation steps for this result on that node and in that same window, because they use the variables that the next step sets.
-3. Set the node and the adapter name, and check them. Replace `<NodeName>` with the text before the comma and `<AdapterName>` with the text after the comma, exactly as they appear in your result. This step changes nothing.
+1. In your failing result, find the `TargetResourceID` field. Its value has the form `<node>, <adapter>`: the node, a comma and a space, then the adapter name. The node is shown as the name or IP address that the validator used to connect to it. If the node is `localhost`, the result is for the machine where the validator ran.
+
+   The validator also records each result as event ID 17205 in the `AzStackHciEnvironmentChecker` event log of the machine where it ran. On that machine, this command lists the failing results of this test, newest first, with their `TargetResourceID` and `Detail`. It changes nothing.
    ```powershell
-   $nodeName = "<NodeName>"
-   $adapterName = "<AdapterName>"
-   $nodeName -in @($env:COMPUTERNAME) + @(Get-NetIPAddress).IPAddress
-   Get-NetAdapter -Name $adapterName
+   Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath "*[System[EventID=17205]]" |
+       ForEach-Object { $_.Message | ConvertFrom-Json | Add-Member -NotePropertyName TimeCreated -NotePropertyValue $_.TimeCreated -PassThru } |
+       Where-Object { $_.Name -like "*_Network_Test_StorageAdapterReadiness" -and $_.AdditionalData.Status -eq "FAILURE" } |
+       Format-Table TimeCreated, TargetResourceID, @{ Label = "Detail"; Expression = { $_.AdditionalData.Detail } } -Wrap
    ```
 
-   Expected result: `True`, then one adapter whose `Name` is the adapter name from your result. If you see `False`, stop: this node doesn't have the name or IP address from your result, so sign in to the node that the result names and run this step again. If `Get-NetAdapter` returns an error, stop and check that you entered the adapter name exactly as the result shows it.
+2. Sign in to that node and open a PowerShell window. Run all the remediation steps for this result on that node and in that same window, because they use the variables that the next step sets.
+3. Set the node and the adapter name from the result, and check them. Replace `<TargetResourceID>` with the value of `TargetResourceID` from your result, exactly as it appears, for example `AZLOC-NODE1, ethernet 3`. If the node is `localhost`, replace `localhost` with the name of this machine. This step changes nothing.
+   ```powershell
+   $targetResourceId = "<TargetResourceID>"
+   $nodeName, $adapterName = ($targetResourceId -split ", ", 2).Trim()
+   if ($nodeName -in @($env:COMPUTERNAME) + @(Get-NetIPAddress).IPAddress) {
+       Get-NetAdapter -Name $adapterName
+   } else {
+       $adapterName = $null
+       "This machine isn't $nodeName. Sign in to $nodeName and run this step again."
+   }
+   ```
 
-If a remediation command returns `Cannot validate argument on parameter 'Name'. The argument is null.`, the variables aren't set in this PowerShell window. Run step 3 again, then run the command again.
+   Expected result: one adapter whose `Name` is the adapter name from your result. If you see `This machine isn't <node>`, stop: you're signed in to another node, so sign in to the node that the result names and run this step again. The step clears `$adapterName`, so the remediation commands change nothing on this machine. If `Get-NetAdapter` returns an error, stop and check that you pasted the whole `TargetResourceID` value exactly as the result shows it.
+
+If a remediation command returns `Cannot validate argument on parameter 'Name'. The argument is null.`, the variables aren't set in this PowerShell window, or step 3 found that you're on another node. Run step 3 again on the node that the result names, then run the command again.
 
 If more than one result failed, follow these steps and the remediation steps for each failing result.
 
@@ -115,6 +128,8 @@ Run these steps on the node that your result names, after you set the variables 
    Get-NetAdapter -Name $adapterName | Get-NetIPAddress -AddressFamily IPv4 -PrefixOrigin @("Manual", "DHCP")
    ```
 
+   Expected result: no addresses. On an adapter that has none, PowerShell returns the error `No matching MSFT_NetIPAddress objects found`, which means the same thing. If an address is listed, run steps 1 and 2 again.
+
 ### Failure: Adapter has the following VLANID configured: [ y ]. The Storage adapter should support VLANID, but not have a value configured.
 
 The Storage Adapter should support VLANID, but not have a value configured. Network ATC will configure the VLANID as part of the deployment process. To remediate this issue, follow these steps for each node and Storage Adapter that is listed.
@@ -131,6 +146,8 @@ Run these steps on the node that your result names, after you set the variables 
    ```powershell
    Get-NetAdapter -Name $adapterName | Get-NetAdapterAdvancedProperty -RegistryKeyword "VLANID"
    ```
+
+   Expected result: one row for the adapter whose `RegistryValue` is `{0}`.
 
 ### Failure: Adapter does not support VLANID. The Storage adapter should support VLANID.
 
