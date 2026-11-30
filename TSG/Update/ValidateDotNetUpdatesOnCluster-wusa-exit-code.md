@@ -115,7 +115,7 @@ foreach ($pkg in $installedPackagesRaw)
 
     # 112: Installed
     # 80: Superseded
-    if ($state -in @("112", "80"))\
+    if ($state -in @("112", "80"))
     {
         Write-Host "State for $majorVersion is $state"
 
