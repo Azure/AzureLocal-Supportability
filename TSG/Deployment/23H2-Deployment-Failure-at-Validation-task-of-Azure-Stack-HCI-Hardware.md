@@ -23,16 +23,18 @@ StartTimeUtc=xxx, EndTimeUtc=xxx, Status=Error, Exception=Type
 # Issue Validation
 To confirm the scenario that you are encountering is the issue documented in this article, please go through below two steps:
 ## 1. Verify "Virtualization-based security (VBS)" setting
-Run this cmdlet on each node to check the result:
+Run this cmdlet on each node to check the result. It reads the VBS status from `Win32_DeviceGuard`, so it works in any display language:
 ```Powershell
-
-$result = SystemInfo | Select-String "Virtualization-based security"
-Write-Host "VBS: $result"
-if ($result -eq "Virtualization-based security: Status: Not enabled" -or $result -eq "Virtualization-based security: Status: Enabled but not running") {
+$vbsStatus = (Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard).VirtualizationBasedSecurityStatus
+Write-Host "VBS status: $vbsStatus (0 = not enabled, 1 = enabled but not running, 2 = running)"
+if ($vbsStatus -eq 0 -or $vbsStatus -eq 1) {
     Write-Host "The VBS issue is hit. You can follow the below mitigation details section to mitigate the issue"
 }
+elseif ($vbsStatus -eq 2) {
+    Write-Host "No issue found in VBS setting"
+}
 else {
-    Write-Host "No issue found in VBS setting" 
+    Write-Host "The VBS status could not be read. Run this cmdlet in an elevated Windows PowerShell session"
 }
 ```
 ## 2. Verify Secure Boot setting
