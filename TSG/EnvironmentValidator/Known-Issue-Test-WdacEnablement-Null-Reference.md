@@ -56,8 +56,21 @@ $ciTool = "$env:SystemRoot\System32\CiTool.exe"
 $supplementalFile = '{E060CBBE-A530-479A-BFA5-AD9C2BA94150}.cip'
 $azureLocalBaseId = 'a6368f66-e2c9-4aa2-ab79-8743f6597683'
 
-$ciList = if (Test-Path -LiteralPath $ciTool) { & $ciTool -lp -json | ConvertFrom-Json }
-$policies = @($ciList.Policies)
+# Use the policy list only if CiTool ran and succeeded and listed at least one policy,
+# each with a policy ID and a base policy ID in GUID format
+$guid = '^[a-f0-9]{8}-([a-f0-9]{4}-){3}[a-f0-9]{12}\z'
+$ciList = $null
+if (Test-Path -LiteralPath $ciTool) {
+    try {
+        $output = & $ciTool -lp -json | Out-String
+        if ($LASTEXITCODE -eq 0) { $ciList = $output | ConvertFrom-Json -ErrorAction Stop }
+    } catch { $ciList = $null }
+}
+$entries = @($ciList.Policies)
+$policies = @($entries | Where-Object { $_.PolicyID -match $guid -and $_.BasePolicyID -match $guid })
+$listValid = $ciList.PSObject.Properties.Name -contains 'Policies' -and
+    $entries.Count -gt 0 -and $policies.Count -eq $entries.Count
+if (-not $listValid) { $policies = @() }
 $baseIds = @($policies | Where-Object { $_.PolicyID -eq $_.BasePolicyID } | ForEach-Object { $_.PolicyID })
 $cipFiles = Get-ChildItem -Path $cipPath -Filter *.cip |
     Where-Object { $_.Name -imatch "^\{[a-f0-9]{8}-([a-f0-9]{4}-){3}[a-f0-9]{12}\}\.cip$" }
@@ -73,8 +86,8 @@ $report = @(foreach ($file in $cipFiles) {
 $report | Format-Table -AutoSize
 
 $first = $report | Select-Object -First 1
-if (-not $ciList) {
-    "STOP: CiTool.exe didn't return the policy list on $env:COMPUTERNAME."
+if (-not $listValid) {
+    "STOP: CiTool.exe didn't return a valid policy list on $env:COMPUTERNAME."
 } elseif (-not $first) {
     "NOT AFFECTED: no GUID-named .cip file on $env:COMPUTERNAME."
 } elseif ($first.Type -eq 'Base policy') {
@@ -91,7 +104,7 @@ The `Type` column shows `Base policy`, `Supplemental, base present`, `Supplement
 
 - `AFFECTED`: the affected validator fails on this node. Continue with Step 2 on this node.
 - `NOT AFFECTED`: the first file is a base policy, or there is no GUID-named file, so this issue doesn't occur on this node. Don't rename anything on it.
-- `STOP`: the first file is a policy that this workaround doesn't cover, such as a supplemental policy whose base policy is present, or `CiTool.exe` didn't return its policy list. Renaming that file could change App Control enforcement. Don't rename anything on this node, and contact Microsoft Support with the output.
+- `STOP`: the first file is a policy that this workaround doesn't cover, such as a supplemental policy whose base policy is present, or `CiTool.exe` didn't return a valid policy list. Renaming that file could change App Control enforcement. Don't rename anything on this node, and contact Microsoft Support with the output.
 
 If no node reports `AFFECTED`, don't continue with Step 2. If every node reports `NOT AFFECTED`, this known issue doesn't explain the error. A `STOP` result doesn't rule it out: the error can have the same cause, for example when another supplemental policy is the first file, but this workaround doesn't cover that case. Contact Microsoft Support with the Step 1 output from each node that reports `STOP`.
 
@@ -112,15 +125,28 @@ $supplementalFile = '{E060CBBE-A530-479A-BFA5-AD9C2BA94150}.cip'
 $azureLocalBaseId = 'a6368f66-e2c9-4aa2-ab79-8743f6597683'
 
 # Pre-check: repeat the Step 1 test and rename only if this node is affected
-$ciList = if (Test-Path -LiteralPath $ciTool) { & $ciTool -lp -json | ConvertFrom-Json }
-$policies = @($ciList.Policies)
+$guid = '^[a-f0-9]{8}-([a-f0-9]{4}-){3}[a-f0-9]{12}\z'
+$ciList = $null
+if (Test-Path -LiteralPath $ciTool) {
+    try {
+        $output = & $ciTool -lp -json | Out-String
+        if ($LASTEXITCODE -eq 0) { $ciList = $output | ConvertFrom-Json -ErrorAction Stop }
+    } catch { $ciList = $null }
+}
+$entries = @($ciList.Policies)
+$policies = @($entries | Where-Object { $_.PolicyID -match $guid -and $_.BasePolicyID -match $guid })
+$listValid = $ciList.PSObject.Properties.Name -contains 'Policies' -and
+    $entries.Count -gt 0 -and $policies.Count -eq $entries.Count
+if (-not $listValid) { $policies = @() }
 $baseIds = @($policies | Where-Object { $_.PolicyID -eq $_.BasePolicyID } | ForEach-Object { $_.PolicyID })
 $listed = $policies | Where-Object { "{$($_.PolicyID)}.cip" -ieq $supplementalFile } | Select-Object -First 1
 $first = Get-ChildItem -Path $cipPath -Filter *.cip |
     Where-Object { $_.Name -imatch "^\{[a-f0-9]{8}-([a-f0-9]{4}-){3}[a-f0-9]{12}\}\.cip$" } |
     Select-Object -First 1
 
-if (-not $ciList -or $first.Name -ine $supplementalFile -or $baseIds -contains $azureLocalBaseId -or
+if (-not $listValid) {
+    "NOT CHANGED: CiTool.exe didn't return a valid policy list on $env:COMPUTERNAME. Contact Microsoft Support with the Step 1 output."
+} elseif ($first.Name -ine $supplementalFile -or $baseIds -contains $azureLocalBaseId -or
     ($listed -and $baseIds -contains $listed.BasePolicyID)) {
     "NOT CHANGED: $env:COMPUTERNAME isn't affected. Run Step 1 on this node to see why."
 } elseif (Test-Path -LiteralPath "$($first.FullName).backup") {
