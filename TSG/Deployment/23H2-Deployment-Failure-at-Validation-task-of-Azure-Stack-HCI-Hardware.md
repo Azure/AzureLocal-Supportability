@@ -40,13 +40,22 @@ else {
 ## 2. Verify Secure Boot setting
 Run this cmdlet on each node to check the result:
 ```Powershell
-$secureBootEnabled = Confirm-SecureBootUEFI
+try {
+    $secureBootEnabled = Confirm-SecureBootUEFI -ErrorAction Stop
+}
+catch {
+    $secureBootEnabled = $null
+    Write-Host "Confirm-SecureBootUEFI failed: $($_.Exception.Message)"
+}
 Write-Host "SecureBootEnable: $secureBootEnabled"
-if ($secureBootEnabled -eq $false) {
+if ($secureBootEnabled -eq $true) {
+    Write-Host "SecureBoot is enabled. No issue found in SecureBoot setting"
+}
+elseif ($secureBootEnabled -eq $false) {
     Write-Host "SecureBoot issue is hit. You can follow the below mitigation details section to mitigate the issue"
 }
 else {
-    Write-Host "SecureBoot is enabled. No issue found in SecureBoot setting"
+    Write-Host "SecureBoot status could not be read. If the error says the cmdlet is not supported on this platform, the machine is not in UEFI mode and the hardware check treats Secure Boot as off, so follow the below mitigation details section. If it says access was denied, run this cmdlet in an elevated Windows PowerShell session"
 }
 ```
 Note: if both steps don't detect any issue, this is not the issue addressed by this article. Please refer to [Evaluate the deployment readiness of your environment for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/manage/use-environment-checker?view=azloc-24113&tabs=connectivity)
