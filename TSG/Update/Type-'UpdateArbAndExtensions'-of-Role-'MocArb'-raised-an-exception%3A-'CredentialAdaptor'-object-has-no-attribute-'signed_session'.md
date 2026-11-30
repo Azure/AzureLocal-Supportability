@@ -11,7 +11,7 @@ Type 'UpdateArbAndExtensions' of Role 'MocArb' raised an exception:
 
 **Severity:** High. The solution update stops at this step and stays failed until you fix the Az CLI on each affected node and resume the update. Steps 1 to 8 of the mitigation change only the Az CLI and its settings on the node; they do not restart the node or stop virtual machines. An administrator of the nodes can do them without Microsoft support, unless a step says to stop.
 
-Releases that ship customlocation 0.1.4 or later are not affected: customlocation 0.1.4 requires Az CLI 2.70.0 or later and works with it. This is a software issue in the Az CLI on the nodes; no hardware, firmware, or driver action applies.
+Releases that ship customlocation 0.1.4 or later are not affected: customlocation 0.1.4 requires Az CLI 2.70.0 or later and works with it. This is a software issue in the Az CLI on the nodes; no hardware, firmware, or driver action applies. The error happens before the command sends any request to Azure, so network, proxy, and firewall settings are not the cause.
 
 # Symptoms
 On an affected node, every `az customlocation` command that calls Azure fails with the same error, for example `az customlocation show --resource-group <resource group> --name <custom location name>`:
@@ -119,7 +119,7 @@ To mitigate we need to downgrade the Azure CLI version. To do this, we will remo
 
 Before you start:
 - Run [Issue Validation](#issue-validation) on every node. Follow these steps only on the nodes where it prints `RESULT: AFFECTED`.
-- You need administrator access to each affected node. Open **Windows PowerShell 5.1** with **Run as administrator** on the node, and run steps 1 to 8 in order in that same window: steps 3 and 5 use the variables that step 2 sets, the later blocks of step 6 use the variable that its first block sets, and step 6 updates the window's own `PATH`.
+- You need administrator access to each affected node. Open **Windows PowerShell 5.1** with **Run as administrator** on the node, and run steps 1 to 8 in order in that same window: steps 3 to 5 use the variables that step 2 sets, the later blocks of step 6 use the variable that its first block sets, and step 6 updates the window's own `PATH`.
 - Make sure no update step is running: wait until the update shows as failed before you change anything.
 - Between steps 3 and 5, the Az CLI is not installed on the node, so az commands fail there until step 5 completes.
 
@@ -143,7 +143,7 @@ Microsoft Azure CLI (32-bit) 2.71.0         {00000000-0000-0000-0000-00000000000
 - The releases affected by this issue use the 32-bit Az CLI, `Microsoft Azure CLI (32-bit)`. If the 64-bit version, `Microsoft Azure CLI (64-bit)`, is present, step 4 removes it.
 
 2. **Finding the packaged version of the Azure CLI in nugetstore**
-- A copy of the msi for the valid Az CLI version is available on each node in `C:\NugetStore`, in a folder named `Microsoft.AzureStack.AzureCLI.<version>`. This read-only block finds it and sets `$azcliPath` to the msi and `$azSupportedVersion` to the Az CLI version that the msi installs, which is the supported release of the Az CLI for your version of Azure Local.
+- A copy of the msi (the Windows Installer package) for the valid Az CLI version is available on each node in `C:\NugetStore`, in a folder named `Microsoft.AzureStack.AzureCLI.<version>`. This read-only block finds it, checks that the msi has a valid digital signature, and sets `$azcliPath` to the msi and `$azSupportedVersion` to the Az CLI version that the msi installs, which is the supported release of the Az CLI for your version of Azure Local.
 - During Update process, you might find multiple versions of this nuget. In case of multiple nugets for Azure CLI, the block picks the latest.
 
 ```Powershell
@@ -159,10 +159,17 @@ if (-not $azcliMsi) {
     Write-Host 'Stop: no Azure CLI msi was found in C:\NugetStore. Contact Microsoft support.'
 }
 elseif ($azcliMsi.Name -match '^azure-cli-(\d+\.\d+\.\d+)\.msi$') {
-    $azcliPath = $azcliMsi.FullName
-    $azSupportedVersion = $Matches[1]
-    Write-Host "Supported Az CLI version: $azSupportedVersion"
-    Write-Host "msi: $azcliPath"
+    $version = $Matches[1]
+    $signature = Get-AuthenticodeSignature -LiteralPath $azcliMsi.FullName
+    if ($signature.Status -ne 'Valid') {
+        Write-Host "Stop: the signature of $($azcliMsi.FullName) is $($signature.Status). Contact Microsoft support."
+    }
+    else {
+        $azcliPath = $azcliMsi.FullName
+        $azSupportedVersion = $version
+        Write-Host "Supported Az CLI version: $azSupportedVersion"
+        Write-Host "msi: $azcliPath"
+    }
 }
 else {
     Write-Host "Stop: $($azcliMsi.Name) is not a 32-bit Azure CLI msi. This release does not ship the Az CLI that this article restores; contact Microsoft support."
@@ -173,7 +180,7 @@ Example output:
 Supported Az CLI version: 2.67.0
 msi: C:\NugetStore\Microsoft.AzureStack.AzureCLI.2.67.0.1\content\azure-cli-2.67.0.msi
 ```
-- Continue only if the block printed the two lines above. A release whose msi is named `azure-cli-<version>-x64.msi` ships the 64-bit Az CLI and customlocation 0.1.4 or later, so it is not affected by this issue.
+- Continue only if the block printed the two lines above. Steps 3, 4, and 5 stop without changing anything if step 2 did not print them in the same window. A release whose msi is named `azure-cli-<version>-x64.msi` ships the 64-bit Az CLI and customlocation 0.1.4 or later, so it is not affected by this issue.
 
 3. **Uninstall any Azure CLI with an unsupported version**
 
@@ -201,6 +208,7 @@ msi: C:\NugetStore\Microsoft.AzureStack.AzureCLI.2.67.0.1\content\azure-cli-2.67
 **Changes:** uninstalls `Microsoft Azure CLI (64-bit)` if it is installed.
 ```Powershell
 & {
+    if (-not $azcliPath) { Write-Host 'Stop: run step 2 in this PowerShell window first.'; return }
     $uninstallKeys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
     $products = @(Get-ItemProperty -Path $uninstallKeys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*Azure CLI (64-bit)*' })
     if (-not $products) { Write-Host 'The 64-bit Azure CLI is not installed.'; return }
@@ -227,7 +235,7 @@ msi: C:\NugetStore\Microsoft.AzureStack.AzureCLI.2.67.0.1\content\azure-cli-2.67
     Write-Host "msiexec exit code: $($process.ExitCode). Log: $logFile"
 }
 ```
-- Expected result: `msiexec exit code: 0` (`3010` also means success). At any other exit code, do not continue and check the log. For example, `A newer version of Microsoft Azure CLI is already installed` means that step 3 or step 4 did not remove it.
+- Expected result: the block waits until the install finishes, which usually takes a few minutes, and prints `msiexec exit code: 0` (`3010` also means success). At any other exit code, do not continue and check the log. For example, `A newer version of Microsoft Azure CLI is already installed` means that step 3 or step 4 did not remove it.
 
 6. **Add the Az CLI path if not already added**
 - The installer adds the Az CLI folder to the system `PATH`, but a PowerShell window that was open before the install does not see the change. The following scriptblocks find the folder where step 5 installed `az.cmd`, and add it to the Environment Variables at Machine and Process level if not already added:
