@@ -22,22 +22,22 @@ If customer already started the update to 2601 and would like to complete the up
 Prerequisite: First check where the Orchestrator Service is and move it to the node you currently login. If you are already on the same node running the service, skip this step.
 ```powershell
 # Check if Orchestrator Group Exists and what node it is running at
-Get-ClusterGroup -Name "Azure Stack HCI Orchestrator Service Cluster Group"
+Get-ClusterGroup -Name "Azure Stack HCI Orchestrator Service Cluster Group"
 
 # Check where you are running
 Hostname
 
 # Move the cluster group to 
-Move-ClusterGroup -Name "Azure Stack HCI Orchestrator Service Cluster Group" -Name (Hostname)
+Move-ClusterGroup -Name "Azure Stack HCI Orchestrator Service Cluster Group" -Node (Hostname)
 ```
 
 Update Credential: This is the command to update the credential and then move the cluster to refresh the credential from store:
 ```powershell
-Set-ECEServiceSecret -ContainerName DomainAdmin -Credential (get-Credential)
-Get-ClusterGroup -Name "Azure Stack HCI Orchestrator Service Cluster Group" | Move-ClusterGroup
+Set-ECEServiceSecret -ContainerName DomainAdmin -Credential (get-Credential)
+Get-ClusterGroup -Name "Azure Stack HCI Orchestrator Service Cluster Group" | Move-ClusterGroup
 ```
 
 Resume Solution Update: Once the credential update completed, the update can be resumed from Azure portal (or manually on the node with the following command).
 ```powershell
-Get-SolutionUpdate | where State -eq InstallationFailed | Start-SolutionUpdate
+Get-SolutionUpdate | where State -eq InstallationFailed | Start-SolutionUpdate
 ```
