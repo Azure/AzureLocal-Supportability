@@ -45,45 +45,100 @@ The upgrade readiness validation fails with an error similar to:
 
 ### Step 1: Confirm this is the issue
 
-On each cluster node, check for GUID-named `.cip` files in the Code Integrity active policies folder:
+The affected validator checks only the first GUID-named `.cip` file that `Get-ChildItem` returns from the Code Integrity active policies folder. When that file is a supplemental policy, the validator finds no Code Integrity policy event (ID 3099 or 3096) for it and fails with the null-valued expression error. On affected nodes, that file is `{E060CBBE-A530-479A-BFA5-AD9C2BA94150}.cip`. A platform telemetry component places this supplemental policy in the folder even when the base policy that it extends, the Azure Local App Control for Business (WDAC) base policy (file `{A6368F66-E2C9-4AA2-AB79-8743F6597683}.cip`), isn't deployed. Without its base policy, the supplemental policy has no effect.
 
-```powershell
-Get-ChildItem "$env:SystemRoot\System32\CodeIntegrity\CiPolicies\Active" -Filter *.cip |
-    Where-Object { $_.Name -imatch "^\{[a-f0-9]{8}-([a-f0-9]{4}-){3}[a-f0-9]{12}\}\.cip$" } |
-    Select-Object Name, Length, LastWriteTime
-```
+On each cluster node, run the following script in an elevated PowerShell session. It lists the GUID-named `.cip` files in the order that the validator reads them, shows how `CiTool.exe` reports each one, and prints a result for the node. This step changes nothing.
 
-If this returns one or more `.cip` files but the system does not have customer-configured WDAC policies, you are hitting this known issue. The files are supplemental policies placed by a platform telemetry component and are safe to temporarily rename.
-
-### Step 2: Temporarily rename the supplemental policy files
-
-> [!WARNING]
-> Renaming active `.cip` files can change WDAC enforcement. Only use this workaround if you have confirmed WDAC is **not** intentionally configured/enforced in your environment.
-
-On **each cluster node** (not just the seed node), rename the supplemental `.cip` files so the validator no longer detects them:
 ```powershell
 $cipPath = "$env:SystemRoot\System32\CodeIntegrity\CiPolicies\Active"
+$ciTool = "$env:SystemRoot\System32\CiTool.exe"
+# Supplemental policy file from the telemetry component, and the ID of the Azure Local base policy it extends
+$supplementalFile = '{E060CBBE-A530-479A-BFA5-AD9C2BA94150}.cip'
+$azureLocalBaseId = 'a6368f66-e2c9-4aa2-ab79-8743f6597683'
+
+$ciList = if (Test-Path -LiteralPath $ciTool) { & $ciTool -lp -json | ConvertFrom-Json }
+$policies = @($ciList.Policies)
+$baseIds = @($policies | Where-Object { $_.PolicyID -eq $_.BasePolicyID } | ForEach-Object { $_.PolicyID })
 $cipFiles = Get-ChildItem -Path $cipPath -Filter *.cip |
     Where-Object { $_.Name -imatch "^\{[a-f0-9]{8}-([a-f0-9]{4}-){3}[a-f0-9]{12}\}\.cip$" }
 
-foreach ($file in $cipFiles) {
-    try {
-        Rename-Item -Path $file.FullName -NewName ($file.Name + ".backup") -ErrorAction Stop
-        Write-Host "Renamed: $($file.Name) -> $($file.Name).backup"
-    }
-    catch {
-        Write-Host "Failed to rename $($file.FullName): $($_.Exception.Message)" -ForegroundColor Red
-        throw
-    }
+$report = @(foreach ($file in $cipFiles) {
+    $policy = $policies | Where-Object { $_.PolicyID -eq $file.BaseName.Trim('{}') } | Select-Object -First 1
+    $type = if (-not $policy) { 'Not listed by CiTool' }
+        elseif ($policy.PolicyID -eq $policy.BasePolicyID) { 'Base policy' }
+        elseif ($baseIds -contains $policy.BasePolicyID) { 'Supplemental, base present' }
+        else { 'Supplemental, base not present' }
+    [pscustomobject]@{ File = $file.Name; Type = $type; FriendlyName = $policy.FriendlyName }
+})
+$report | Format-Table -AutoSize
+
+$first = $report | Select-Object -First 1
+if (-not $ciList) {
+    "STOP: CiTool.exe didn't return the policy list on $env:COMPUTERNAME."
+} elseif (-not $first) {
+    "NOT AFFECTED: no GUID-named .cip file on $env:COMPUTERNAME."
+} elseif ($first.Type -eq 'Base policy') {
+    "NOT AFFECTED: the first file on $env:COMPUTERNAME is a base policy."
+} elseif ($first.File -ieq $supplementalFile -and $baseIds -notcontains $azureLocalBaseId -and
+          $first.Type -in @('Supplemental, base not present', 'Not listed by CiTool')) {
+    "AFFECTED: the first file on $env:COMPUTERNAME is $supplementalFile, and its base policy isn't present."
+} else {
+    "STOP: the first file on $env:COMPUTERNAME is $($first.File) ($($first.Type))."
 }
 ```
 
+The `Type` column shows `Base policy`, `Supplemental, base present`, `Supplemental, base not present`, or `Not listed by CiTool`. The last line is the result for the node:
+
+- `AFFECTED`: the affected validator fails on this node. Continue with Step 2 on this node.
+- `NOT AFFECTED`: the first file is a base policy, or there is no GUID-named file, so this issue doesn't occur on this node. Don't rename anything on it.
+- `STOP`: the first file is a policy that this workaround doesn't cover, such as a supplemental policy whose base policy is present, or `CiTool.exe` didn't return its policy list. Renaming that file could change App Control enforcement. Don't rename anything on this node, and contact Microsoft Support with the output.
+
+If no node reports `AFFECTED`, this known issue doesn't explain the error. Don't continue with Step 2.
+
+### Step 2: Temporarily rename the supplemental policy file
+
+**Changes:** On the node where you run it, the script renames `{E060CBBE-A530-479A-BFA5-AD9C2BA94150}.cip` in the active policies folder to `{E060CBBE-A530-479A-BFA5-AD9C2BA94150}.cip.backup`, but only if the node still reports `AFFECTED` in the Step 1 test. It leaves every other policy file as it is, doesn't refresh App Control policies, and doesn't restart the node or affect running VMs. This supplemental policy has no effect while its base policy isn't deployed, so the rename doesn't change what App Control allows to run.
+
+**Plan for:** running Step 3 right after you rename the file on every node that reports `AFFECTED`; no maintenance window is needed. The telemetry component copies the file back into the folder whenever it's installed, and the affected validator then fails again until you repeat Steps 1 and 2.
+
+> [!WARNING]
+> Rename only `{E060CBBE-A530-479A-BFA5-AD9C2BA94150}.cip`, and only on a node where Step 1 reports `AFFECTED`. Don't rename a base policy file, such as `{A6368F66-E2C9-4AA2-AB79-8743F6597683}.cip`, or a supplemental policy file whose base policy is present. Renaming those changes App Control enforcement on the node: it can weaken protection or block software that the policy allows.
+
+In an elevated PowerShell session on each node that reports `AFFECTED` in Step 1 (on other nodes, the script changes nothing), run:
+```powershell
+$cipPath = "$env:SystemRoot\System32\CodeIntegrity\CiPolicies\Active"
+$ciTool = "$env:SystemRoot\System32\CiTool.exe"
+$supplementalFile = '{E060CBBE-A530-479A-BFA5-AD9C2BA94150}.cip'
+$azureLocalBaseId = 'a6368f66-e2c9-4aa2-ab79-8743f6597683'
+
+# Pre-check: repeat the Step 1 test and rename only if this node is affected
+$ciList = if (Test-Path -LiteralPath $ciTool) { & $ciTool -lp -json | ConvertFrom-Json }
+$policies = @($ciList.Policies)
+$baseIds = @($policies | Where-Object { $_.PolicyID -eq $_.BasePolicyID } | ForEach-Object { $_.PolicyID })
+$listed = $policies | Where-Object { "{$($_.PolicyID)}.cip" -ieq $supplementalFile } | Select-Object -First 1
+$first = Get-ChildItem -Path $cipPath -Filter *.cip |
+    Where-Object { $_.Name -imatch "^\{[a-f0-9]{8}-([a-f0-9]{4}-){3}[a-f0-9]{12}\}\.cip$" } |
+    Select-Object -First 1
+
+if (-not $ciList -or $first.Name -ine $supplementalFile -or $baseIds -contains $azureLocalBaseId -or
+    ($listed -and $baseIds -contains $listed.BasePolicyID)) {
+    "NOT CHANGED: $env:COMPUTERNAME isn't affected. Run Step 1 on this node to see why."
+} elseif (Test-Path -LiteralPath "$($first.FullName).backup") {
+    "NOT CHANGED: $($first.Name).backup already exists on $env:COMPUTERNAME. Keep both files and contact Microsoft Support."
+} else {
+    Rename-Item -LiteralPath $first.FullName -NewName "$($first.Name).backup" -ErrorAction Stop
+    "RENAMED: $($first.Name) -> $($first.Name).backup on $env:COMPUTERNAME"
+}
+```
+
+Expected result: a `RENAMED:` line on each node that reported `AFFECTED`. If the script prints `NOT CHANGED`, follow the guidance in the message. If it prints an error, stop and contact Microsoft Support.
+
 > [!IMPORTANT]
-> Do **not** delete the `.cip` files. Renaming them with a `.backup` extension is sufficient and reversible. These files are managed by a platform component and may be recreated during future operations.
+> Do **not** delete the `.cip` file. Renaming it with a `.backup` extension is sufficient and reversible; see [Roll back the rename](#roll-back-the-rename). This file is managed by a platform component and may be recreated during future operations.
 
 ### Step 3: Re-run upgrade readiness validation
 
-After renaming the files on all nodes, re-run the upgrade validation:
+After renaming the file on every affected node, re-run the upgrade validation:
 
 ```powershell
 Invoke-AzStackHciUpgradeValidation
@@ -91,19 +146,36 @@ Invoke-AzStackHciUpgradeValidation
 
 The `Test-WdacEnablement` check should now pass. If other validators fail, address those separately - this workaround only resolves the WDAC supplemental policy crash.
 
+If `Test-WdacEnablement` fails with the null-valued expression error again, run Step 1 on every node. If a node reports `AFFECTED` again, the telemetry component copied the file back; repeat Step 2 on that node and re-run the validation. If no node reports `AFFECTED`, [roll back the rename](#roll-back-the-rename) and contact Microsoft Support.
+
 ### Step 4: Verify and continue
 
-After successful validation, you can proceed with the upgrade. The renamed `.backup` files do not need to be restored - the platform component will recreate them if needed during subsequent lifecycle operations.
+After successful validation, you can proceed with the upgrade. The renamed `.backup` file does not need to be restored - the platform component will recreate it if needed during subsequent lifecycle operations.
 
-To verify the current WDAC policy state after workaround:
+To verify the current WDAC policy state after the workaround, run the Step 1 script again on each node. Expected result: `NOT AFFECTED` on every node. Only `{E060CBBE-A530-479A-BFA5-AD9C2BA94150}.cip` is renamed; base policy files and other policy files stay in place. If a node reports `AFFECTED` or `STOP`, follow the guidance in Step 1.
+
+### Roll back the rename
+
+If `Test-WdacEnablement` still fails with the null-valued expression error after Step 2, or you need to undo the rename, run the following script in an elevated PowerShell session on each node where Step 2 printed `RENAMED`.
+
+**Changes:** renames `{E060CBBE-A530-479A-BFA5-AD9C2BA94150}.cip.backup` back to `{E060CBBE-A530-479A-BFA5-AD9C2BA94150}.cip` on the node where you run it. It doesn't change any other file, doesn't refresh App Control policies, and doesn't restart the node.
 
 ```powershell
-# Confirm no active GUID-named CIP files remain
-Get-ChildItem "$env:SystemRoot\System32\CodeIntegrity\CiPolicies\Active" -Filter *.cip |
-    Where-Object { $_.Name -imatch "^\{[a-f0-9]{8}-([a-f0-9]{4}-){3}[a-f0-9]{12}\}\.cip$" }
+$cipPath = "$env:SystemRoot\System32\CodeIntegrity\CiPolicies\Active"
+$supplementalFile = '{E060CBBE-A530-479A-BFA5-AD9C2BA94150}.cip'
+$original = Join-Path $cipPath $supplementalFile
+
+if (-not (Test-Path -LiteralPath "$original.backup")) {
+    "NOT CHANGED: there is no $supplementalFile.backup on $env:COMPUTERNAME."
+} elseif (Test-Path -LiteralPath $original) {
+    "NOT CHANGED: $supplementalFile is already back on $env:COMPUTERNAME. Leave both files in place."
+} else {
+    Rename-Item -LiteralPath "$original.backup" -NewName $supplementalFile -ErrorAction Stop
+    "RESTORED: $supplementalFile on $env:COMPUTERNAME"
+}
 ```
 
-This should return no results, confirming the workaround is in place.
+Expected result: `RESTORED:` and the file name. If it prints `NOT CHANGED`, there is nothing to restore on that node. With the file back, the affected validator fails with the null-valued expression error again on that node.
 
 ## Applicable Versions
 
