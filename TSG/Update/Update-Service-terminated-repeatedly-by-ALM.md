@@ -139,7 +139,7 @@ If the problem is still occurring, the final thing to do is to temporarily incre
 
 This can be done by changing the configured value for the memory limit in the update service agent manifest on each node and restarting the ALM agent. To do so, set the expected values at the top of this script in MB (existing suggested values are warning: 5.5GB and error: 6GB) and run this script **on every cluster node**.
 
-On newer releases, including 2701, there is no ALM agent and no `C:\Agents\AgentManifests` folder; the Resource Governor Agent enforces the limit. The update service limits appear in two files on each node: the update service's registration file, `Azure Stack HCI Update Service.json` in `C:\ProgramData\Microsoft\AzureStack\ResourceGovernance`, and `AgentManifest.json` in the update service package folder under `C:\NugetStore`. On 2701 both files hold the suggested values (warning 5632 MB, error 6144 MB). On these releases the script reads both files on each node and changes nothing: it reports the limits in each file, or stops if a file holds lower values than those at the top of the script. Don't edit either file; if the limits are lower, contact Microsoft Support.
+On newer releases, including 2701, there is no ALM agent and no `C:\Agents\AgentManifests` folder; the Resource Governor Agent enforces the limit. The update service limits appear in two files on each node: the update service's registration file, `Azure Stack HCI Update Service.json` in `C:\ProgramData\Microsoft\AzureStack\ResourceGovernance`, and `AgentManifest.json` in the update service package folder under `C:\NugetStore`. On 2701 both files hold the suggested values (warning 5632 MB, error 6144 MB). On these releases the script reads both files on each node and changes nothing: it reports the limits in each file, or stops if a file holds lower values than those at the top of the script. It also stops if it can't find one of the files, because one file alone can't confirm the limits. Don't edit either file; if the script stops, contact Microsoft Support.
 
 > [!NOTE]
 > On releases that use ALM (the `C:\Agents\AgentManifests` folder exists), the maximum value allowed by ALM resource governance is **8GB (8192 MB)**. If the configured error limit exceeds this, the next Solution update will fail at patching the update service. If the error limit is configured higher than 8GB temporarily, it must be reset down to 8192 or lower before taking the next Solution update.
@@ -169,6 +169,7 @@ Invoke-Command -ComputerName $nodes -ScriptBlock {
     {
         # No ALM (newer releases, including 2701). Report the limits from both files that hold them, and change nothing.
         $limitFiles = @(Join-Path $env:ProgramData "Microsoft\AzureStack\ResourceGovernance\Azure Stack HCI Update Service.json")
+        $notFound = @()
         $updateService = Get-CimInstance -ClassName Win32_Service -Filter "Name='Azure Stack HCI Update Service'"
         if ($updateService -and $updateService.PathName -match '^"?([^"]+\.exe)')
         {
@@ -176,19 +177,14 @@ Invoke-Command -ComputerName $nodes -ScriptBlock {
         }
         else
         {
-            Write-Host "[$($env:ComputerName)] The Azure Stack HCI Update Service is not installed on this node, so its AgentManifest.json is not checked"
-        }
-        $foundFiles = @($limitFiles | Where-Object { Test-Path -LiteralPath $_ })
-        if ($foundFiles.Count -eq 0)
-        {
-            throw "[$($env:ComputerName)] Unable to find the update service memory limits at $($limitFiles -join ' or ')"
+            $notFound += "AgentManifest.json (the Azure Stack HCI Update Service is not installed on this node)"
         }
         $lowerLimits = $false
         foreach ($limitFile in $limitFiles)
         {
-            if ($foundFiles -notcontains $limitFile)
+            if (-not (Test-Path -LiteralPath $limitFile))
             {
-                Write-Host "[$($env:ComputerName)] Not found: $limitFile"
+                $notFound += $limitFile
                 continue
             }
             $limits = @{}
@@ -204,7 +200,11 @@ Invoke-Command -ComputerName $nodes -ScriptBlock {
         {
             throw "[$($env:ComputerName)] The update service memory limits are lower than the suggested values. Don't edit these files; contact Microsoft Support."
         }
-        Write-Host "[$($env:ComputerName)] No changes needed. The limits are at least the suggested values."
+        if ($notFound.Count -gt 0)
+        {
+            throw "[$($env:ComputerName)] Can't confirm the update service memory limits on this node, because not every file that holds them was found. Not found: $($notFound -join '; '). Contact Microsoft Support."
+        }
+        Write-Host "[$($env:ComputerName)] No changes needed. Both files set at least the suggested values."
         return
     }
 
