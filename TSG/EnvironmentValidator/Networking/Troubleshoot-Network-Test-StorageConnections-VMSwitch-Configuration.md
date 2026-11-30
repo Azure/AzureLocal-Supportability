@@ -149,6 +149,14 @@ Get-VMSwitch -SwitchType External | ForEach-Object {
 } | Format-Table -AutoSize
 ```
 
+Example output on a node where the check accepts the switch:
+
+```text
+Switch     EmbeddedTeaming Members                    CheckAccepts
+------     --------------- -------                    ------------
+testSwitch            True Contoso Network Adapter #2         True
+```
+
 Expected result:
 
 - A node that the output reports as `has VMSwitch [testSwitch]` shows `testSwitch` with `CheckAccepts` set to `True`.
