@@ -17,6 +17,7 @@ Use this guide when a required .NET 10 runtime is missing on an Azure Local node
 ## Table of contents
 
 - [Symptoms](#symptoms)
+- [Where this failure appears](#where-this-failure-appears)
 - [Diagnosis](#diagnosis)
 - [Recovery](#recovery)
 - [Verification](#verification)
@@ -32,6 +33,30 @@ It was reported that .NET 10 was removed after updating from 10.0.6 to 10.0.15. 
 To find the exact versions impacted we did internal testing and found that versions of .NET 10.0.10 and below had the issue. These were installed for Azure Local versions from 2604 to 2607 inclusive. You should only see the issue when updating to 2610 or 2611 as we changed how updates were done that expose this bug and will be fixed for 2701.
 
 We have not validated that .NET 8 has the bug but just incase I have included some notes for each step on how to mitigate if you are missing .NET 8 and need it installed.
+
+## Where this failure appears
+
+| Surface | Status | Evidence |
+| --- | --- | --- |
+| PowerShell on an Azure Local node | shown | The [Diagnosis](#diagnosis) check prints `dotnet.exe is missing` or `Required .NET 10 runtime Microsoft.AspNetCore.App is missing` (or `Microsoft.NETCore.App`) under the node's name. On the node, `dotnet --list-runtimes` lists no `Microsoft.NETCore.App 10.0` or no `Microsoft.AspNetCore.App 10.0` line. |
+| Windows event logs | shown | Each time a service that needs the missing runtime tries to start, the .NET host writes an Error to the **Application** log on that node, with source `.NET Runtime` and Event ID **1023**. The message starts with `Description: A .NET application failed.`, names the service's executable on the `Application:` line, and says `You must install or update .NET to run this application.` Its `Framework:` line names the missing runtime and the version the service needs, such as `Framework: 'Microsoft.AspNetCore.App', version '10.0.0' (x64)`, and the message then lists the versions it found. The command after this table lists these events. Service Control Manager entries in the System log were not characterized. |
+| Windows Failover Cluster Manager | shown | Under **Roles**, the `Azure Stack HCI Orchestrator Service Cluster Group` role and its `Azure Stack HCI Orchestrator Service` resource show the same state that `Get-ClusterGroup` returns in the Diagnosis. The orchestrator service needs both .NET 10 runtimes, so it can't come online on a node that is missing one. An online role doesn't show that every node has the runtimes. |
+| Component / tool log files | not-evident | The failing service writes nothing to its own log files, because the .NET host stops before the service's code runs. Logs of other components that call the service were not characterized. |
+| Azure portal | absent | Not characterized. |
+| Cluster logs (`Get-ClusterLog`) | absent | Not characterized. |
+| Windows Admin Center (standalone host) | absent | Not characterized. |
+| Windows Admin Center in the Azure portal | absent | Not characterized. |
+
+To list these events for the last 30 days, run this on each node:
+
+```powershell
+Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = '.NET Runtime'; Id = 1023; StartTime = (Get-Date).AddDays(-30) } -ErrorAction SilentlyContinue |
+    Where-Object { $_.Message -like '*You must install*' } |
+    Select-Object -First 10 -Property TimeCreated, MachineName, Message |
+    Format-List
+```
+
+Each event shows when it was written, the node and the full message. No output means no such event on that node in that period.
 
 ## Diagnosis
 
@@ -158,6 +183,6 @@ Rerun the Diagnosis commands. Confirm the required x64 runtime is listed and `EC
 
 ## Escalation
 
-Contact Microsoft Support if the package is unavailable, an installer fails or requests a reboot, a required runtime remains missing, or a component remains unhealthy. Provide the Azure Local solution version, affected node, runtime listing, service and cluster-group status, installer names and exit codes, and any start/restart errors.
+Contact Microsoft Support if the package is unavailable, an installer fails or requests a reboot, a required runtime remains missing, or a component remains unhealthy. Provide the Azure Local solution version, affected node, runtime listing, service and cluster-group status, installer names and exit codes, the `.NET Runtime` Event ID 1023 events from the Application log (see [Where this failure appears](#where-this-failure-appears)), and any start/restart errors.
 
 For background, see the Microsoft-maintained [ASP.NET Core issue 67128](https://github.com/dotnet/aspnetcore/issues/67128). It is not required to reproduce the issue before restoring a confirmed missing runtime.
