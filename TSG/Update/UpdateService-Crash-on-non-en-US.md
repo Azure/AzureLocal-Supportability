@@ -43,7 +43,7 @@ Azure Stack HCI Update Service Cluster Group Node02    Online
 In a PowerShell session on that node, you can then check for update service crashes in the Application log with the specified message. The presence of a matching event found indicates the issue.
 
 ```powershell
-Get-WinEvent -LogName Application | ? Message -match "The compaction percentage must be between 0 and 1" | select -First 1
+Get-WinEvent -LogName Application | ? Message -match "The compaction percentage must be between 0 and 1" | select -First 1
 ```
 
 # Cause
@@ -58,54 +58,54 @@ Execute the following script in a PowerShell session on one of the cluster nodes
 ```powershell
 
 $settingsMitigation = {
-    $ErrorActionPreference = "Stop"
-    $rootInstallPath = Get-Package -Destination C:\Agents\ -Name Microsoft.AzureStack.UpdateWinService | % Source | Split-Path
-    $settingsFilePath = Join-Path $rootInstallPath "content\UpdateWinService\Settings.xml"
+    $ErrorActionPreference = "Stop"
+    $rootInstallPath = Get-Package -Destination C:\Agents\ -Name Microsoft.AzureStack.UpdateWinService | % Source | Split-Path
+    $settingsFilePath = Join-Path $rootInstallPath "content\UpdateWinService\Settings.xml"
 
-    Write-Host "[$($env:ComputerName)] Reading Settings.xml from $settingsFilePath"
-    if (-not (Test-Path $settingsFilePath)) {
-        throw "[$($env:ComputerName)] Unable to find Settings.xml at the expected path: $settingsFilePath"
-    }
+    Write-Host "[$($env:ComputerName)] Reading Settings.xml from $settingsFilePath"
+    if (-not (Test-Path $settingsFilePath)) {
+        throw "[$($env:ComputerName)] Unable to find Settings.xml at the expected path: $settingsFilePath"
+    }
 
-    Add-Type -AssemblyName "System.Xml.Linq"  
+    Add-Type -AssemblyName "System.Xml.Linq"  
 
-    $xml = [xml](Get-Content $settingsFilePath)
-    $nsMgr = New-Object System.Xml.XmlNamespaceManager($xml.NameTable)
-    $nsMgr.AddNamespace("fab", "http://schemas.microsoft.com/2011/01/fabric")
+    $xml = [xml](Get-Content $settingsFilePath)
+    $nsMgr = New-Object System.Xml.XmlNamespaceManager($xml.NameTable)
+    $nsMgr.AddNamespace("fab", "http://schemas.microsoft.com/2011/01/fabric")
 
-    $targetSection = $xml.SelectSingleNode("//fab:Section[@Name='ServiceConfigSection']", $nsMgr)
-    if (-not $targetSection)
-    {
-        throw "[$($env:ComputerName)] Unable to find the ServiceConfigSection section in Settings.xml"
-    }
+    $targetSection = $xml.SelectSingleNode("//fab:Section[@Name='ServiceConfigSection']", $nsMgr)
+    if (-not $targetSection)
+    {
+        throw "[$($env:ComputerName)] Unable to find the ServiceConfigSection section in Settings.xml"
+    }
 
-    $paramsToAdd = @(
-        "Cache/Memory/CompactionPercentage/UpdateLocation",
-        "Cache/Memory/CompactionPercentage/Update",
-        "Cache/Memory/CompactionPercentage/UpdateRun",
-        "Cache/Memory/CompactionPercentage/DiscoveryDiagnosticInfo",
-        "Cache/Memory/CompactionPercentage/ActionPlanInstance",
-        "Cache/Memory/CompactionPercentage/CloudParametersXml"
-    )
+    $paramsToAdd = @(
+        "Cache/Memory/CompactionPercentage/UpdateLocation",
+        "Cache/Memory/CompactionPercentage/Update",
+        "Cache/Memory/CompactionPercentage/UpdateRun",
+        "Cache/Memory/CompactionPercentage/DiscoveryDiagnosticInfo",
+        "Cache/Memory/CompactionPercentage/ActionPlanInstance",
+        "Cache/Memory/CompactionPercentage/CloudParametersXml"
+    )
 
-    foreach ($param in $paramsToAdd) {
-        $existingParam = $targetSection.Parameter | Where-Object Name -eq $param
-        if ($existingParam) {
-            Write-Host "[$($env:ComputerName)] Parameter $param already exists. Skipping addition." -Foregroundcolor Gray
-            continue
-        }
+    foreach ($param in $paramsToAdd) {
+        $existingParam = $targetSection.Parameter | Where-Object Name -eq $param
+        if ($existingParam) {
+            Write-Host "[$($env:ComputerName)] Parameter $param already exists. Skipping addition." -Foregroundcolor Gray
+            continue
+        }
 
-        $newParam = $xml.CreateElement("Parameter", "http://schemas.microsoft.com/2011/01/fabric")
-        $newParam.SetAttribute("Name", $param)
-        $newParam.SetAttribute("Value", "1")
+        $newParam = $xml.CreateElement("Parameter", "http://schemas.microsoft.com/2011/01/fabric")
+        $newParam.SetAttribute("Name", $param)
+        $newParam.SetAttribute("Value", "1")
 
-        $targetSection.AppendChild($newParam) | Out-Null
-        Write-Host "[$($env:ComputerName)] Added parameter: $param"
-    }
+        $targetSection.AppendChild($newParam) | Out-Null
+        Write-Host "[$($env:ComputerName)] Added parameter: $param"
+    }
 
-    # Save the updated XML
-    Write-Host "[$($env:ComputerName)] Saving modified Settings.xml to $settingsFilePath"
-    $xml.Save($settingsFilePath)
+    # Save the updated XML
+    Write-Host "[$($env:ComputerName)] Saving modified Settings.xml to $settingsFilePath"
+    $xml.Save($settingsFilePath)
 }
 
 $nodes = Get-ClusterNode | % Name
