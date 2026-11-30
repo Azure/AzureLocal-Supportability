@@ -1,6 +1,36 @@
+<!-- tsg-metadata
+{
+  "schema": "azure-local-supportability/tsg-metadata/v2",
+  "document_type": "troubleshoot",
+  "products": ["Azure Local"],
+  "detector": {
+    "type": "eventlog",
+    "signal": "Application log, source .NET Runtime, Event ID 1025, message contains: The compaction percentage must be between 0 and 1"
+  }
+}
+-->
+
 # TSG: 2508 Update: UpdateBootstrap ResetOverrideDiscoveryUri  A WebException occurred
 
-This failure can occur in the 2508 update. It is believed to be found in environments using a non en-US locale. This happens because of a persistent crash of the update service in these environments.
+This failure can occur in the 2508 update. It is found in environments that use a non-en-US locale. This happens because of a persistent crash of the update service in these environments.
+
+| Field | Value |
+| --- | --- |
+| Applies to | Azure Local clusters that are installing the 2508 solution update. The update service in 2509 and later includes the fix. |
+| Severity | High. The update can't finish, and update cmdlets don't respond, until the update service is fixed. The crash itself doesn't stop running VMs. |
+| Who should act | The cluster administrator. This isn't a network, hardware, or firmware issue. |
+| Where to run the steps | An elevated Windows PowerShell 5.1 session on a cluster node, with permission to run commands on every cluster node. |
+| Time needed | About 15 minutes to confirm and fix, plus the time to finish the update. |
+| What the fix changes | It adds six cache settings to the update service's `Settings.xml` file on each node. This needs no restart and no maintenance window. Resuming the update afterwards needs the same maintenance window as the original update. |
+
+## Table of contents
+
+- [Symptoms](#symptoms)
+- [Issue Validation](#issue-validation)
+- [Where this failure appears](#where-this-failure-appears)
+- [Cause](#cause)
+- [Mitigation Details](#mitigation-details)
+- [Escalation](#escalation)
 
 # Symptoms
 There are two symptoms that may be observed. 
@@ -14,20 +44,22 @@ A WebException occurred while sending a RestRequest. WebException.Status: Connec
 at ResetOverrideDiscoveryUri, C:\NugetStore\Microsoft.AS.UpdateBootstrap.10.2508.0.5\content\Classes\UpdateBootstrap\UpdateBootstrap.psm1: line 646
 ```
 
+The `WebException.Status` value can also be `ProtocolError`. Either way, the update service that listens on port 4900 isn't running because it keeps crashing. This isn't a network problem.
+
 2. The update action plan fails due to another issue earlier in the action plan and update service cmdlets like `Get-SolutionUpdate` are non-responsive.
 
 In addition, because the condition causes update service to continually crash, update progress may not be shown in the portal and Solution update cmdlets (`Get-SolutionUpdate`, `Get-SolutionUpdateEnvironment`) would time out or fail.
 
 # Issue Validation
-To confirm the scenario that you are encountering is the issue documented in this article, confirm you are seeing the following behavior(s)
+To confirm the scenario that you are encountering is the issue documented in this article, confirm you are seeing the following behavior(s). The checks in this section change nothing.
 
-In some cases, the update will fail at the `ResetOverrideDiscoveryUri` step. This can be detected by checking the error message associated with the most recently failed action plan. Output from the command below confirms the issue.
+In some cases, the update will fail at the `ResetOverrideDiscoveryUri` step. This can be detected by checking the error message associated with the most recently failed action plan. Output from the command below shows that the most recent failed solution update failed at this step. That step can also fail for other reasons, so confirm the crash with the Application log check that follows. No output means that the most recent failed solution update didn't fail at this step; continue with the Application log check.
 
 ```powershell
 Get-ActionPlanInstances | where { $_.RuntimeParameters.updateId -match "Solution" } | where Status -eq "Failed" | sort EndDateTime | select -Last 1 | where ProgressAsXml -match "Type 'ResetOverrideDiscoveryUri' of Role 'UpdateBootstrap' raised an exception" | ft InstanceId
 ```
 
-In case the latest update failure was not associated with the ResetOverrideDiscoveryUri interface, the failure can be detected by checking the Application log on the node owning the update service cluster group.
+Whether or not the latest update failure was associated with the ResetOverrideDiscoveryUri interface, the crash can be detected by checking the Application log on the node owning the update service cluster group.
 
 ```powershell
 Get-ClusterGroup *Update*
@@ -40,14 +72,49 @@ Name                                         OwnerNode State
 Azure Stack HCI Update Service Cluster Group Node02    Online
 ```
 
-In a PowerShell session on that node, you can then check for update service crashes in the Application log with the specified message. The presence of a matching event found indicates the issue.
+The state is usually `Online` even while the service keeps crashing, because the cluster restarts the service about a second after each crash.
+
+In a PowerShell session on that node, you can then check for update service crashes in the Application log with the specified message. Each crash writes an Error event from the source `.NET Runtime` with Event ID 1025. The command reads only the `.NET Runtime` events, which is much faster than reading every event in the log. The presence of a matching event confirms the issue.
 
 ```powershell
-Get-WinEvent -LogName Application | ? Message -match "The compaction percentage must be between 0 and 1" | select -First 1
+Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = '.NET Runtime' } -ErrorAction SilentlyContinue |
+    Where-Object Message -match 'The compaction percentage must be between 0 and 1' |
+    Select-Object -First 1 | Format-List TimeCreated, Id, Message
 ```
 
+Sample output, shortened:
+```
+TimeCreated : 9/2/2025 8:14:31 AM
+Id          : 1025
+Message     : Application: Microsoft.AzureStack.UpdateService.WinSvcHost.exe
+              Framework Version: v4.0.30319
+              Description: The application requested process termination through System.Environment.FailFast(string message).
+              Message: ... CacheSettings is not valid: The compaction percentage must be between 0 and 1. ...
+```
+
+The command shows the newest matching event. While the issue is active, the service crashes again every few seconds, so `TimeCreated` is only seconds or minutes old. An older event alone can be left over from a crash that has already been fixed.
+
+No output means that this node's Application log has no such event. The update service can run on any node, so run the same command on the other nodes. If no node has the event, this article doesn't apply. See [Escalation](#escalation).
+
+# Where this failure appears
+
+| Surface | Status | Evidence |
+| --- | --- | --- |
+| PowerShell on an Azure Local node | shown | The checks in [Issue Validation](#issue-validation) find the failed action plan and the crash event. `Get-SolutionUpdate` and `Get-SolutionUpdateEnvironment` time out or fail. `Get-ClusterGroup *Update*` usually still shows `Online`, so that state doesn't rule out this issue. |
+| Azure portal | absent | Not characterized. |
+| Windows event logs | shown | Application log: one Error event from `.NET Runtime`, Event ID 1025, for each crash, with `The compaction percentage must be between 0 and 1` in its message. Each crash also writes an `Application Error` event, Event ID 1000, for `Microsoft.AzureStack.UpdateService.WinSvcHost.exe` with exception code `0x80131623`. That event doesn't contain the message, and other problems can cause it too. Applications and Services Logs > Microsoft > Windows > FailoverClustering > Operational: Event ID 1637 shows the resource `Azure Stack HCI Update Service` change from state `Online` to state `ProcessingFailure` every few seconds, and Event ID 1817 shows it online again about a second later. |
+| Cluster logs (`Get-ClusterLog`) | shown | The cluster log of the node that hosts the role records the same state changes that Event ID 1637 shows, as lines such as `[RCM] TransitionToState(Azure Stack HCI Update Service) Online-->ProcessingFailure. (Generic Service)`. |
+| Windows Failover Cluster Manager | shown | Roles: `Azure Stack HCI Update Service Cluster Group` changes to `Pending` for about a second every few seconds and then returns to `Online`, so at a glance it looks healthy. |
+| Windows Admin Center (standalone host) | absent | Not characterized. |
+| Windows Admin Center in the Azure portal | absent | Not characterized. |
+| Component / tool log files (on disk) | absent | Not characterized. |
+
 # Cause
-This is caused by an incorrect handling of locale-specific string conversion in the update service that causes the service to crash continuously. Specifically, this is caused by inconsistent handling of serialization/deserialization of a value of type `double` (0.05). In locales where a comma (,) is a decimal delimiter, the conversion back to `double` is causing the value to be interpreted incorrectly.
+This is caused by an incorrect handling of locale-specific string conversion in the update service that causes the service to crash continuously. Specifically, the service writes the default compaction percentage of its caches, a value of type `double` (0.05), as the text `0.05`, and then reads it back using the number format of the locale it runs in.
+
+In locales that use a comma (,) as the decimal separator and a period (.) to group digits, such as German (de-DE), Italian (it-IT), or Spanish (es-ES), `0.05` is read as `5`. That value fails the check that the compaction percentage is between 0 and 1, and the service stops every time it starts. In locales that group digits with a space, such as French (fr-FR), the text can't be read at all, the service uses the default value instead, and this check passes.
+
+The update service that the 2508 update installs has this issue. The update service in 2509 and later reads these values the same way in every locale.
 
 # Mitigation Details
 
@@ -147,3 +214,12 @@ $update = Get-SolutionUpdate | where ResourceId -match "2508.1001" | where State
 $update | Start-SolutionUpdate
 ```
 
+# Escalation
+
+Contact Microsoft Support if no node has the crash event while update cmdlets still time out, if the script in step 1 reports an error that you can't fix, or if the service still crashes after the change. Include:
+
+- the output of the checks in [Issue Validation](#issue-validation), including the newest crash event;
+- the output of the script in step 1 from every node;
+- the Azure Local version you are updating from, and the update you are installing.
+
+To collect logs for the support case, see [Collect diagnostic logs for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/manage/collect-logs). For general update troubleshooting, see [Troubleshoot solution updates for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/update/update-troubleshooting-23h2).
