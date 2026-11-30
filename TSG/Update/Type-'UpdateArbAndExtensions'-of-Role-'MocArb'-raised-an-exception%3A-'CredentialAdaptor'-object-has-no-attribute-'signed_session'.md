@@ -76,7 +76,7 @@ Start-Process msiexec.exe -Wait -ArgumentList $argStr
 - The following scriptblock will add the Az CLI path to the Environment Variables at Machine and Proces level if not already added:
 
 ```Powershell
-$NewPath = "C:\Program Files (x86)\Microsoft SDKs\Azure\CLI2\wbin" # Az CLI path
+$NewPath = "C:\Program Files (x86)\Microsoft SDKs\Azure\CLI2\wbin" # Az CLI path
 ```
 - Add to Environment Variable at Machine level:
 ```Powershell
@@ -93,14 +93,14 @@ else {
 
 - Add to Environment Variable at Process level:
 ```Powershell
-$path = [Environment]::GetEnvironmentVariable('PATH', 'Process')  
-if ( -not( $path -like "*$NewPath*") ) {  
-    $path += ";$NewPath;"  
-    [Environment]::SetEnvironmentVariable('PATH', $path, 'Process')  
-    Write-Host "Path [$NewPath]  set to Process level environment Path variable" -Verbose  
+$path = [Environment]::GetEnvironmentVariable('PATH', 'Process')  
+if ( -not( $path -like "*$NewPath*") ) {  
+    $path += ";$NewPath;"  
+    [Environment]::SetEnvironmentVariable('PATH', $path, 'Process')  
+    Write-Host "Path [$NewPath]  set to Process level environment Path variable" -Verbose  
 }  
-else {  
-    Write-Host "Path [$NewPath] already set at Process Level" -Verbose  
+else {  
+    Write-Host "Path [$NewPath] already set at Process Level" -Verbose  
 }  
 ```
 
@@ -109,8 +109,8 @@ else {
 $updatedMachineLevelPath = [Environment]::GetEnvironmentVariable('PATH', 'Machine')
 Write-Host "Updated Machine Level Path = $updatedMachineLevelPath" -Verbose
   
-$updatedProcessLevelPath = [Environment]::GetEnvironmentVariable('PATH', 'Process')  
-Write-Host "Updated Process Level Path  = $updatedProcessLevelPath" -Verbose
+$updatedProcessLevelPath = [Environment]::GetEnvironmentVariable('PATH', 'Process')  
+Write-Host "Updated Process Level Path  = $updatedProcessLevelPath" -Verbose
 ```
 
 7. **Set the Az CLI to not auto-update**
