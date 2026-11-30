@@ -53,7 +53,7 @@ wusa.exe also records each install it could not complete in the node's Setup eve
 Get-WinEvent -FilterHashtable @{ LogName = 'Setup'; ProviderName = 'Microsoft-Windows-WUSA' } -MaxEvents 20 | Format-List TimeCreated, Id, Message
 ```
 
-To verify the result on each node, run the package check in [Additional notes](#additional-notes) and compare the version it prints with the table there.
+Before you resume, verify the result on every node: run the package check in [Additional notes](#additional-notes) on each node. The version it prints must be the version of the KB named in your error message, or higher (see the table there). The resume script below marks the .NET check as skipped, so it won't catch a node that is still missing the update. If any node prints a lower version or 0, don't resume: install the update on that node again, or contact Microsoft Support.
 
 After examining all nodes, you can resume the Solution update using the steps below.
 
