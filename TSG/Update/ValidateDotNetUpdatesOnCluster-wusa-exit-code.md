@@ -22,6 +22,8 @@ Sometimes we see a different error code like -939523070 (0xC8000402).
 
 To install the updates, you can connect directly to the node (e.g. using remote desktop) and invoke the installer from the command prompt.
 
+Set `$msuFilePath` to the .msu file named in your error message. If the file isn't in the folder shown, search for it with `Get-ChildItem C:\ClusterStorage\Infrastructure_1\Shares -Recurse -Filter <file name>`.
+
 ```powershell
 #-------------------
 # Manually install .msu file dotnet update
@@ -34,6 +36,24 @@ $process.ExitCode
 ```
 
 If the exit code is 3010, this indicates that a reboot is required. Suspend/reboot/resume the node to finish installing the update.
+
+Other exit codes you may see:
+
+| Exit code | Meaning | What to do |
+| --- | --- | --- |
+| 0 | The update was installed. | Nothing more on this node. |
+| 2359302 (0x00240006) | The update is already installed. | Nothing more on this node. |
+| 2 (0x00000002) or 3 (0x00000003) | The file or its folder wasn't found: there is no .msu file at `$msuFilePath`. | Check the path and the file name, then run the command again. |
+| -2145124329 (0x80240017) | The update doesn't apply to this node, usually because a newer .NET rollup is already installed. | Confirm with the package check in [Additional notes](#additional-notes). |
+| 5 (0x00000005) | Access is denied. wusa.exe returns this when it has to install the update from a remote session. | Run the command on the node itself, for example over remote desktop. |
+
+wusa.exe also records each install it could not complete in the node's Setup event log (source `WUSA`, Event ID 3), with the error and the full command line. This includes the attempts the Solution update made, so you can see when they ran and what they returned. The event shows the error as a decimal number; for example, access denied appears as 2147942405 (0x80070005). If there are no such events, `Get-WinEvent` reports that no events were found.
+
+```powershell
+Get-WinEvent -FilterHashtable @{ LogName = 'Setup'; ProviderName = 'Microsoft-Windows-WUSA' } -MaxEvents 20 | Format-List TimeCreated, Id, Message
+```
+
+To verify the result on each node, run the package check in [Additional notes](#additional-notes) and compare the version it prints with the table there.
 
 After examining all nodes, you can resume the Solution update using the steps below.
 
@@ -141,5 +161,7 @@ You can then reference the highest version installed against the version associa
 | KB5049620 | 9294 |
 | KB5046270 | 9287 |
 | KB5044028 | 9277 |
+
+If the KB in your error message is not in the table, open its Microsoft Support article and download the file information list. The version is the third part of the `Clr.dll` version; for example, `4.8.9305.0` for KB5054705.
 
 If a higher version is already installed on all nodes, nothing further needs to be done and you can resume the update using the steps in `Resuming the Solution update`.
