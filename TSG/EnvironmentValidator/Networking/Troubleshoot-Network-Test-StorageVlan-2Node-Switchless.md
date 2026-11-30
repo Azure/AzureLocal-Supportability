@@ -64,10 +64,19 @@ Review the Environment Validator output JSON. Check the `AdditionalData.Detail` 
 The validator runs only during deployment validation, before the cluster is created. Its result is saved on the node that ran the validation. To read the most recent result there, run this command. It only reads the event log:
 
 ```powershell
-$result = Get-WinEvent -FilterHashtable @{ LogName = 'AzStackHciEnvironmentChecker'; Id = 17205 } -ErrorAction SilentlyContinue |
-    Where-Object { $_.Message -match 'AzStackHci_Network_Test_Network_StorageVlanFor2NodeSwitchLess' } |
-    Select-Object -First 1
-if ($result) {
+$result = $null
+$readError = $null
+try {
+    $result = Get-WinEvent -FilterHashtable @{ LogName = 'AzStackHciEnvironmentChecker'; Id = 17205 } -ErrorAction Stop |
+        Where-Object { $_.Message -match 'AzStackHci_Network_Test_Network_StorageVlanFor2NodeSwitchLess' } |
+        Select-Object -First 1
+} catch {
+    # Get-WinEvent also reports "no events found" and "no such log" as errors; any other error means the log couldn't be read
+    if ($_.FullyQualifiedErrorId -notmatch '^NoMatching(Events|Logs)Found') { $readError = $_.Exception.Message }
+}
+if ($readError) {
+    Write-Output "READ_ERROR: $readError"
+} elseif ($result) {
     $detail = $result.Message | ConvertFrom-Json
     Write-Output "$($result.TimeCreated.ToUniversalTime().ToString('u')) $($detail.AdditionalData.Status) $($detail.AdditionalData.Detail)"
 } else {
@@ -80,6 +89,8 @@ The output is one line with the time in UTC, the status, and the detail, for exa
 ```text
 <date> <time>Z FAILURE Found [ 1 ] storage VLANID in the configuration: 711
 ```
+
+If it prints `READ_ERROR:` followed by an error message, the event log couldn't be read, so the command can't tell whether a result exists. Run it again in a PowerShell session opened as an administrator. If it still fails, use the log file in the last row of this table.
 
 If it prints `NO_RESULT_FOUND`, run it on the other node. If neither node has a result, the check was skipped because the deployment isn't a 2-node switchless deployment, or the entry is no longer in the event log. In that case, look in the log file in the last row of this table:
 
