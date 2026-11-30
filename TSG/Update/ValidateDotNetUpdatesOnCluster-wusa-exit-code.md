@@ -2,6 +2,19 @@
 
 .NET update validation fails due to an unexpected exit code from wusa.exe (usually 5).
 
+| Field | Value |
+| --- | --- |
+| Failing step | `ValidateDotNetUpdatesOnCluster` (role `OsUpdate` on earlier releases, `CAU` on later ones) |
+| Component | Solution update, .NET Framework cumulative update on each node |
+| Severity | The solution update stops at this step and can't finish until the .NET update is installed on every node. The failure itself doesn't stop or move running workloads. Installing the update may need a node restart. No firmware, driver, or Solution Builder Extension (SBE) action is needed. |
+| Who fixes it | The cluster administrator, with an account that can sign in to each node directly |
+
+In short:
+
+1. Check the installed .NET rollup version on every node ([Check the .NET update on every node](#check-the-net-update-on-every-node)).
+2. On each node that is below the expected version, install the update directly on that node ([Mitigation Details](#mitigation-details)), and restart it if the installer asks.
+3. Check every node again, then resume the update ([Resuming the Solution update](#resuming-the-solution-update)).
+
 # Symptoms
 You would see a failed Solution update with a message similar to:
 ```
@@ -13,49 +26,95 @@ at ValidateDotNetUpdatesOnCluster, C:\NugetStore\Microsoft.AzureStack.Role.OsUpd
 # Issue Validation
 See example message above that you would see in Azure portal or action plan output. 
 
+# Where this failure appears
+
+| Surface | Status | Evidence |
+| --- | --- | --- |
+| PowerShell on an Azure Local node | shown | The install command in [Mitigation Details](#mitigation-details) prints wusa.exe's exit code for each .msu file, and the check in [Check the .NET update on every node](#check-the-net-update-on-every-node) prints each node's highest installed .NET rollup version. |
+| Azure portal | shown | The failed update run in your Azure Local instance > **Settings** > **Updates** shows the message in [Symptoms](#symptoms). |
+| Windows event logs | shown | Event Viewer > Windows Logs > **Setup**, source `WUSA` (`Microsoft-Windows-WUSA`), one event for each wusa.exe install, including the attempts the update made, with the full wusa.exe command line. Event ID **3** (Error): `Windows update could not be installed because of error <code>`; the error is a decimal number, for example access denied is 2147942405 (0x80070005). Event ID **2** (Information): the update was installed. Event ID **4** (Warning): the update needs a restart to finish. A node that is missing the update writes no event of its own until an install runs. |
+| Cluster logs (`Get-ClusterLog`) | not-evident | `Get-ClusterLog` from every node, for a period when a node is missing the .NET update, contains no entry for it. A .NET update is not a cluster resource. |
+| Windows Failover Cluster Manager | not-evident | No role, resource, or node changes state, and no FailoverClustering critical, error, or warning event is raised, while a node is missing the .NET update. |
+| Windows Admin Center (standalone host) | absent | Not characterized. |
+| Windows Admin Center in the Azure portal | absent | Not characterized. |
+| Component / tool log files | not-evident | No log under `C:\CloudDeployment\Logs` or the `.AzStackHci` folders in the user profiles mentions a missing .NET update while no update is running. The logs of the failed update run were not checked. |
+
 # Cause
-This validation failure can happen for a few reasons. The most common reason is that the CAU did not succeed and that one or more nodes do not have their .NET framework updates installed. When the .msu file is invoked on the node, it is invoked in a remote PowerShell command. When this command determines that the update is missing, it tries to invoke WU APIs, which fail by design when invoked in a remote context.
+This validation failure can happen for a few reasons. The most common reason is that the CAU did not succeed and that one or more nodes do not have their .NET framework updates installed. When the .msu file is invoked on the node, it is invoked in a remote PowerShell command. When this command determines that the update is missing, it tries to invoke WU APIs, which fail by design when invoked in a remote context. For details, see [Windows Update Standalone Installer (WUSA) returns 0x5 ERROR_ACCESS_DENIED](https://learn.microsoft.com/troubleshoot/windows-server/installing-updates-features-roles/windows-update-standalone-installer-returns-error).
 
 Sometimes we see a different error code like -939523070 (0xC8000402). 
 
 # Mitigation Details
 
-To install the updates, you can connect directly to the node (e.g. using remote desktop) and invoke the installer from the command prompt.
+To install the updates, connect directly to the node (for example, over remote desktop) and run the following in an elevated Windows PowerShell session there. Don't run it in a remote PowerShell session (`Enter-PSSession` or `Invoke-Command`): wusa.exe then fails with exit code 5.
 
-Set `$msuFilePath` to the .msu file named in your error message. If the file isn't in the folder shown, search for it with `Get-ChildItem C:\ClusterStorage\Infrastructure_1\Shares -Recurse -Filter <file name>`.
+**Changes:** Installs the .NET Framework cumulative update from the .msu files that the solution update staged. It changes nothing else, and it doesn't restart the node (`/norestart`).
+
+The command installs every .NET update (`*KB*NDP*.msu`) that the update staged in the infrastructure share, the same files the failed step installs. Later releases stage them in `CloudMedia\Platform\MSU`, and earlier releases in `CloudMedia\KBs\DotNet\CAUHotfix_All`. If it finds no file, search for the .msu file named in your error message with `Get-ChildItem C:\ClusterStorage -Recurse -Filter <file name>`, and run the `Start-Process` line with that path.
 
 ```powershell
 #-------------------
-# Manually install .msu file dotnet update
-# Note: This should be run directly on the node and will not work using a remote PS session from a different node
+# Manually install the .NET update .msu files
+# Note: Run this directly on the node. It fails with exit code 5 in a remote PowerShell session.
 #-------------------
 
-$msuFilePath = "C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\CloudMedia\KBs\DotNet\CAUHotfix_All\Windows11.0-KB5049620-x64-NDP481.msu"
-$process = Start-Process -FilePath "C:\WINDOWS\system32\wusa.exe" -ArgumentList "$msuFilePath /quiet /norestart" -Wait -NoNewWindow -Verbose -PassThru
-$process.ExitCode
+$cloudMedia = "C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\CloudMedia"
+$msuFiles = @(Get-ChildItem -Path "$cloudMedia\Platform\MSU", "$cloudMedia\KBs\DotNet\CAUHotfix_All" -Filter "*.msu" -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match "KB" -and $_.Name -match "NDP" })
+if ($msuFiles.Count -eq 0)
+{
+    Write-Host "No .NET update .msu file found under $cloudMedia. Search for the file named in your error message."
+}
+foreach ($msu in $msuFiles)
+{
+    $msuFilePath = $msu.FullName
+    $process = Start-Process -FilePath "C:\WINDOWS\system32\wusa.exe" -ArgumentList "$msuFilePath /quiet /norestart" -Wait -NoNewWindow -PassThru
+    Write-Host ("{0}: exit code {1} (0x{1:X8})" -f $msu.Name, $process.ExitCode)
+}
 ```
-
-If the exit code is 3010, this indicates that a reboot is required. Suspend/reboot/resume the node to finish installing the update.
-
-Other exit codes you may see:
 
 | Exit code | Meaning | What to do |
 | --- | --- | --- |
-| 0 | The update was installed. | Nothing more on this node. |
+| 0 | The update was installed. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
+| 3010 (0x00000BC2) | The update was installed, and the node must restart to finish. | [Restart the node](#restart-a-node-after-exit-code-3010), then check it again. |
 | 2359302 (0x00240006) | The update is already installed. | Nothing more on this node. |
-| 2 (0x00000002) or 3 (0x00000003) | The file or its folder wasn't found: there is no .msu file at `$msuFilePath`. | Check the path and the file name, then run the command again. |
-| -2145124329 (0x80240017) | The update doesn't apply to this node, usually because a newer .NET rollup is already installed. | Confirm with the package check in [Additional notes](#additional-notes). |
+| -2145124329 (0x80240017) | The update doesn't apply to this node, usually because a newer .NET rollup is already installed. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
+| 2 (0x00000002) or 3 (0x00000003) | The file or its folder wasn't found. | Check the path and the file name, then run the command again. |
 | 5 (0x00000005) | Access is denied. wusa.exe returns this when it has to install the update from a remote session. | Run the command on the node itself, for example over remote desktop. |
 
-wusa.exe also records each install it could not complete in the node's Setup event log (source `WUSA`, Event ID 3), with the error and the full command line. This includes the attempts the Solution update made, so you can see when they ran and what they returned. The event shows the error as a decimal number; for example, access denied appears as 2147942405 (0x80070005). If there are no such events, `Get-WinEvent` reports that no events were found.
+To see each install attempt and its result, including the attempts the update made, read the Setup event log on the node (see [Where this failure appears](#where-this-failure-appears) for the event IDs). If there are no such events, `Get-WinEvent` reports that no events were found.
 
 ```powershell
 Get-WinEvent -FilterHashtable @{ LogName = 'Setup'; ProviderName = 'Microsoft-Windows-WUSA' } -MaxEvents 20 | Format-List TimeCreated, Id, Message
 ```
 
-Before you resume, verify the result on every node: run the package check in [Additional notes](#additional-notes) on each node. The version it prints must be the version of the KB named in your error message, or higher (see the table there). The resume script below marks the .NET check as skipped, so it won't catch a node that is still missing the update. If any node prints a lower version or 0, don't resume: install the update on that node again, or contact Microsoft Support.
+## Restart a node after exit code 3010
 
-After examining all nodes, you can resume the Solution update using the steps below.
+Restart the node that returned 3010 with the supported maintenance procedure in [Suspend and resume Azure Local machines for planned maintenance operations](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance), one node at a time. Then check it again (next section). Until it restarts, the node doesn't count the new update as installed.
+
+**Plan for:** Suspending the node moves its workloads to the other nodes first. On a single-node cluster there is nowhere to move them, so schedule a maintenance window.
+
+## Check the .NET update on every node
+
+Before you resume, verify the result on every node. The resume script below marks the .NET check as skipped, so it won't catch a node that is still missing the update.
+
+**Changes:** Nothing. This only reads each node's servicing package list.
+
+Run this on one node of the cluster. It prints each node's highest installed .NET rollup version:
+
+```powershell
+Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
+    $packages = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages"
+    $versions = Get-ChildItem $packages | Where-Object Name -match "DotNetRollup" |
+        Where-Object { (Get-ItemProperty -LiteralPath $_.PSPath -Name CurrentState).CurrentState -in 112, 80 } |
+        ForEach-Object { [int]($_.PSChildName.Split('~')[-1].Split('.')[2]) }
+    [pscustomobject]@{ Node = $env:COMPUTERNAME; HighestDotNetRollup = [int](($versions | Measure-Object -Maximum).Maximum) }
+} | Format-Table Node, HighestDotNetRollup
+```
+
+Every node must show the version of the KB named in your error message, or higher. A node that returned 3010 shows it only after its restart. Find the version in the table in [Additional notes](#additional-notes). On later releases, the version the update expects is also the `DotNetVersion` value in `C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\CloudMedia\Platform\OSImageRecipe.xml`, when that file exists.
+
+If any node shows a lower version or 0, don't resume: install the update on that node again, or contact Microsoft Support. When every node passes, resume the update.
 
 # Resuming the Solution update
 
@@ -84,7 +143,7 @@ else
 Write-Host "Found action plan $($update.InstanceID) for update version $($update.RuntimeParameters.UpdateVersion)."
 
 $xml = [xml]($update.ProgressAsXml)
-$validateDotnetInterfaces = $xml.SelectNodes("//Task") | where RolePath -eq "Cloud\Fabric\OsUpdate" | where InterfaceType -eq "ValidateDotNetUpdatesOnCluster"
+$validateDotnetInterfaces = $xml.SelectNodes("//Task") | where InterfaceType -eq "ValidateDotNetUpdatesOnCluster"
 if (-not $validateDotnetInterfaces)
 {
     throw "Cannot find interfaces of type 'ValidateDotNetUpdatesOnCluster' in the action plan."
@@ -145,7 +204,7 @@ foreach ($pkg in $installedPackagesRaw)
         }
         else
         {
-            Write-Host "Not considering $majorVersion because its state was $state"
+            Write-Host "Not using $majorVersion because version $highestInstalledVersion is already higher or the same"
         }
     }
 } 
@@ -155,13 +214,14 @@ Write-Host "Highest version package installed was: $highestInstalledVersion"
 
 You can then reference the highest version installed against the version associated with the .NET framework KB: 
 
-| KB | Version |
-| --- | --- |
-| KB5054705  | 9305 |
-| KB5049620 | 9294 |
-| KB5046270 | 9287 |
-| KB5044028 | 9277 |
+| KB | Operating system | Version |
+| --- | --- | --- |
+| KB5127690 | Microsoft server operating system, version 24H2 | 9363 |
+| KB5054705 | Microsoft server operating system, version 23H2 | 9305 |
+| KB5049620 | Microsoft server operating system, version 23H2 | 9294 |
+| KB5046270 | Microsoft server operating system, version 23H2 | 9287 |
+| KB5044028 | Microsoft server operating system, version 23H2 | 9277 |
 
 If the KB in your error message is not in the table, open its Microsoft Support article and download the file information list. The version is the third part of the `Clr.dll` version; for example, `4.8.9305.0` for KB5054705.
 
-If a higher version is already installed on all nodes, nothing further needs to be done and you can resume the update using the steps in `Resuming the Solution update`.
+If that version or a higher one is already installed on all nodes, nothing further needs to be done and you can resume the update using the steps in [Resuming the Solution update](#resuming-the-solution-update).
