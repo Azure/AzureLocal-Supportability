@@ -144,6 +144,12 @@ On newer releases, including 2701, there is no ALM agent and no `C:\Agents\Agent
 > [!NOTE]
 > On releases that use ALM (the `C:\Agents\AgentManifests` folder exists), the maximum value allowed by ALM resource governance is **8GB (8192 MB)**. If the configured error limit exceeds this, the next Solution update will fail at patching the update service. If the error limit is configured higher than 8GB temporarily, it must be reset down to 8192 or lower before taking the next Solution update.
 
+**Changes:** on releases that use ALM, the script raises the update service memory limits in the ALM agent manifest on each node where they are below the values at the top of the script. On those nodes it then restarts the ALM agent (`AzureStack Agent Lifecycle Agent`) and, if the update service is running there, the update service. It never lowers a limit, so a node whose limits are already at or above the suggested values is left unchanged. It prints each node's limits before changing them; to restore them, set those values back in the same file and restart the ALM agent. On newer releases the script changes nothing.
+
+**Plan for:** restarting the update service interrupts any update preparation in progress. Run the script when no update or update preparation is running.
+
+The script stops without changing a node if the error limit would be above the 8192 MB ALM maximum, or if the node's manifest doesn't hold both limits. To check the result, run the detection command in Issue Validation during the next update preparation. If new termination events appear, contact Microsoft Support; a higher limit doesn't stop every case.
+
 ```powershell
 $nodes = Get-ClusterNode | % Name
 
@@ -208,6 +214,11 @@ Invoke-Command -ComputerName $nodes -ScriptBlock {
         return
     }
 
+    if ($memoryErrorLimit -gt 8192)
+    {
+        throw "[$($env:ComputerName)] Error limit $($memoryErrorLimit)MB is above 8192MB, the maximum that ALM allows. Set a lower value at the top of the script."
+    }
+
     $updateAgentManifestFileName = ls "C:\Agents\AgentManifests\*Update Service*"
     if ($updateAgentManifestFileName.Count -gt 1)
     {
@@ -221,13 +232,33 @@ Invoke-Command -ComputerName $nodes -ScriptBlock {
 
     Write-Host "[$($env:ComputerName)] Found update agent manifest at $($updateAgentManifestFileName.FullName)"
     $updateAgentManifest = Get-Content $updateAgentManifestFileName.FullName -Raw | ConvertFrom-Json
-
-    if ($updateAgentManifest.WindowsServiceInstallationParameters.ResourceGovernanceConfiguration.WarningMemoryLimitMB -ne $memoryWarningLimit -or `
-        $updateAgentManifest.WindowsServiceInstallationParameters.ResourceGovernanceConfiguration.ErrorMemoryLimitMB -ne $memoryErrorLimit)
+    $limits = $updateAgentManifest.WindowsServiceInstallationParameters.ResourceGovernanceConfiguration
+    if ($null -eq $limits.WarningMemoryLimitMB -or $null -eq $limits.ErrorMemoryLimitMB)
     {
-        Write-Host "[$($env:ComputerName)] Setting Warning limit to $($memoryWarningLimit)MB and Error limit to $($memoryErrorLimit)MB"
-        $updateAgentManifest.WindowsServiceInstallationParameters.ResourceGovernanceConfiguration.WarningMemoryLimitMB = $memoryWarningLimit
-        $updateAgentManifest.WindowsServiceInstallationParameters.ResourceGovernanceConfiguration.ErrorMemoryLimitMB = $memoryErrorLimit
+        throw "[$($env:ComputerName)] The update agent manifest doesn't contain both memory limits. Contact Microsoft Support."
+    }
+    $currentWarningLimit = [int]$limits.WarningMemoryLimitMB
+    $currentErrorLimit = [int]$limits.ErrorMemoryLimitMB
+    Write-Host "[$($env:ComputerName)] Current limits: Warning $($currentWarningLimit)MB and Error $($currentErrorLimit)MB"
+
+    if ($currentErrorLimit -gt 8192)
+    {
+        throw "[$($env:ComputerName)] The configured Error limit ($($currentErrorLimit)MB) is above 8192MB, so the next Solution update will fail at patching the update service. Contact Microsoft Support."
+    }
+
+    # Raise only: keep any limit that is already at or above the suggested value.
+    $newWarningLimit = [Math]::Max($currentWarningLimit, $memoryWarningLimit)
+    $newErrorLimit = [Math]::Max($currentErrorLimit, $memoryErrorLimit)
+    if ($newErrorLimit -lt $newWarningLimit)
+    {
+        throw "[$($env:ComputerName)] Keeping the existing Warning limit ($($currentWarningLimit)MB) would leave it above the Error limit ($($newErrorLimit)MB). Contact Microsoft Support."
+    }
+
+    if ($newWarningLimit -ne $currentWarningLimit -or $newErrorLimit -ne $currentErrorLimit)
+    {
+        Write-Host "[$($env:ComputerName)] Setting Warning limit to $($newWarningLimit)MB and Error limit to $($newErrorLimit)MB"
+        $limits.WarningMemoryLimitMB = $newWarningLimit
+        $limits.ErrorMemoryLimitMB = $newErrorLimit
 
         Write-Host "[$($env:ComputerName)] Saving edited agent manifest back to $($updateAgentManifestFileName.FullName)"
         $updateAgentManifest | ConvertTo-Json -Depth 10 | Set-Content -Path $updateAgentManifestFileName.FullName
@@ -248,7 +279,7 @@ Invoke-Command -ComputerName $nodes -ScriptBlock {
     }
     else
     {
-        Write-Host "[$($env:ComputerName)] No changes needed. Existing limits are already set. Warning limit $($memoryWarningLimit)MB and Error limit $($memoryErrorLimit)MB"
+        Write-Host "[$($env:ComputerName)] No changes needed. The existing limits are already at or above the suggested values."
     }
 }
 ```
