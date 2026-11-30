@@ -12,7 +12,7 @@
 
 # TSG: 2508 Update: UpdateBootstrap ResetOverrideDiscoveryUri  A WebException occurred
 
-This failure can occur in the 2508 update. It is found in environments that use a non-en-US locale. This happens because of a persistent crash of the update service in these environments.
+This failure can occur in the 2508 update. It is found in environments that use a non-en-US locale, such as German (de-DE); [Cause](#cause) lists the locales it affects. This happens because of a persistent crash of the update service in these environments. The update service is the clustered service, `Azure Stack HCI Update Service`, that runs solution updates and answers cmdlets such as `Get-SolutionUpdate`.
 
 | Field | Value |
 | --- | --- |
@@ -21,6 +21,7 @@ This failure can occur in the 2508 update. It is found in environments that use 
 | Who should act | The cluster administrator. This isn't a network, hardware, or firmware issue. |
 | Where to run the steps | An elevated Windows PowerShell 5.1 session on a cluster node, with permission to run commands on every cluster node. |
 | Time needed | About 15 minutes to confirm and fix, plus the time to finish the update. |
+| Fastest path | Run the Application log check in [Issue Validation](#issue-validation). If it finds the crash event, run step 1 of [Mitigation Details](#mitigation-details), check that `Get-SolutionUpdate` responds (step 2), and resume the update (step 3). |
 | What the fix changes | It adds six cache settings to the update service's `Settings.xml` file on each node. This needs no restart and no maintenance window. Resuming the update afterwards needs the same maintenance window as the original update. |
 
 ## Table of contents
@@ -30,6 +31,7 @@ This failure can occur in the 2508 update. It is found in environments that use 
 - [Where this failure appears](#where-this-failure-appears)
 - [Cause](#cause)
 - [Mitigation Details](#mitigation-details)
+- [Rollback](#rollback)
 - [Escalation](#escalation)
 
 # Symptoms
@@ -53,13 +55,13 @@ In addition, because the condition causes update service to continually crash, u
 # Issue Validation
 To confirm the scenario that you are encountering is the issue documented in this article, confirm you are seeing the following behavior(s). The checks in this section change nothing.
 
-In some cases, the update will fail at the `ResetOverrideDiscoveryUri` step. This can be detected by checking the error message associated with the most recently failed action plan. Output from the command below shows that the most recent failed solution update failed at this step. That step can also fail for other reasons, so confirm the crash with the Application log check that follows. No output means that the most recent failed solution update didn't fail at this step; continue with the Application log check.
+In some cases, the update will fail at the `ResetOverrideDiscoveryUri` step. This can be detected by checking the error message associated with the most recently failed action plan, the record of the steps that an update ran. Output from the command below shows that the most recent failed solution update failed at this step. That step can also fail for other reasons, so confirm the crash with the Application log check that follows. No output means that the most recent failed solution update didn't fail at this step; continue with the Application log check.
 
 ```powershell
 Get-ActionPlanInstances | where { $_.RuntimeParameters.updateId -match "Solution" } | where Status -eq "Failed" | sort EndDateTime | select -Last 1 | where ProgressAsXml -match "Type 'ResetOverrideDiscoveryUri' of Role 'UpdateBootstrap' raised an exception" | ft InstanceId
 ```
 
-Whether or not the latest update failure was associated with the ResetOverrideDiscoveryUri interface, the crash can be detected by checking the Application log on the node owning the update service cluster group.
+Whether or not the latest update failure was associated with the ResetOverrideDiscoveryUri interface, the crash can be detected by checking the Application log on the node owning the update service cluster group, the clustered role that runs the service.
 
 ```powershell
 Get-ClusterGroup *Update*
@@ -118,20 +120,32 @@ The update service that the 2508 update installs has this issue. The update serv
 
 # Mitigation Details
 
+Run these steps only if the Application log check in [Issue Validation](#issue-validation) found the crash event.
+
 1. **Modify update service settings to stop the crash**
 
-Execute the following script in a PowerShell session on one of the cluster nodes.
+The script adds six parameters to `Settings.xml`, the configuration file of the update service, on every cluster node. Each one sets the compaction percentage of one of the service's caches to `1`. The service reads `1` the same way in every locale, and `1` is in the allowed range, so the check passes and the service can start.
+
+**Changes:** adds the six `Cache/Memory/CompactionPercentage/...` parameters, each with the value `1`, to `Settings.xml` in the folder that the update service runs from on each node, and first saves a copy of the original file as `Settings.xml.<UTC time>.bak` in the same folder. Parameters that already exist are left as they are, and a node where all six exist is not changed. Saving rewrites the layout of the file, but no other setting changes. The update service reads the file when it starts. Running VMs are not affected.
+
+Execute the following script in an elevated PowerShell session on one of the cluster nodes. Paste or run the whole block at once.
 
 ```powershell
 
 $settingsMitigation = {
     $ErrorActionPreference = "Stop"
-    $rootInstallPath = Get-Package -Destination C:\Agents\ -Name Microsoft.AzureStack.UpdateWinService | % Source | Split-Path
-    $settingsFilePath = Join-Path $rootInstallPath "content\UpdateWinService\Settings.xml"
 
-    Write-Host "[$($env:ComputerName)] Reading Settings.xml from $settingsFilePath"
+    # Use the Settings.xml in the folder that the update service starts from on this node.
+    $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='Azure Stack HCI Update Service'"
+    $exePath = ([regex]::Match([string]$service.PathName, '^\s*"?([^"]+?\.exe)')).Groups[1].Value
+    if (-not $exePath) {
+        throw "[$($env:ComputerName)] Unable to find the Azure Stack HCI Update Service on this node. No changes were made."
+    }
+    $settingsFilePath = Join-Path (Split-Path $exePath) "Settings.xml"
+
+    Write-Host "[$($env:ComputerName)] $($service.DisplayName): reading Settings.xml from $settingsFilePath"
     if (-not (Test-Path $settingsFilePath)) {
-        throw "[$($env:ComputerName)] Unable to find Settings.xml at the expected path: $settingsFilePath"
+        throw "[$($env:ComputerName)] Unable to find Settings.xml at the expected path: $settingsFilePath. No changes were made."
     }
 
     Add-Type -AssemblyName "System.Xml.Linq"  
@@ -143,7 +157,7 @@ $settingsMitigation = {
     $targetSection = $xml.SelectSingleNode("//fab:Section[@Name='ServiceConfigSection']", $nsMgr)
     if (-not $targetSection)
     {
-        throw "[$($env:ComputerName)] Unable to find the ServiceConfigSection section in Settings.xml"
+        throw "[$($env:ComputerName)] Unable to find the ServiceConfigSection section in Settings.xml. No changes were made."
     }
 
     $paramsToAdd = @(
@@ -155,10 +169,11 @@ $settingsMitigation = {
         "Cache/Memory/CompactionPercentage/CloudParametersXml"
     )
 
+    $added = 0
     foreach ($param in $paramsToAdd) {
         $existingParam = $targetSection.Parameter | Where-Object Name -eq $param
         if ($existingParam) {
-            Write-Host "[$($env:ComputerName)] Parameter $param already exists. Skipping addition." -Foregroundcolor Gray
+            Write-Host "[$($env:ComputerName)] Parameter $param already exists (Value=$($existingParam.Value)). Skipping addition." -Foregroundcolor Gray
             continue
         }
 
@@ -168,9 +183,18 @@ $settingsMitigation = {
 
         $targetSection.AppendChild($newParam) | Out-Null
         Write-Host "[$($env:ComputerName)] Added parameter: $param"
+        $added++
     }
 
-    # Save the updated XML
+    if ($added -eq 0) {
+        Write-Host "[$($env:ComputerName)] All parameters already exist. Settings.xml was not changed."
+        return
+    }
+
+    # Keep a copy of the original file for rollback, then save the updated XML
+    $backupPath = "$settingsFilePath.$((Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')).bak"
+    Copy-Item -LiteralPath $settingsFilePath -Destination $backupPath
+    Write-Host "[$($env:ComputerName)] Saved a copy of the original file as $backupPath"
     Write-Host "[$($env:ComputerName)] Saving modified Settings.xml to $settingsFilePath"
     $xml.Save($settingsFilePath)
 }
@@ -181,11 +205,29 @@ Write-Host "Running command on nodes: $($nodes -join ', ')"
 Invoke-Command -ComputerName $nodes -ScriptBlock $settingsMitigation
 ```
 
+Sample output, shortened to one node:
+```
+Running command on nodes: Node01, Node02
+[Node01] Azure Stack HCI Update Service 2.2508.0.15: reading Settings.xml from C:\Agents\Microsoft.AzureStack.UpdateWinService.2.2508.0.15\content\UpdateWinService\Settings.xml
+[Node01] Added parameter: Cache/Memory/CompactionPercentage/UpdateLocation
+[Node01] Added parameter: Cache/Memory/CompactionPercentage/Update
+[Node01] Added parameter: Cache/Memory/CompactionPercentage/UpdateRun
+[Node01] Added parameter: Cache/Memory/CompactionPercentage/DiscoveryDiagnosticInfo
+[Node01] Added parameter: Cache/Memory/CompactionPercentage/ActionPlanInstance
+[Node01] Added parameter: Cache/Memory/CompactionPercentage/CloudParametersXml
+[Node01] Saved a copy of the original file as C:\Agents\Microsoft.AzureStack.UpdateWinService.2.2508.0.15\content\UpdateWinService\Settings.xml.20250902T081431Z.bak
+[Node01] Saving modified Settings.xml to C:\Agents\Microsoft.AzureStack.UpdateWinService.2.2508.0.15\content\UpdateWinService\Settings.xml
+```
+
+Expected result: for each node, the script prints the update service name and version (on an affected cluster, the version starts with `2.2508`), the path of `Settings.xml`, an `Added parameter` line for each parameter that was missing, and the path of the saved copy. If you run the script again, it prints `already exists (Value=1)` for all six parameters and changes nothing. A parameter that already existed keeps its value; if one shows a value other than `1` and the service still crashes after step 4, see [Escalation](#escalation).
+
+If a node reports an error, the script stopped on that node. If the error came from saving `Settings.xml`, restore that node's file as described in [Rollback](#rollback) and run the script again. For any other error, that node's file was not changed: fix the cause, such as remote access to the node, and run the script again. Every node needs the same parameters, because the update service can run on any node.
+
 2. **Validate update service state**
 
 If the service was continuously crashing and restarting prior to this mitigation, it will be up and running as soon as the script above completes and Settings.xml file is updated.
 
-If the service was for some reason no longer being started by the cluster resource, it may need to be manually started. Check the status of the update service cluster group.
+If the service was for some reason no longer being started by the cluster resource, it may need to be manually started. Check the status of the update service cluster group. This command changes nothing.
 
 ```powershell
 Get-ClusterGroup *Update*
@@ -198,21 +240,76 @@ Name                                         OwnerNode State
 Azure Stack HCI Update Service Cluster Group Node02    Online
 ```
 
-If the state is not `Online`, start the service using: 
+`Online` alone doesn't show that the service is healthy, because the group also shows `Online` between crashes. Step 4 confirms that the crashes stopped.
+
+If the state is not `Online`, start the service using:
+
+**Changes:** brings the update service cluster group online. Nothing else changes.
+
 ```powershell
 Get-ClusterGroup *Update* | Start-ClusterGroup
 ```
 
-You can then run `Get-SolutionUpdate` to validate that the service is responsive again.
+Expected result: the group is listed with the state `Online`. If it stays `Failed` or `Pending`, stop and see [Escalation](#escalation).
+
+You can then run `Get-SolutionUpdate` to validate that the service is responsive again. It returns the list of updates instead of timing out.
 
 3. **Resume the update**
 
-Resume the update from the portal or using `Start-SolutionUpdate`.
+Resume the update from the portal or using `Start-SolutionUpdate`. Resuming retries the failed update run, so if the update failed at an earlier step for another reason (the second symptom), fix that failure first.
+
+**Changes:** resumes the failed 2508 update, and its state changes from `InstallationFailed` to `Installing`. **Plan for:** the maintenance window of the original update. Machines might restart during the installation, as in any solution update, and a single-machine system has downtime.
+
+> [!WARNING]
+> On a single-machine system, running VMs are unavailable whenever the update restarts the machine.
 
 ```powershell
 $update = Get-SolutionUpdate | where ResourceId -match "2508.1001" | where State -eq "InstallationFailed"
-$update | Start-SolutionUpdate
+if ($update) { $update | Start-SolutionUpdate } else { Write-Host "No failed 2508 update was found. Nothing was resumed." }
 ```
+
+Expected result: `Get-SolutionUpdate | where ResourceId -match "2508.1001"` shows the state `Installing`. If the update fails again with the same error, stop and see [Escalation](#escalation).
+
+4. **Verify the fix**
+
+Wait at least ten minutes after the script in step 1 completes. Then, on the node that owns the update service cluster group, check that the service hasn't crashed again in the last five minutes. This command changes nothing.
+
+```powershell
+Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = '.NET Runtime'; StartTime = (Get-Date).AddMinutes(-5) } -ErrorAction SilentlyContinue |
+    Where-Object Message -match 'The compaction percentage must be between 0 and 1' |
+    Measure-Object | Select-Object Count
+```
+
+Expected result: `Count` is `0`, and `Get-SolutionUpdate` returns the list of updates. The older crash events stay in the log, so the check in [Issue Validation](#issue-validation) still finds them; that is expected. If `Count` is greater than `0`, the service still crashes: check that the script in step 1 reported the six parameters on every node, then see [Escalation](#escalation).
+
+# Rollback
+
+Restore the original file only if saving `Settings.xml` failed on a node, or if Microsoft Support asks you to. On an affected cluster, the original file brings the crash back.
+
+**Changes:** replaces `Settings.xml` of the update service on this node with the oldest copy that step 1 saved, which is the original file. Running VMs are not affected.
+
+Run this block in an elevated PowerShell session on each node that you want to restore. Paste or run the whole block at once. It changes nothing on a node that has no saved copy.
+
+```powershell
+& {
+    $ErrorActionPreference = "Stop"
+    $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='Azure Stack HCI Update Service'"
+    $exePath = ([regex]::Match([string]$service.PathName, '^\s*"?([^"]+?\.exe)')).Groups[1].Value
+    if (-not $exePath) {
+        throw "[$($env:ComputerName)] Unable to find the Azure Stack HCI Update Service on this node. Nothing was restored."
+    }
+    $settingsFilePath = Join-Path (Split-Path $exePath) "Settings.xml"
+    $backup = Get-ChildItem -Path "$settingsFilePath.*.bak" | Sort-Object Name | Select-Object -First 1
+    if (-not $backup) {
+        Write-Host "[$($env:ComputerName)] No saved copy of Settings.xml was found. Nothing was restored."
+        return
+    }
+    Copy-Item -LiteralPath $backup.FullName -Destination $settingsFilePath -Force
+    Write-Host "[$($env:ComputerName)] Restored $settingsFilePath from $($backup.Name)"
+}
+```
+
+Expected result: a `Restored` line that names the saved copy, or `No saved copy of Settings.xml was found` on a node that has none.
 
 # Escalation
 
