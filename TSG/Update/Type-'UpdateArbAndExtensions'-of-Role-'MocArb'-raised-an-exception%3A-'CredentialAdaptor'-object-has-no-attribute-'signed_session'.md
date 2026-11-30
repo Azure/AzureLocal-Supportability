@@ -1,87 +1,233 @@
 # Type 'UpdateArbAndExtensions' of Role 'MocArb' raised an exception: 'CredentialAdaptor' object has no attribute 'signed_session'
 
-Azure Local is configured with a specific version of Az CLI that is codesigned for each release, updating it out-of-band can cause unexpected issues. There is a known compatibility issue between the **Az CLI (2.70)** version (or higher, or different from what was shipped with Azure Local) and **customlocation (0.1.3)**. This might cause the following error message when running a customlocation cmdlet with this error:
+Each Azure Local release installs a specific version of the Az CLI (the Azure CLI) on every node, and updating it out-of-band can cause unexpected issues. There is a known compatibility issue between **Az CLI 2.70.0** or higher and the **customlocation** extension (the Az CLI extension for Azure Arc custom locations) **0.1.3** or earlier. The Azure Local releases that ship customlocation 0.1.3 ship an older Az CLI, so the issue appears when the Az CLI on a node is updated outside of Azure Local. The solution update then fails with this error message when it runs a customlocation command:
 
 
-```
+```text
 Type 'UpdateArbAndExtensions' of Role 'MocArb' raised an exception:
 [ERROR: The command failed with an unexpected error. Here is the traceback: ERROR: 'CredentialAdaptor' object has no attribute 'signed_session' Traceback (most recent call last):   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\knack/cli.py", line 233, in invoke   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\azure/cli/core/commands/__init__.py", line 666, in execute   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\azure/cli/core/commands/__init__.py", line 734, in _run_jobs_serially   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\azure/cli/core/commands/__init__.py", line 703, in _run_job   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\azure/cli/core/commands/__init__.py", line 336, in __call__   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\azure/cli/core/commands/command_operation.py", line 362, in handler   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\azure/cli/core/commands/arm.py", line 432, in show_exception_handler   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\azure/cli/core/commands/command_operation.py", line 360, in handler   File "C:\CloudContent\AzCliExtensions\customlocation\azext_customlocation\custom.py", line 142, in get_customlocation     return cl_client.get(resource_group_name=resource_group_name, resource_name=cl_name)            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^   File "C:\CloudContent\AzCliExtensions\customlocation\azext_customlocation\vendored_sdks\azure\mgmt\extendedlocation\v2021_08_15\operations\_custom_locations_operations.py", line 282, in get     response = self._client.send(request, stream=False, **operation_config)                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\msrest/service_client.py", line 336, in send   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\msrest/pipeline/__init__.py", line 197, in run   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\msrest/pipeline/__init__.py", line 150, in send   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\msrest/pipeline/requests.py", line 65, in send AttributeError: 'CredentialAdaptor' object has no attribute 'signed_session' To check existing issues, please visit: https://github.com/Azure/azure-cli/issues]
 ```
-**Azure Local is configured with a specific version of Az CLI that is codesigned for each release.**
+**Do not update the Az CLI or its extensions on Azure Local nodes outside of Azure Local. Each release installs the version it needs.**
+
+Releases that ship customlocation 0.1.4 or later are not affected: customlocation 0.1.4 requires Az CLI 2.70.0 or later and works with it. This is a software issue in the Az CLI on the nodes; no hardware, firmware, or driver action applies.
 
 # Symptoms
-Running any customlocation cmdlet fails with the error message:
-```PowerShell
-# Example command:
-# az customlocation show --subscription $subscription --resource-group $resourceGroup --name $customlocationName
+On an affected node, every `az customlocation` command that calls Azure fails with the same error, for example `az customlocation show --resource-group <resource group> --name <custom location name>`:
+```text
 [ERROR: The command failed with an unexpected error. Here is the traceback: ERROR: 'CredentialAdaptor' object has no attribute 'signed_session' Traceback (most recent call last):   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\knack/cli.py", line 233, in invoke   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\azure/cli/core/commands/__init__.py", line 666, in execute   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\azure/cli/core/commands/__init__.py", line 734, in _run_jobs_serially   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\azure/cli/core/commands/__init__.py", line 703, in _run_job   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\azure/cli/core/commands/__init__.py", line 336, in __call__   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\azure/cli/core/commands/command_operation.py", line 362, in handler   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\azure/cli/core/commands/arm.py", line 432, in show_exception_handler   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\azure/cli/core/commands/command_operation.py", line 360, in handler   File "C:\CloudContent\AzCliExtensions\customlocation\azext_customlocation\custom.py", line 142, in get_customlocation     return cl_client.get(resource_group_name=resource_group_name, resource_name=cl_name)            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^   File "C:\CloudContent\AzCliExtensions\customlocation\azext_customlocation\vendored_sdks\azure\mgmt\extendedlocation\v2021_08_15\operations\_custom_locations_operations.py", line 282, in get     response = self._client.send(request, stream=False, **operation_config)                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\msrest/service_client.py", line 336, in send   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\msrest/pipeline/__init__.py", line 197, in run   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\msrest/pipeline/__init__.py", line 150, in send   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\msrest/pipeline/requests.py", line 65, in send AttributeError: 'CredentialAdaptor' object has no attribute 'signed_session' To check existing issues, please visit: https://github.com/Azure/azure-cli/issues]
 ```
 
+The solution update fails in the step that updates the Arc Resource Bridge (ARB) and its extensions. To find the error in the last run of the failed update, run this read-only block on any node:
+```Powershell
+& {
+    $failed = @(Get-SolutionUpdate | Where-Object State -eq 'InstallationFailed')
+    if (-not $failed) { Write-Output 'No solution update is in the InstallationFailed state.'; return }
+    $run = @($failed[0] | Get-SolutionUpdateRun | Sort-Object TimeStarted)[-1]
+    $pending = New-Object System.Collections.Queue
+    foreach ($step in @($run.Progress.Steps)) { if ($step) { $pending.Enqueue($step) } }
+    $found = $false
+    while ($pending.Count -gt 0) {
+        $step = $pending.Dequeue()
+        if ([string]$step.ErrorMessage -like '*signed_session*') {
+            Write-Output "Step: $($step.Name)"
+            Write-Output "Error: $($step.ErrorMessage)"
+            $found = $true
+        }
+        foreach ($child in @($step.Steps)) { if ($child) { $pending.Enqueue($child) } }
+    }
+    if (-not $found) { Write-Output "The last run of update $($failed[0].Version) has no step error that mentions signed_session, so this article might not apply." }
+}
+```
+The block prints each step whose error mentions `signed_session`, so it can print the failed step and the steps that contain it.
+
 # Issue Validation
-Run `az version` and confirm the following:
-1. "azure-cli" version is 2.70 or higher (or different from what was shipped with Azure Local)
-2. "customlocation" version is 0.1.3
+Run this block in an elevated Windows PowerShell 5.1 session on each node. It changes nothing. It reads the installed Az CLI and customlocation versions with `az version`, lists the Az CLI packages that the release keeps in `C:\NugetStore`, and prints one `RESULT` line.
+
+```Powershell
+& {
+    if (-not (Get-Command -Name az -ErrorAction SilentlyContinue)) {
+        Write-Output 'RESULT: UNKNOWN - az was not found in this session. Open a new PowerShell window and run this block again. If az is still not found, go to step 1 of Mitigation Details.'
+        return
+    }
+    $json = az version --output json --only-show-errors 2>$null
+    try { $versions = ($json -join "`n") | ConvertFrom-Json -ErrorAction Stop } catch { $versions = $null }
+    if (-not $versions -or -not $versions.'azure-cli') {
+        Write-Output 'RESULT: UNKNOWN - az version did not return the installed versions. Contact Microsoft support with the output of az version.'
+        return
+    }
+    $cli = [string]$versions.'azure-cli'
+    $customLocation = [string]$versions.extensions.customlocation
+    $packages = @(Get-ChildItem -Path 'C:\NugetStore' -Directory -Filter 'Microsoft.AzureStack.AzureCLI.*' -ErrorAction SilentlyContinue | ForEach-Object { $_.Name -replace '^Microsoft\.AzureStack\.AzureCLI\.', '' }) -join ', '
+    if (-not $packages) { $packages = 'none found' }
+    if (-not $customLocation) {
+        Write-Output "Installed Az CLI: $cli. customlocation extension: not installed. Az CLI packages in C:\NugetStore: $packages."
+        Write-Output 'RESULT: UNKNOWN - the customlocation extension is not installed for this session. Contact Microsoft support.'
+        return
+    }
+    Write-Output "Installed Az CLI: $cli. customlocation extension: $customLocation. Az CLI packages in C:\NugetStore: $packages."
+    try { $affected = ([version]$cli -ge [version]'2.70.0') -and ([version]$customLocation -lt [version]'0.1.4') }
+    catch { Write-Output "RESULT: UNKNOWN - could not compare the versions $cli and $customLocation. Contact Microsoft support."; return }
+    if ($affected) { Write-Output "RESULT: AFFECTED - Az CLI $cli cannot run customlocation $customLocation. Follow Mitigation Details on this node." }
+    else { Write-Output "RESULT: NOT AFFECTED - Az CLI $cli works with customlocation $customLocation." }
+}
+```
+
+Example output on an affected node:
+```text
+Installed Az CLI: 2.71.0. customlocation extension: 0.1.3. Az CLI packages in C:\NugetStore: 2.67.0.1.
+RESULT: AFFECTED - Az CLI 2.71.0 cannot run customlocation 0.1.3. Follow Mitigation Details on this node.
+```
+
+Example output on a node of a release that ships customlocation 0.1.4:
+```text
+Installed Az CLI: 2.90.0. customlocation extension: 0.1.4. Az CLI packages in C:\NugetStore: 2.90.0.1.
+RESULT: NOT AFFECTED - Az CLI 2.90.0 works with customlocation 0.1.4.
+```
+
+| Result | Meaning | Next step |
+| --- | --- | --- |
+| `RESULT: AFFECTED` | The Az CLI is 2.70.0 or higher and the customlocation extension is earlier than 0.1.4. The `Az CLI packages in C:\NugetStore` list names the package of the Az CLI that the release ships, for example `2.67.0.1` for Az CLI 2.67.0. | Follow [Mitigation Details](#mitigation-details) on this node. |
+| `RESULT: NOT AFFECTED` | The installed Az CLI works with the installed customlocation extension: the Az CLI is earlier than 2.70.0, or customlocation is 0.1.4 or later. | Do not change the Az CLI on this node. If no node is affected and the update still fails with this error, contact Microsoft support. |
+| `RESULT: UNKNOWN` | The block could not read the versions. | Do what the line says. Do not change the Az CLI until Issue Validation prints `AFFECTED`. |
 
 # Cause
 There was a breaking change introduced in Azure CLI 2.70.0, released on 03/03/2025. [Release notes: Release Azure CLI 2.70.0 · Azure/azure-cli](https://github.com/Azure/azure-cli/releases/tag/azure-cli-2.70.0)
 
- As part of this release, the Track 1 SDK has been removed from Azure CLI, including the removal of the resource parameter from the get_login_credentials() fuction. More details on the PR that introduced this breaking change - https://github.com/Azure/azure-cli/pull/29631#discussion_r1947487038
+ As part of this release, the Track 1 SDK has been removed from Azure CLI, including the removal of the resource parameter from the get_login_credentials() function. More details on the PR that introduced this breaking change - https://github.com/Azure/azure-cli/pull/29631#discussion_r1947487038
+
+The customlocation extension 0.1.3 and earlier versions call Azure through a Track 1 SDK (`msrest`), which calls `signed_session` on the credential object that the Az CLI passes in. Azure CLI 2.70.0 removed `signed_session` from that object (`CredentialAdaptor`), so every customlocation command fails with this error. customlocation 0.1.4 uses the newer SDK and requires Az CLI 2.70.0 or later. The Azure Local releases that ship customlocation 0.1.3 ship a 32-bit Az CLI that is earlier than 2.70.0.
 
 # Mitigation Details
 
-To mitigate we need to downgrade the Azure CLI version. To do this, we will remove the current Az CLI and install it back using the specific version supported for the release:
+To mitigate we need to downgrade the Azure CLI version. To do this, we will remove the current Az CLI and install it back using the specific version supported for the release.
+
+Before you start:
+- Run [Issue Validation](#issue-validation) on every node. Follow these steps only on the nodes where it prints `RESULT: AFFECTED`.
+- You need administrator access to each affected node. Open **Windows PowerShell 5.1** with **Run as administrator** on the node, and run steps 1 to 8 in order in that same window: steps 3 and 5 use the variables that step 2 sets, the later blocks of step 6 use the variable that its first block sets, and step 6 updates the window's own `PATH`.
+- Make sure no update step is running: wait until the update shows as failed before you change anything.
+- Between steps 3 and 5, the Az CLI is not installed on the node, so az commands fail there until step 5 completes.
 
 1.  **Confirm the version of Az CLI installed**:
-- We can confirm the version installed on the machine using this command:
+- This read-only block lists every installed Az CLI from the installed programs list in the registry. It does not use `Get-WmiObject -Class Win32_Product`, which starts a consistency check of every installed Windows Installer package and can repair them (see [References](#references)).
 ```Powershell
-Get-WmiObject -Class Win32_Product | Where-Object { ( $_.Name -Like "*Azure Cli*" )  }
+& {
+    $uninstallKeys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    Get-ItemProperty -Path $uninstallKeys -ErrorAction SilentlyContinue |
+        Where-Object { $_.DisplayName -like '*Azure CLI*' } |
+        Select-Object DisplayName, DisplayVersion, @{ Name = 'ProductCode'; Expression = { $_.PSChildName } } |
+        Format-Table -AutoSize | Out-String -Width 200
+}
 ```
-- Az CLI installed should be the 32-bits version, if the 64 bits version is present, we will need to remove it.
+Example output on an affected node:
+```text
+DisplayName                  DisplayVersion ProductCode
+-----------                  -------------- -----------
+Microsoft Azure CLI (32-bit) 2.71.0         {00000000-0000-0000-0000-000000000000}
+```
+- The releases affected by this issue use the 32-bit Az CLI, `Microsoft Azure CLI (32-bit)`. If the 64-bit version, `Microsoft Azure CLI (64-bit)`, is present, step 4 removes it.
 
 2. **Finding the packaged version of the Azure CLI in nugetstore**
-- A copy of the msi for the valid Az CLI version should be available on each node in c:\nugetstore. Find the full path for the valid msi file and copy the path below:
-```Powershell
-$azcliPath = "c:\NugetStore\Microsoft.AzureStack.AzureCLI.<<version>>\content\azure-cli-<<version>>.msi"
-# For example:
-# $azcliPath = "c:\NugetStore\Microsoft.AzureStack.AzureCLI.2.67.0.1"
-```
-- During Update process, you might find multiple versions of this nuget. In case of multiple nugets for Azure CLI, pick the latest.
-- Take note of the <\<version\>> for the nuget, since this is the supported release of the Az CLI for your version of Azure Local.
+- A copy of the msi for the valid Az CLI version is available on each node in `C:\NugetStore`, in a folder named `Microsoft.AzureStack.AzureCLI.<version>`. This read-only block finds it and sets `$azcliPath` to the msi and `$azSupportedVersion` to the Az CLI version that the msi installs, which is the supported release of the Az CLI for your version of Azure Local.
+- During Update process, you might find multiple versions of this nuget. In case of multiple nugets for Azure CLI, the block picks the latest.
 
 ```Powershell
-$azSupportedVersion = "<<version>>"
-# For example:
-# $azSupportedVersion = "2.67"
+$azcliPath = $null
+$azSupportedVersion = $null
+$azcliNuget = Get-ChildItem -Path 'C:\NugetStore' -Directory -Filter 'Microsoft.AzureStack.AzureCLI.*' -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match '^Microsoft\.AzureStack\.AzureCLI\.\d+(\.\d+){1,3}$' } |
+    Sort-Object { [version]($_.Name -replace '^Microsoft\.AzureStack\.AzureCLI\.', '') } |
+    Select-Object -Last 1
+$azcliMsi = $null
+if ($azcliNuget) { $azcliMsi = Get-ChildItem -Path (Join-Path $azcliNuget.FullName 'content') -Filter 'azure-cli-*.msi' -File -ErrorAction SilentlyContinue | Select-Object -First 1 }
+if (-not $azcliMsi) {
+    Write-Host 'Stop: no Azure CLI msi was found in C:\NugetStore. Contact Microsoft support.'
+}
+elseif ($azcliMsi.Name -match '^azure-cli-(\d+\.\d+\.\d+)\.msi$') {
+    $azcliPath = $azcliMsi.FullName
+    $azSupportedVersion = $Matches[1]
+    Write-Host "Supported Az CLI version: $azSupportedVersion"
+    Write-Host "msi: $azcliPath"
+}
+else {
+    Write-Host "Stop: $($azcliMsi.Name) is not a 32-bit Azure CLI msi. This release does not ship the Az CLI that this article restores; contact Microsoft support."
+}
 ```
+Example output:
+```text
+Supported Az CLI version: 2.67.0
+msi: C:\NugetStore\Microsoft.AzureStack.AzureCLI.2.67.0.1\content\azure-cli-2.67.0.msi
+```
+- Continue only if the block printed the two lines above. A release whose msi is named `azure-cli-<version>-x64.msi` ships the 64-bit Az CLI and customlocation 0.1.4 or later, so it is not affected by this issue.
 
 3. **Uninstall any Azure CLI with an unsupported version**
+
+**Changes:** uninstalls every Az CLI, 32-bit or 64-bit, whose version is not `$azSupportedVersion`. It does not change the Az CLI extensions in `C:\CloudContent\AzCliExtensions`.
 ```Powershell
-Get-WmiObject -Class Win32_Product | Where-Object { ( $_.Name -Like "*Azure Cli*" ) -and ( $_.Version -NotLike "$($azSupportedVersion)*" ) } | ForEach-Object { $_.Uninstall() }
+& {
+    if (-not $azSupportedVersion) { Write-Host 'Stop: run step 2 in this PowerShell window first.'; return }
+    $uninstallKeys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    $products = @(Get-ItemProperty -Path $uninstallKeys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*Azure CLI*' -and $_.DisplayVersion -ne $azSupportedVersion })
+    if (-not $products) { Write-Host "No Azure CLI with a version other than $azSupportedVersion is installed."; return }
+    foreach ($product in $products) {
+        if ($product.PSChildName -notmatch '^\{[0-9A-Fa-f-]{36}\}$') { Write-Host "Stop: $($product.DisplayName) has no Windows Installer product code. Contact Microsoft support."; return }
+        Write-Host "Uninstalling $($product.DisplayName) $($product.DisplayVersion)"
+        $process = Start-Process -FilePath msiexec.exe -ArgumentList '/x', $product.PSChildName, '/quiet', '/norestart' -Wait -PassThru
+        Write-Host "msiexec exit code: $($process.ExitCode)"
+        if ($process.ExitCode -notin 0, 3010) { Write-Host 'Stop: the uninstall failed. Do not continue; contact Microsoft support with this output.'; return }
+    }
+}
 ```
+- Expected result: one `Uninstalling` line and `msiexec exit code: 0` for each removed version, or the line that says no other version is installed. `3010` also means success. Stop at any other exit code.
 
 4. **Uninstall Azure CLI 64-bits if present**
-- If the 64-bits version of the Azure CLI is present, independent of the version, we will need to remove it since it is not currently supported in Azure Local.
+- If the 64-bits version of the Azure CLI is present, independent of the version, we will need to remove it since the releases affected by this issue use the 32-bit Az CLI.
+
+**Changes:** uninstalls `Microsoft Azure CLI (64-bit)` if it is installed.
 ```Powershell
-$prod = Get-WmiObject -Class Win32_Product | Where-Object { ( $_.Name -Like "*Microsoft Azure CLI (64-bit)*" ) }
-$prod.uninstall()
+& {
+    $uninstallKeys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    $products = @(Get-ItemProperty -Path $uninstallKeys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*Azure CLI (64-bit)*' })
+    if (-not $products) { Write-Host 'The 64-bit Azure CLI is not installed.'; return }
+    foreach ($product in $products) {
+        if ($product.PSChildName -notmatch '^\{[0-9A-Fa-f-]{36}\}$') { Write-Host "Stop: $($product.DisplayName) has no Windows Installer product code. Contact Microsoft support."; return }
+        Write-Host "Uninstalling $($product.DisplayName) $($product.DisplayVersion)"
+        $process = Start-Process -FilePath msiexec.exe -ArgumentList '/x', $product.PSChildName, '/quiet', '/norestart' -Wait -PassThru
+        Write-Host "msiexec exit code: $($process.ExitCode)"
+        if ($process.ExitCode -notin 0, 3010) { Write-Host 'Stop: the uninstall failed. Do not continue; contact Microsoft support with this output.'; return }
+    }
+}
 ```
+- Expected result: `The 64-bit Azure CLI is not installed.`, or `msiexec exit code: 0` after the `Uninstalling` line. Stop at any exit code other than `0` or `3010`.
 
 5. **Install Az CLI using the msi from Step 2**
+
+**Changes:** installs the Az CLI from the msi in `C:\NugetStore`, without restarting the node. The installer adds the Az CLI folder to the system `PATH`.
 ```Powershell
-$argStr = "/I $azcliPath /quiet"
-Start-Process msiexec.exe -Wait -ArgumentList $argStr
+& {
+    if (-not $azcliPath) { Write-Host 'Stop: run step 2 in this PowerShell window first.'; return }
+    $logFile = Join-Path $env:TEMP 'azure-cli-install.log'
+    $argStr = "/I `"$azcliPath`" /quiet /norestart /l*v `"$logFile`""
+    $process = Start-Process msiexec.exe -Wait -PassThru -ArgumentList $argStr
+    Write-Host "msiexec exit code: $($process.ExitCode). Log: $logFile"
+}
 ```
+- Expected result: `msiexec exit code: 0` (`3010` also means success). At any other exit code, do not continue and check the log. For example, `A newer version of Microsoft Azure CLI is already installed` means that step 3 or step 4 did not remove it.
 
 6. **Add the Az CLI path if not already added**
-- The following scriptblock will add the Az CLI path to the Environment Variables at Machine and Proces level if not already added:
+- The installer adds the Az CLI folder to the system `PATH`, but a PowerShell window that was open before the install does not see the change. The following scriptblocks find the folder where step 5 installed `az.cmd`, and add it to the Environment Variables at Machine and Process level if not already added:
 
 ```Powershell
-$NewPath = "C:\Program Files (x86)\Microsoft SDKs\Azure\CLI2\wbin" # Az CLI path
+$NewPath = @('C:\Program Files (x86)\Microsoft SDKs\Azure\CLI2\wbin', 'C:\Program Files\Microsoft SDKs\Azure\CLI2\wbin') | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'az.cmd') } | Select-Object -First 1 # Az CLI path
+if (-not $NewPath) { Write-Host 'Stop: az.cmd was not found in the Azure CLI folders. Check the result of step 5.' }
+else { Write-Host "Az CLI path: $NewPath" }
 ```
-- Add to Environment Variable at Machine level:
+- Add to Environment Variable at Machine level. **Changes:** if the folder is missing from the machine `PATH`, adds it, so that new sessions find az.
 ```Powershell
 $path = [Environment]::GetEnvironmentVariable('PATH', 'Machine')
-if ( -not( $path -like "*$NewPath*") ) {
+if (-not $NewPath) {
+    Write-Host 'Stop: $NewPath is empty. Run the previous block first.'
+}
+elseif ( -not( $path -like "*$NewPath*") ) {
     $path += ";$NewPath;"
     [Environment]::SetEnvironmentVariable('PATH', $path, 'Machine')
     Write-Host "Path [$NewPath] set to Machine level environment Path variable" -Verbose
@@ -91,48 +237,78 @@ else {
 }
 ```
 
-- Add to Environment Variable at Process level:
+- Add to Environment Variable at Process level. **Changes:** the `PATH` of this PowerShell window only.
 ```Powershell
-$path = [Environment]::GetEnvironmentVariable('PATH', 'Process')  
-if ( -not( $path -like "*$NewPath*") ) {  
-    $path += ";$NewPath;"  
-    [Environment]::SetEnvironmentVariable('PATH', $path, 'Process')  
-    Write-Host "Path [$NewPath]  set to Process level environment Path variable" -Verbose  
-}  
-else {  
-    Write-Host "Path [$NewPath] already set at Process Level" -Verbose  
-}  
+$path = [Environment]::GetEnvironmentVariable('PATH', 'Process')
+if (-not $NewPath) {
+    Write-Host 'Stop: $NewPath is empty. Run the first block of this step first.'
+}
+elseif ( -not( $path -like "*$NewPath*") ) {
+    $path += ";$NewPath;"
+    [Environment]::SetEnvironmentVariable('PATH', $path, 'Process')
+    Write-Host "Path [$NewPath] set to Process level environment Path variable" -Verbose
+}
+else {
+    Write-Host "Path [$NewPath] already set at Process Level" -Verbose
+}
 ```
 
 - Confirm that the path has been successfully added at Machine and Process level:
 ```Powershell
 $updatedMachineLevelPath = [Environment]::GetEnvironmentVariable('PATH', 'Machine')
 Write-Host "Updated Machine Level Path = $updatedMachineLevelPath" -Verbose
-  
-$updatedProcessLevelPath = [Environment]::GetEnvironmentVariable('PATH', 'Process')  
-Write-Host "Updated Process Level Path  = $updatedProcessLevelPath" -Verbose
+
+$updatedProcessLevelPath = [Environment]::GetEnvironmentVariable('PATH', 'Process')
+Write-Host "Updated Process Level Path = $updatedProcessLevelPath" -Verbose
 ```
+- Expected result: both lines contain the Az CLI path that the first block printed.
 
 7. **Set the Az CLI to not auto-update**
 
+**Changes:** writes two settings to the Az CLI configuration file of the account that runs the commands, `%USERPROFILE%\.azure\config`. Automatic upgrade is off by default. The first setting turns it off if it was turned on, and the second keeps an automatic upgrade from also updating the extensions if it is turned on again.
 ```Powershell
-az config set auto-upgrade.all=no # Will disable auto-upgrade for extensions
 az config set auto-upgrade.enable=no # Will disable auto-upgrade for Az CLI
-az config set auto-upgrade.prompt=no # Will disable update prompt
+az config set auto-upgrade.all=no # Will disable auto-upgrade for extensions
 ```
+- Expected result: `az config get auto-upgrade` lists `enable` and `all`, each with the value `no`. Each command can also print a warning that the `config` command group is experimental; you can ignore it. Run these commands as each account that you use to run az commands on the node.
 
-8. **Validate installation of Az CLI**
-- Run the following commands and confirm that the Az CLI isntalled is the expected version from the nugetstore, and that only the 32-bits version is installed.
+8. **Verify the fix**
+- Run the following commands and confirm that the Az CLI installed is the expected version from the nugetstore (`$azSupportedVersion`), and that only the 32-bits version is installed.
 ```Powershell
-az version 
-Get-WmiObject -Class Win32_Product | Where-Object { ( $_.Name -Like "*Azure Cli*" )  }
+az version
+& {
+    $uninstallKeys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    Get-ItemProperty -Path $uninstallKeys -ErrorAction SilentlyContinue |
+        Where-Object { $_.DisplayName -like '*Azure CLI*' } |
+        Select-Object DisplayName, DisplayVersion |
+        Format-Table -AutoSize | Out-String -Width 200
+}
 ```
+- Expected result: `az version` shows `"azure-cli"` with the version of `$azSupportedVersion`, and the list has one line, `Microsoft Azure CLI (32-bit)` with the same version. Then run [Issue Validation](#issue-validation) again in this window. It prints `RESULT: NOT AFFECTED`. If it still prints `RESULT: AFFECTED`, do not resume the update; contact Microsoft support with the output of steps 1 to 8.
+
+9. **Resume the update**
+
+**Changes:** resumes the failed solution update from the step that failed. **Plan for:** the rest of the solution update, which can restart the machines.
+
+> [!WARNING]
+> Resuming the update continues the solution update, and its remaining steps can restart the machines. On a single-machine system, the restart interrupts the workloads until the machine is back.
+- Resume the update only after every node prints `RESULT: NOT AFFECTED`, and only once, from one node or from the Azure portal. In the Azure portal, open the failed update and select **Try again**. In PowerShell, run:
+```Powershell
+Get-SolutionUpdate | Where-Object State -eq 'InstallationFailed' | Start-SolutionUpdate
+```
+- Expected result: the update state changes from `InstallationFailed` to `Installing`. If the update fails again with this error, run Issue Validation on every node and contact Microsoft support with the output.
 
 
 ### **Additional Notes**
 
--  These steps need to be run on every node in the cluster
+-  These steps need to be run on every node in the cluster where Issue Validation prints `RESULT: AFFECTED`.
+-  Do not update the Az CLI or its extensions on Azure Local nodes outside of Azure Local, for example with `az upgrade`.
 
 ### **References**
 - [Release notes: Release Azure CLI 2.70.0 · Azure/azure-cli](https://github.com/Azure/azure-cli/releases/tag/azure-cli-2.70.0)
 - [How to update the Azure CLI - Automatic Update](https://learn.microsoft.com/en-us/cli/azure/update-azure-cli#:~:text=installed%20extensions.-,Automatic%20Update,-By%20default%2C%20autoupgrade)
+- [Troubleshoot solution updates for Azure Local](https://learn.microsoft.com/azure/azure-local/update/update-troubleshooting-23h2)
+- [Azure CLI configuration](https://learn.microsoft.com/cli/azure/azure-cli-configuration)
+- [Understand update phases of Azure Local](https://learn.microsoft.com/azure/azure-local/update/update-phases-23h2): resuming an update that failed during installation
+- [Working with software installations](https://learn.microsoft.com/powershell/scripting/samples/working-with-software-installations): `Win32_Product` queries start a consistency check of installed packages
+- [Microsoft Standard Installer command-line options](https://learn.microsoft.com/windows/win32/msi/standard-installer-command-line-options): without `/norestart`, a `/quiet` install restarts the computer whenever necessary without a prompt
