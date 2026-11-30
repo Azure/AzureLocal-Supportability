@@ -129,12 +129,33 @@ Found [ 1 ] storage VLANID in the configuration: 711
 
 #### Remediation Steps
 
-1. Check how many storage adapters are defined in your storage intent:
+1. Check how many storage adapters are defined in your storage intent. The validator counts them in the deployment configuration, not in the Network ATC intents on the nodes, which the deployment creates only after validation. Each validation run saves this configuration as `C:\Deployment\Unattended.json` on one of the nodes. Run this on either node. It only reads the file:
 
    ```powershell
-   # Check your configuration file or deployment parameters
-   # Count the storage adapters
+   $configFile = 'C:\Deployment\Unattended.json'
+   if (Test-Path -Path $configFile -PathType Leaf) {
+       $config = Get-Content -Path $configFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+       $hostNetwork = $config.scaleUnits[0].deploymentData.hostNetwork
+       # The validator matches the Storage traffic type case-sensitively, so -ccontains does too
+       $storageAdapters = @($hostNetwork.intents | Where-Object { $_.trafficType -ccontains 'Storage' } | ForEach-Object { $_.adapter })
+       $storageVlanIds = @($hostNetwork.storageNetworks.vlanId | Select-Object -Unique)
+       Write-Output "Storage adapters: $($storageAdapters.Count) ($($storageAdapters -join ', '))"
+       Write-Output "Storage VLAN IDs: $($storageVlanIds.Count) ($($storageVlanIds -join ','))"
+   } else {
+       Write-Output 'DEPLOYMENT_CONFIG_NOT_FOUND'
+   }
    ```
+
+   For the error above, with two storage adapters, the output looks like this:
+
+   ```text
+   Storage adapters: 2 (Ethernet 2, Ethernet 3)
+   Storage VLAN IDs: 1 (711)
+   ```
+
+   `Storage VLAN IDs` shows the same count and IDs as the error message. You need one VLAN ID for each adapter that `Storage adapters` lists, so two in this example.
+
+   If the output is `DEPLOYMENT_CONFIG_NOT_FOUND`, run the command on the other node. If neither node has the file, or `Storage VLAN IDs` doesn't match the error message (the file is then from a different validation run), stop, and count the adapters in the storage intent of the deployment configuration you submitted instead. If `Storage adapters` is `0`, no intent in the configuration has the traffic type `Storage`, spelled exactly like that, so adding VLAN IDs won't fix this failure. Stop, and define the storage intent in the configuration first.
 
 2. Update the storageNetworks section to provide one VLAN ID per adapter:
 
