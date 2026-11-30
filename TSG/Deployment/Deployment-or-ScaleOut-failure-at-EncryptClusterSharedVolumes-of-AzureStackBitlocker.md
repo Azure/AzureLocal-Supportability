@@ -37,7 +37,7 @@ foreach ($directory in $directories) {
         foreach ($file in $files) {
             $content = Get-Content $file.FullName
             foreach ($line in $content) {
-                if ($line -match 'without default value: (\d+)') {
+                if ($line -match 'without default value(?: \(retrieved from PSD1\))?: (\d+)') {
                     $number = [int]$matches[1]
                     Write-Verbose "File: $($file.Name) → Number of policies without default value: $number"
                     if ($number -gt 6) {
@@ -50,6 +50,8 @@ foreach ($directory in $directories) {
     }
 }
 ```
+
+The script reads how many settings were left without a default value. Before release 2510, the log has one count, `without default value: <count>`. From release 2510, the log first records the count that `Get-OSConfigDesiredConfiguration` returned, `without default value (retrieved from cmdlet): <count>`. If that count is above six, Azure Local reads the default values from the OSConfig module's metadata file instead and records a second count, `without default value (retrieved from PSD1): <count>`. That second count shows whether settings were left without a value, so the script reads it and not the first one. When `Get-OSConfigDesiredConfiguration` returns a default value for every setting, the log has no count line.
 
 If you see warning messages, that means this issue happened at least once.
 
