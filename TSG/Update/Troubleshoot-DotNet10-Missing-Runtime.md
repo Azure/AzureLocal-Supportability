@@ -54,10 +54,14 @@ foreach ($node in $nodes) {
                 $foundIssue = $true
             }
 
-            $runtimes = @(& $dotnet --list-runtimes)
-            if ($dotnet_exists -and -not ($runtimes -match '\s10\.0\.')) {
-                Write-Host "Required .NET 10 runtime is missing; issue detected on $env:COMPUTERNAME."
-                $foundIssue = $true
+            if ($dotnet_exists) {
+                $runtimes = @(& $dotnet --list-runtimes)
+                foreach ($framework in 'Microsoft.NETCore.App', 'Microsoft.AspNetCore.App') {
+                    if (-not ($runtimes -like "$framework 10.0.*")) {
+                        Write-Host "Required .NET 10 runtime $framework is missing; issue detected on $env:COMPUTERNAME."
+                        $foundIssue = $true
+                    }
+                }
             }
 
             $service = Get-Service -Name 'ECEAgent'
@@ -89,13 +93,13 @@ if ($hciOrc.State -ne 'Online') {
 }
 ```
 
-Review the output under each node name. A missing .NET 10 runtime confirms the runtime-loss issue but does not prove which installer caused it. A stopped `ECEAgent` or offline HCI Orchestrator means the node or cluster could be impacted; neither alone confirms runtime loss. A successful remote check adds the node to `$impacted_nodes` when it detects a missing .NET 10 runtime or a stopped `ECEAgent`; treat this as a candidate list, not an installer target list. If the x64 host is missing, the script still attempts to run it, which can fail before the node is added. The script also does not check `$LASTEXITCODE` after `--list-runtimes`, so verify the inventory command succeeds before relying on its result. The orchestrator query is cluster-wide and is not expected to show a running group on every node. If the `ECEAgent` service or orchestrator group is missing, contact Microsoft Support because this indicates a broader issue.
+Review the output under each node name. A missing .NET 10 runtime confirms the runtime-loss issue but does not prove which installer caused it. A stopped `ECEAgent` or offline HCI Orchestrator means the node or cluster could be impacted; neither alone confirms runtime loss. Services such as `ECEAgent` need two .NET 10 runtimes, `Microsoft.NETCore.App` and `Microsoft.AspNetCore.App`, so the check looks for each one and names any that is missing. A successful remote check adds the node to `$impacted_nodes` when it detects a missing `dotnet.exe`, a missing .NET 10 runtime or a stopped `ECEAgent`; treat this as a candidate list, not an installer target list. If `dotnet.exe` is missing, the runtimes can't be listed on that node, so treat its .NET 10 runtimes as missing. The .NET Runtime installer in the package also installs `dotnet.exe`. The script also does not check `$LASTEXITCODE` after `--list-runtimes`, so verify the inventory command succeeds before relying on its result. The orchestrator query is cluster-wide and is not expected to show a running group on every node. If the `ECEAgent` service or orchestrator group is missing, contact Microsoft Support because this indicates a broader issue.
 
 For .NET 8 you should only see that there is no .NET 8 runtimes installed.
 
 ## Recovery
 
-The package-inspection and installer blocks run remotely on every node in `$impacted_nodes`; the diagnosis itself checks every cluster node and is read-only. Before running the installer block, review this candidate list and retain only nodes where the required .NET runtime is confirmed missing. A stopped `ECEAgent` alone means the node could be impacted, not that the runtime is missing. The installer block runs on every node left in the list, so do not include candidates without confirmed runtime absence. Installing the runtime does not require a restart.
+The package-inspection and installer blocks run remotely on every node in `$impacted_nodes`; the diagnosis itself checks every cluster node and is read-only. Before running the installer block, review this candidate list and retain only nodes where `dotnet.exe` or a required .NET 10 runtime is reported missing. A stopped `ECEAgent` alone means the node could be impacted, not that the runtime is missing. The installer block runs on every node left in the list, so do not include candidates without confirmed runtime absence. Installing the runtime does not require a restart.
 
 `Get-ASArtifactPath` resolves the latest `Microsoft.DotNet10.Runtime.Installer` package. List its executable installers and confirm they are the expected package contents:
 
