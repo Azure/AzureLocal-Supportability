@@ -16,8 +16,27 @@ This issue will **only occur on 24H2 OS**. If you are on 23H2 OS, the same sympt
 
 This TSG is only applicable to Azure Local 24H2 nodes, not any VM.
 
+**Severity:** High. The deployment, AddNode or RepairNode operation can't complete until the missing settings are applied. Volumes and workloads that are already running stay online; BitLocker only refuses to save the new volume's recovery information.
+
+# Where this failure appears
+
+The failure is visible in the failed operation's error and in PowerShell on the impacted node. The other surfaces below were checked while the fixed data drive recovery settings were missing from a node.
+
+| Admin surface | Status | Evidence |
+| --- | --- | --- |
+| PowerShell on an Azure Local node | shown | The failed operation reports the exception in [Symptoms](#symptoms). On the node, the [step 1 check for 2610 and later](#1-check-the-bitlocker-recovery-settings) warns for each missing setting, for example `FDVActiveDirectoryBackup is '', expected 1`, and `Backup-BitLockerKeyProtector` on a BitLocker-encrypted data volume fails with `Group policy does not permit the storage of recovery information to Active Directory. The operation was not attempted.` |
+| Azure portal | absent | Not characterized. |
+| Windows event logs | not-evident | The refused backup writes no event. Checked: the `Microsoft-Windows-BitLocker/BitLocker Management` and `BitLocker Operational` logs and the Azure Local, health, update, deployment, failover clustering, Application and System logs, while the settings were missing. A successful backup writes event 784 (or 783 when the recovery information is already in Active Directory) to `Microsoft-Windows-BitLocker/BitLocker Management`. |
+| Cluster logs using Get-ClusterLog | not-evident | Checked: `Get-ClusterLog` from every node for the period the settings were missing. No entry mentions it. |
+| Windows Failover Cluster Manager | not-evident | Checked: cluster nodes, roles, resources and failover clustering events while the settings were missing. Nodes stay Up, cluster disks and Cluster Shared Volumes stay Online, and no warning or error is raised. |
+| Windows Admin Center (standalone host) | absent | Not characterized. |
+| Windows Admin Center in the Azure portal | absent | Not characterized. |
+| Component / tool log files (on disk) | shown | For the cause in this article, the security OSConfig logs `ASOSConfig_ASStartOSConfigSecuritySettings_<timestamp>.log` in `C:\CloudContent\MASLogs\ASSecurityOSConfigLogs` or `C:\MASLogs\ASSecurityOSConfigLogs` record how many settings had no default value; the [Validation](#validation) script reads them. If the settings went missing later for another reason, these logs have no line about it. |
+
 # Cause
-There is an issue with `Get-OSConfigDesiredConfiguration`, which leads to missing settings on system. Later it will fail `EncryptClusterSharedVolumes` because the pre-requisite is not met.
+Azure Local applies its security baseline through OSConfig, the Windows component that applies and keeps configuration settings on the node. Each baseline setting has a default value, the value the baseline applies. There is an issue with `Get-OSConfigDesiredConfiguration`, which leads to missing settings on system. Later it will fail `EncryptClusterSharedVolumes` because the pre-requisite is not met.
+
+For each volume, `EncryptClusterSharedVolumes` backs up the recovery password to Active Directory with `Backup-BitLockerKeyProtector`. BitLocker allows that only when the fixed data drive recovery settings of the security baseline are on the node. When they're missing, the backup fails with the message in [Symptoms](#symptoms).
 
 # Validation
 
@@ -27,9 +46,6 @@ Run the following script on the impacted node, where the original exception was 
 # Define the directory and prefix
 $directories = @("C:\CloudContent\MASLogs\ASSecurityOSConfigLogs", "C:\MASLogs\ASSecurityOSConfigLogs")
 $prefix = "ASOSConfig_ASStartOSConfigSecuritySettings_"
-
-# Get all files with the common prefix
-$files = Get-ChildItem -Path $directory -Filter "$prefix*"  
 
 foreach ($directory in $directories) {
     if (Test-Path -Path $directory) {
@@ -56,12 +72,23 @@ The script reads how many settings were left without a default value. Before rel
 If you see warning messages, that means this issue happened at least once.
 
 # Mitigation
+Which steps to use depends on the Azure Local version of the node. Run this on the impacted node:
+
+```powershell
+if (Get-Command Set-AzsSecurity -ErrorAction SilentlyContinue) { 'Use the steps for Azure Local 2610 and later.' } else { 'Use the steps for Azure Local 2609 and earlier.' }
+```
+
+`Set-AzsSecurity` is available from Azure Local 2610.
+
+## Azure Local 2609 and earlier
 This can be a transient error so there are two steps to mitigate the issue.
 
-## 1. Validate if the issue is still there
+### 1. Validate if the issue is still there
 Run script on the impacted node. If it shows `Expected count and issue cannot be reproduced.`, the issue is no longer applicable and reproducible on this node.
 
 **Change the `domainJoinedCluster` value properly based on your deployment type.**
+If `Get-OSConfigDesiredConfiguration` isn't recognized, run `Import-AzsOSConfigModule` in the same window first. That command is available from Azure Local 2512.
+
 ```powershell
 # Change this value if cluster is not domain joined
 $domainJoinedCluster = $true
@@ -83,7 +110,7 @@ else {
 }
 ```
 
-## 2. Set the policy manually
+### 2. Set the policy manually
 Please run the following script to apply settings manually. Please run it using the same PowerShell context (i.e., Same window or same remote session). 
 ```powershell
 if ($actionType -eq 1) {
@@ -103,6 +130,69 @@ else {
     Write-Error "Unexpected action type. Please double check if you have run the Step #1 mitigation script."
 }
 ```
-Once you've applied the script without seeing any issues (you can ignore the registry import error that says `The operation completed successfully`), go ahead and resume the deployment or scale-out process that previously failed.
+Once you've applied the script without seeing any issues (you can ignore the registry import error that says `The operation completed successfully`), go to [Resume the operation](#resume-the-operation).
+
+## Azure Local 2610 and later
+From 2610, Azure Local applies the security baseline under new scenario names and no longer ships the files that the steps for 2609 and earlier use. Use these steps instead. Run them in an elevated Windows PowerShell session on the impacted node.
+
+### 1. Check the BitLocker recovery settings
+`EncryptClusterSharedVolumes` backs up each volume's recovery password to Active Directory. BitLocker allows that only when the fixed data drive recovery settings of the security baseline are in place. This script reads them and changes nothing:
+
+```powershell
+$expected = [ordered]@{
+    FDVRecovery                     = 1
+    FDVActiveDirectoryBackup        = 1
+    FDVActiveDirectoryInfoToStore   = 1
+    FDVRecoveryPassword             = 2
+    FDVRecoveryKey                  = 2
+    FDVManageDRA                    = 1
+    FDVHideRecoveryPage             = 0
+    FDVRequireActiveDirectoryBackup = 0
+}
+$fve = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\FVE' -ErrorAction SilentlyContinue
+$wrong = @(foreach ($name in $expected.Keys) {
+    $actual = if ($fve) { $fve.$name }
+    if ([string]$actual -ne [string]$expected[$name]) { "$name is '$actual', expected $($expected[$name])" }
+})
+if ($wrong.Count -eq 0) {
+    Write-Host 'All BitLocker fixed data drive recovery settings match the security baseline.'
+}
+else {
+    $wrong | ForEach-Object { Write-Warning $_ }
+    Write-Warning "$($wrong.Count) setting(s) are missing or different. Continue with step 2."
+}
+```
+
+An empty value (`''`) means the setting isn't on the node. If every setting matches, the settings are in place now; go to [Resume the operation](#resume-the-operation). If the operation then fails again with the same message, contact Microsoft Support with the error message and the output of this script and the Validation script.
+
+### 2. Reset the settings to the security baseline
+**Changes:** `Set-AzsSecurity` applies the security baseline again on this node only and sets these eight settings to their baseline values. Settings that you changed with `Set-AzsSecurity` stay as you set them, unless they are among these eight. It doesn't change BitLocker encryption, volumes or key protectors, and it doesn't restart the node. It can take several minutes. `-Force` skips the confirmation prompt.
+
+```powershell
+$fdvSettings = @(
+    'BitlockerFDVRecovery'
+    'BitlockerFDVADBackup'
+    'BitlockerFDVADInfoToStore'
+    'BitlockerFDVRecoveryPassword'
+    'BitlockerFDVRecoveryKey'
+    'BitlockerFDVManageDRA'
+    'BitlockerFDVHideRecoveryPage'
+    'BitlockerFDVRequireADBackup'
+)
+Set-AzsSecurity -Type SecuritySettings -DefaultSettings $fdvSettings -Force
+```
+
+If the command reports that the settings are managed by cluster security intent, run it with `-Cluster` instead; that starts an action plan that resets them on every node. If it fails for another reason, stop and contact Microsoft Support with the error.
+
+### 3. Verify the fix
+Run the step 1 script again. It should report `All BitLocker fixed data drive recovery settings match the security baseline.` Then go to [Resume the operation](#resume-the-operation).
+
+## Resume the operation
+Resume the deployment or scale-out process that previously failed.
 
 Once deployment or scale-out operation has completed, **please reboot your impacted machine** to make sure all updated settings are in effect.
+
+If workloads already run on the impacted machine, drain it before the restart with `Suspend-ClusterNode -Name <node name> -Drain`, and bring it back with `Resume-ClusterNode -Name <node name> -Failback Immediate` after it's up.
+
+# Escalation
+If the steps don't resolve the failure, or the same message comes back after you resume, open a support request in the [Azure portal](https://portal.azure.com/#blade/Microsoft_Azure_Support/HelpAndSupportBlade). Include the failed step, the full error message, the output of the Validation script and of the checks you ran, and what you tried.
