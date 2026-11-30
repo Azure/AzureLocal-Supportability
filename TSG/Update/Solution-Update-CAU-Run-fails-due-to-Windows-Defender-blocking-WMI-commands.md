@@ -32,8 +32,8 @@ For more information please contact your IT administrator.
   Product Version: 4.18.25070.5
 
 You can use this Powershell command to check:
-```
-Get-WinEvent -LogName "Microsoft-Windows-Windows Defender/Operational" -FilterXPath "*[System[(EventID=1121)]]" -MaxEvents 5 | Format-List
+```powershell
+Get-WinEvent -LogName "Microsoft-Windows-Windows Defender/Operational" -FilterXPath "*[System[(EventID=1121)]]" -MaxEvents 5 | Format-List
 ```
 
 ## Cause
