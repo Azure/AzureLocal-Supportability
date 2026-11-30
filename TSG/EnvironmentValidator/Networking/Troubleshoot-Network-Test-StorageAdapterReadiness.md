@@ -76,13 +76,17 @@ These steps are for results whose `Name` is `AzureLocal_Network_Test_StorageAdap
 
 Each failing result names one Storage Adapter on one node. The remediation steps change only that adapter, so take the node and the adapter name from your own failing result, not from this example.
 
+Use a result from the deployment or add-node validation that you're running now. This test checks the Storage Adapters before Network ATC configures them. After Network ATC configures the storage intent on a node, the Storage Adapters there need the IP addresses and VLAN IDs that Network ATC set, so don't run these steps on that node. Step 3 checks this.
+
 1. In your failing result, find the `TargetResourceID` field. Its value has the form `<node>, <adapter>`: the node, a comma and a space, then the adapter name. The node is shown as the name or IP address that the validator used to connect to it. If the node is `localhost`, the result is for the machine where the validator ran.
 
-   The validator also records each result as event ID 17205 in the `AzStackHciEnvironmentChecker` event log of the machine where it ran. On that machine, this command lists the failing results of this test, newest first, with their `TargetResourceID` and `Detail`. It changes nothing.
+   The validator also records each result as event ID 17205 in the `AzStackHciEnvironmentChecker` event log of the machine where it ran. On that machine, this command reads the newest result of this test for each node and adapter, and lists the ones that failed, with their `TargetResourceID` and `Detail`. A failure that a later run of the test passed isn't listed. Check that `TimeCreated` is from the validation that you're running now. The command changes nothing.
    ```powershell
    Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath "*[System[EventID=17205]]" |
        ForEach-Object { $_.Message | ConvertFrom-Json | Add-Member -NotePropertyName TimeCreated -NotePropertyValue $_.TimeCreated -PassThru } |
-       Where-Object { $_.Name -like "*_Network_Test_StorageAdapterReadiness" -and $_.AdditionalData.Status -eq "FAILURE" } |
+       Where-Object { $_.Name -like "*_Network_Test_StorageAdapterReadiness" } |
+       Group-Object TargetResourceID | ForEach-Object { $_.Group[0] } |
+       Where-Object { $_.AdditionalData.Status -eq "FAILURE" } |
        Format-Table TimeCreated, TargetResourceID, @{ Label = "Detail"; Expression = { $_.AdditionalData.Detail } } -Wrap
    ```
 
@@ -91,19 +95,29 @@ Each failing result names one Storage Adapter on one node. The remediation steps
    ```powershell
    $targetResourceId = "<TargetResourceID>"
    $nodeName, $adapterName = ($targetResourceId -split ", ", 2).Trim()
-   if ($nodeName -in @($env:COMPUTERNAME) + @(Get-NetIPAddress).IPAddress) {
-       Get-NetAdapter -Name $adapterName
-   } else {
+   $atcIntent = try { Get-NetIntent -ErrorAction Stop | Where-Object { $_.NetAdapterNamesAsList -contains $adapterName } } catch { $null }
+   if ($nodeName -notin @($env:COMPUTERNAME) + @(Get-NetIPAddress).IPAddress) {
        $adapterName = $null
        "This machine isn't $nodeName. Sign in to $nodeName and run this step again."
+   } elseif ($atcIntent) {
+       "Network ATC intent $($atcIntent.IntentName) already configures $adapterName on this machine. Don't run the remediation steps."
+       $adapterName = $null
+   } else {
+       Get-NetAdapter -Name $adapterName
    }
    ```
 
-   Expected result: one adapter whose `Name` is the adapter name from your result. If you see `This machine isn't <node>`, stop: you're signed in to another node, so sign in to the node that the result names and run this step again. The step clears `$adapterName`, so the remediation commands change nothing on this machine. If `Get-NetAdapter` returns an error, stop and check that you pasted the whole `TargetResourceID` value exactly as the result shows it.
+   Expected result: one adapter whose `Name` is the adapter name from your result. In two cases the step prints a message, clears `$adapterName` so that the remediation commands change nothing on this machine, and you stop:
+   - `This machine isn't <node>`: you're signed in to another node. Sign in to the node that the result names and run this step again.
+   - `Network ATC intent <intent> already configures <adapter>`: Network ATC already configured this adapter, and it needs the configuration that Network ATC set. Don't remove it. Check that your result is from the validation that you're running now.
 
-If a remediation command returns `Cannot validate argument on parameter 'Name'. The argument is null.`, the variables aren't set in this PowerShell window, or step 3 found that you're on another node. Run step 3 again on the node that the result names, then run the command again.
+   If `Get-NetAdapter` returns an error, stop and check that you pasted the whole `TargetResourceID` value exactly as the result shows it.
+
+If a remediation command returns `Cannot validate argument on parameter 'Name'. The argument is null.`, the variables aren't set in this PowerShell window, or step 3 stopped you. Run step 3 again on the node that the result names, and continue only if it shows the adapter.
 
 If more than one result failed, follow these steps and the remediation steps for each failing result.
+
+When you have fixed every failing result, run the validation again from where you started the operation, for example with **Try again** on the **Validation** tab of an Azure portal deployment, and check that this test passes.
 
 ---
 
