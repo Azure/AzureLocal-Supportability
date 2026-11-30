@@ -95,10 +95,22 @@ Use a result from the deployment or add-node validation that you're running now.
    ```powershell
    $targetResourceId = "<TargetResourceID>"
    $nodeName, $adapterName = ($targetResourceId -split ", ", 2).Trim()
-   $atcIntent = try { Get-NetIntent -ErrorAction Stop | Where-Object { $_.NetAdapterNamesAsList -contains $adapterName } } catch { $null }
+   $atcState = try { "$((Get-WindowsFeature -Name NetworkATC -ErrorAction Stop).InstallState)" } catch { "unknown ($($_.Exception.Message))" }
+   $atcIntent = $null
+   $atcError = if ($atcState -notin @("Installed", "Available")) { "the NetworkATC feature state is '$atcState'" }
+   if ($atcState -eq "Installed") {
+       try {
+           $atcIntent = Get-NetIntent -ErrorAction Stop | Where-Object { ((@($_.NetAdapterNamesAsList) -join ",") -split "," | ForEach-Object { $_.Trim() }) -contains $adapterName }
+       } catch {
+           $atcError = $_.Exception.Message
+       }
+   }
    if ($nodeName -notin @($env:COMPUTERNAME) + @(Get-NetIPAddress).IPAddress) {
        $adapterName = $null
        "This machine isn't $nodeName. Sign in to $nodeName and run this step again."
+   } elseif ($atcError) {
+       $adapterName = $null
+       "Couldn't check the Network ATC intents on this machine: $atcError. Don't run the remediation steps."
    } elseif ($atcIntent) {
        "Network ATC intent $($atcIntent.IntentName) already configures $adapterName on this machine. Don't run the remediation steps."
        $adapterName = $null
@@ -107,8 +119,9 @@ Use a result from the deployment or add-node validation that you're running now.
    }
    ```
 
-   Expected result: one adapter whose `Name` is the adapter name from your result. In two cases the step prints a message, clears `$adapterName` so that the remediation commands change nothing on this machine, and you stop:
+   Expected result: one adapter whose `Name` is the adapter name from your result. In three cases the step prints a message, clears `$adapterName` so that the remediation commands change nothing on this machine, and you stop:
    - `This machine isn't <node>`: you're signed in to another node. Sign in to the node that the result names and run this step again.
+   - `Couldn't check the Network ATC intents on this machine`: the step couldn't tell whether Network ATC configures the adapter, so it doesn't let the remediation steps change it. Fix the problem that the message names, for example with `Get-NetIntent` and `Get-WindowsFeature -Name NetworkATC`, and then run this step again.
    - `Network ATC intent <intent> already configures <adapter>`: Network ATC already configured this adapter, and it needs the configuration that Network ATC set. Don't remove it. Check that your result is from the validation that you're running now.
 
    If `Get-NetAdapter` returns an error, stop and check that you pasted the whole `TargetResourceID` value exactly as the result shows it.
