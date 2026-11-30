@@ -72,8 +72,11 @@ $listValid = $ciList.PSObject.Properties.Name -contains 'Policies' -and
     $entries.Count -gt 0 -and $policies.Count -eq $entries.Count
 if (-not $listValid) { $policies = @() }
 $baseIds = @($policies | Where-Object { $_.PolicyID -eq $_.BasePolicyID } | ForEach-Object { $_.PolicyID })
-$cipFiles = Get-ChildItem -Path $cipPath -Filter *.cip |
-    Where-Object { $_.Name -imatch "^\{[a-f0-9]{8}-([a-f0-9]{4}-){3}[a-f0-9]{12}\}\.cip$" }
+try {
+    $cipFiles = Get-ChildItem -Path $cipPath -ErrorAction Stop |
+        Where-Object { $_.Name -imatch "^\{[a-f0-9]{8}-([a-f0-9]{4}-){3}[a-f0-9]{12}\}\.cip$" }
+    $folderRead = $true
+} catch { $cipFiles = @(); $folderRead = $false }
 
 $report = @(foreach ($file in $cipFiles) {
     $policy = $policies | Where-Object { $_.PolicyID -eq $file.BaseName.Trim('{}') } | Select-Object -First 1
@@ -88,6 +91,8 @@ $report | Format-Table -AutoSize
 $first = $report | Select-Object -First 1
 if (-not $listValid) {
     "STOP: CiTool.exe didn't return a valid policy list on $env:COMPUTERNAME."
+} elseif (-not $folderRead) {
+    "STOP: couldn't read the active policies folder on $env:COMPUTERNAME."
 } elseif (-not $first) {
     "NOT AFFECTED: no GUID-named .cip file on $env:COMPUTERNAME."
 } elseif ($first.Type -eq 'Base policy') {
@@ -104,7 +109,7 @@ The `Type` column shows `Base policy`, `Supplemental, base present`, `Supplement
 
 - `AFFECTED`: the affected validator fails on this node. Continue with Step 2 on this node.
 - `NOT AFFECTED`: the first file is a base policy, or there is no GUID-named file, so this issue doesn't occur on this node. Don't rename anything on it.
-- `STOP`: the first file is a policy that this workaround doesn't cover, such as a supplemental policy whose base policy is present, or `CiTool.exe` didn't return a valid policy list. Renaming that file could change App Control enforcement. Don't rename anything on this node, and contact Microsoft Support with the output.
+- `STOP`: the first file is a policy that this workaround doesn't cover, such as a supplemental policy whose base policy is present, or `CiTool.exe` didn't return a valid policy list, or the script couldn't read the active policies folder. Renaming that file could change App Control enforcement. Don't rename anything on this node, and contact Microsoft Support with the output.
 
 If no node reports `AFFECTED`, don't continue with Step 2. If every node reports `NOT AFFECTED`, this known issue doesn't explain the error. A `STOP` result doesn't rule it out: the error can have the same cause, for example when another supplemental policy is the first file, but this workaround doesn't cover that case. Contact Microsoft Support with the Step 1 output from each node that reports `STOP`.
 
@@ -140,12 +145,17 @@ $listValid = $ciList.PSObject.Properties.Name -contains 'Policies' -and
 if (-not $listValid) { $policies = @() }
 $baseIds = @($policies | Where-Object { $_.PolicyID -eq $_.BasePolicyID } | ForEach-Object { $_.PolicyID })
 $listed = $policies | Where-Object { "{$($_.PolicyID)}.cip" -ieq $supplementalFile } | Select-Object -First 1
-$first = Get-ChildItem -Path $cipPath -Filter *.cip |
-    Where-Object { $_.Name -imatch "^\{[a-f0-9]{8}-([a-f0-9]{4}-){3}[a-f0-9]{12}\}\.cip$" } |
-    Select-Object -First 1
+try {
+    $first = Get-ChildItem -Path $cipPath -ErrorAction Stop |
+        Where-Object { $_.Name -imatch "^\{[a-f0-9]{8}-([a-f0-9]{4}-){3}[a-f0-9]{12}\}\.cip$" } |
+        Select-Object -First 1
+    $folderRead = $true
+} catch { $first = $null; $folderRead = $false }
 
 if (-not $listValid) {
     "NOT CHANGED: CiTool.exe didn't return a valid policy list on $env:COMPUTERNAME. Contact Microsoft Support with the Step 1 output."
+} elseif (-not $folderRead) {
+    "NOT CHANGED: couldn't read the active policies folder on $env:COMPUTERNAME. Contact Microsoft Support with the Step 1 output."
 } elseif ($first.Name -ine $supplementalFile -or $baseIds -contains $azureLocalBaseId -or
     ($listed -and $baseIds -contains $listed.BasePolicyID)) {
     "NOT CHANGED: $env:COMPUTERNAME isn't affected. Run Step 1 on this node to see why."
