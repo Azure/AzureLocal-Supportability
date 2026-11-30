@@ -19,6 +19,12 @@
 
 This validator checks that Rack Aware clusters have exactly one storage-only intent defined. Rack Aware deployments require a dedicated storage intent to ensure proper storage network configuration across racks.
 
+### How the check works
+
+- **When it runs.** Only during deployment validation. Add node, upgrade, and update readiness checks don't run it.
+- **What it reads.** The network intents in your deployment configuration: the intents on the **Networking** tab of a portal deployment, the `intentList` parameter of an ARM template deployment, or `scaleUnits[0].deploymentData.hostNetwork.intents` in a deployment answer file. Each intent has a `name`, a `trafficType` list, and an `adapter` list. During a deployment, the check doesn't read the intents that Network ATC has on the machines (`Get-NetIntent`).
+- **What counts as storage-only.** An intent whose `trafficType` list contains `Storage` and contains neither `Management` nor `Compute`. The check compares these names exactly, so `storage` in lowercase doesn't count as `Storage`.
+
 ## Requirements
 
 For Rack Aware clusters:
@@ -71,23 +77,69 @@ No storage-only intent is present for Rack Aware cluster.
 
 ##### Verify Current Intent Configuration
 
-1. Check existing intents in the deployment configuration:
+1. Check existing intents in the deployment configuration. For a portal deployment, review the intents on the **Networking** tab. For a file, run this in the folder that holds your ARM template parameters file (`azuredeploy.parameters.json`), or change the first line to point at your parameters file or deployment answer file. It reads the intents the same way the check does and applies the same storage-only rule:
 
    ```powershell
-   # If intents are already created, check them
-   Get-NetIntent | Select-Object IntentName, TrafficType, Adapter | Format-Table -AutoSize
-   ```
-
-2. Identify if any intent is storage-only:
-
-   ```powershell
-   # Check for storage-only intents
-   Get-NetIntent | Where-Object { 
-       $_.TrafficType -contains "Storage" -and 
-       $_.TrafficType -notcontains "Management" -and 
-       $_.TrafficType -notcontains "Compute"
+   $configFile = '.\azuredeploy.parameters.json'
+   $config = Get-Content -Path $configFile -Raw | ConvertFrom-Json
+   if ($config.parameters) {
+       $intents = @($config.parameters.intentList.value)
+   } else {
+       $intents = @($config.scaleUnits[0].deploymentData.hostNetwork.intents)
    }
+   $report = foreach ($intent in $intents) {
+       $types = @($intent.trafficType)
+       [pscustomobject]@{
+           Name        = $intent.name
+           TrafficType = $types -join ', '
+           Adapter     = @($intent.adapter) -join ', '
+           StorageOnly = ($types -ccontains 'Storage') -and ($types -cnotcontains 'Management') -and ($types -cnotcontains 'Compute')
+       }
+   }
+   $report | Format-Table -AutoSize
+   "Storage-only intents: $(@($report | Where-Object StorageOnly).Count)"
    ```
+
+   Example output for the configuration above:
+
+   ```text
+   Name                       TrafficType                  Adapter              StorageOnly
+   ----                       -----------                  -------              -----------
+   Compute_Management_Storage Management, Compute, Storage Ethernet, Ethernet 2       False
+
+
+   Storage-only intents: 0
+   ```
+
+   - No table and `Storage-only intents: 0`: the file has no intents where the check looks (`parameters.intentList.value` in a parameters file, `scaleUnits[0].deploymentData.hostNetwork.intents` in an answer file). Check that the first line points at the file you deploy with.
+   - `Storage-only intents: 0` under a table: continue with [Add Storage-Only Intent](#add-storage-only-intent).
+   - `Storage-only intents: 2` or more: go to [Failure: Multiple Storage-Only Intents for Rack Aware Cluster](#failure-multiple-storage-only-intents-for-rack-aware-cluster).
+   - `Storage-only intents: 1`: the configuration meets the requirement. If the check still failed, make sure this file is the configuration the deployment used.
+
+2. If intents are already created on the machines, for example by an earlier deployment attempt, you can list them. `Get-NetIntent` objects don't have `TrafficType` or `Adapter` properties; Network ATC reports the traffic types as `IsManagementIntentSet`, `IsComputeIntentSet`, and `IsStorageIntentSet`, and the adapters as `NetAdapterNamesAsList`:
+
+   ```powershell
+   Get-NetIntent | ForEach-Object {
+       [pscustomobject]@{
+           IntentName  = $_.IntentName
+           Management  = $_.IsManagementIntentSet
+           Compute     = $_.IsComputeIntentSet
+           Storage     = $_.IsStorageIntentSet
+           StorageOnly = $_.IsStorageIntentSet -and -not $_.IsManagementIntentSet -and -not $_.IsComputeIntentSet
+           Adapters    = @($_.NetAdapterNamesAsList) -join ', '
+       }
+   } | Format-Table -AutoSize
+   ```
+
+   Example output for a cluster that has a converged intent:
+
+   ```text
+   IntentName               Management Compute Storage StorageOnly Adapters
+   ----------               ---------- ------- ------- ----------- --------
+   ManagementComputeStorage       True    True    True       False Ethernet, Ethernet 2
+   ```
+
+   The deployment check doesn't read these intents. Fix the deployment configuration (next section); changing the intents on the machines doesn't change the check's result.
 
 ##### Add Storage-Only Intent
 
@@ -134,15 +186,9 @@ For Rack Aware deployments, create a dedicated storage-only intent:
    }
    ```
 
-4. If using PowerShell deployment, add the intent during cluster creation:
+   This is the `hostNetwork.intents` list of a deployment answer file. In an ARM template parameters file, the same list is the `value` of the `intentList` parameter. Write the traffic type names exactly as shown, with a capital first letter.
 
-   ```powershell
-   # During cluster deployment, add storage-only intent
-   Add-NetIntent -ClusterName "MyCluster" `
-       -Name "StorageIntent" `
-       -AdapterName @("Ethernet 3", "Ethernet 4") `
-       -Storage
-   ```
+4. Don't add the storage intent with `Add-NetIntent`. The deployment creates the intents from the deployment configuration, and the check reads the configuration, so an intent added on the machines doesn't change its result.
 
 ##### Retry Deployment
 
@@ -223,24 +269,35 @@ To verify your cluster pattern:
 
 ### Storage-Only Intent Validation
 
-A storage-only intent must:
+In the deployment configuration, a storage-only intent must:
 - **Include** "Storage" in TrafficType
 - **Exclude** "Management" from TrafficType
 - **Exclude** "Compute" from TrafficType
 
-```powershell
-# Validate an intent is storage-only
-$intent = Get-NetIntent -Name "StorageIntent"
-$isStorageOnly = ($intent.TrafficType -contains "Storage") -and 
-                  ($intent.TrafficType -notcontains "Management") -and 
-                  ($intent.TrafficType -notcontains "Compute")
+To check the intents that Network ATC has on a machine, for example after deployment, use the Network ATC properties. `Get-NetIntent` has no `TrafficType` property:
 
-if ($isStorageOnly) {
-    Write-Host "✓ Intent is storage-only" -ForegroundColor Green
-} else {
-    Write-Host "✗ Intent is NOT storage-only" -ForegroundColor Red
-    Write-Host "Traffic Types: $($intent.TrafficType -join ', ')"
+```powershell
+# Validate which intents are storage-only
+foreach ($intent in @(Get-NetIntent)) {
+    $isStorageOnly = $intent.IsStorageIntentSet -and
+                     (-not $intent.IsManagementIntentSet) -and
+                     (-not $intent.IsComputeIntentSet)
+
+    if ($isStorageOnly) {
+        Write-Host "✓ Intent '$($intent.IntentName)' is storage-only" -ForegroundColor Green
+    } else {
+        Write-Host "✗ Intent '$($intent.IntentName)' is NOT storage-only" -ForegroundColor Red
+        Write-Host "  Management: $($intent.IsManagementIntentSet)  Compute: $($intent.IsComputeIntentSet)  Storage: $($intent.IsStorageIntentSet)"
+    }
 }
+```
+
+Expected output on a Rack Aware cluster deployed with the recommended pattern:
+
+```text
+✗ Intent 'ManagementComputeIntent' is NOT storage-only
+  Management: True  Compute: True  Storage: False
+✓ Intent 'StorageIntent' is storage-only
 ```
 
 ### Related Documentation
