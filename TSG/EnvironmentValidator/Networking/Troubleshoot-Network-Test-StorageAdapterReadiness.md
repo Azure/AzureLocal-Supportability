@@ -6,8 +6,20 @@
     <td><strong>AzStackHci_Network_Test_StorageAdapterReadiness</strong></td>
   </tr>
   <tr>
+    <th style="text-align:left;">Name on current releases</th>
+    <td><strong>AzureLocal_Network_Test_StorageAdapterReadiness</strong> (same test; current releases report this name)</td>
+  </tr>
+  <tr>
+    <th style="text-align:left;">Validator</th>
+    <td>The Environment Validator network validation, <code>Invoke-AzStackHciNetworkValidation</code>, test <code>Test-NwkValidator_StorageAdapterReadiness</code></td>
+  </tr>
+  <tr>
     <th style="text-align:left; width: 180px;">Severity</th>
     <td><strong>Critical</strong>: This validator will block operations until remediated.</td>
+  </tr>
+  <tr>
+    <th style="text-align:left;">Impact</th>
+    <td>Deployment or Add Node stops at validation until every failing Storage Adapter is fixed. The fix changes only the Storage Adapter that each result names, before Network ATC configures it, so running workloads aren't affected. The customer's IT team or the partner that deploys the system usually runs it, in a few minutes per adapter.</td>
   </tr>
   <tr>
     <th style="text-align:left;">Applicable Scenarios</th>
@@ -32,8 +44,24 @@ All Storage Adapters on every node in the cluster must:
 
 - Not have any IP addresses configured manually or via DHCP
 - Support VLANID (the adapter must expose the VLANID property)
-- Not have a VLANID configured (the value should be blank or zero)
+- Not have a VLANID configured (the value should be blank or zero). On current releases, a VLANID that equals the storage VLAN ID set for that adapter in the deployment also passes.
 - Have a unique name per node (no duplicate adapter names on the same node)
+- On current releases, also be Up and have no default route
+
+## Where this failure appears
+
+The test runs only during the validation of a deployment or an Add Node operation, on the machines that the operation validates. The system health checks and the update readiness checks don't run it, so it doesn't appear on the **Updates** page of the Azure portal.
+
+| Admin surface | Status | Evidence |
+| --- | --- | --- |
+| PowerShell on an Azure Local node | shown | The failing result, with its `Name`, `TargetResourceID` and `AdditionalData.Detail`. Step 1 of [Before you start the remediation steps](#before-you-start-the-remediation-steps) lists the failing results from the event log. |
+| Azure portal | shown | In a deployment from the Azure portal, the **Validation** tab shows the network validation task as failed. Use the event log on the machine to see which adapter failed. |
+| Windows event logs | shown | Log `AzStackHciEnvironmentChecker`, provider `AzStackHciEnvironmentChecker/Telemetry`, event ID 17205, level Warning for a failing result. The message is the result as JSON. |
+| Cluster logs using Get-ClusterLog | not-evident | Before deployment there's no cluster. On a deployed cluster, `Get-ClusterLog` for the time of a failing run of this test had no entry for it. |
+| Windows Failover Cluster Manager | not-evident | Before deployment there's no cluster, and during Add Node the new machine isn't a cluster member yet. On a deployed cluster, a failing run of this test left no failed node, role, resource or network, and no Health Service fault (`Get-HealthFault`). |
+| Windows Admin Center (standalone host) | absent | Not characterized yet. |
+| Windows Admin Center in the Azure portal | absent | Not characterized yet. |
+| Component / tool log files (on disk) | shown | `C:\CloudDeployment\Logs\EnvironmentValidatorFull.<timestamp>.log` on the machine that runs the deployment validation, with the lines `Checking storage adapter [<adapter>] readiness on all nodes in parallel` and `Result: Name=AzureLocal_Network_Test_StorageAdapterReadiness Status=<SUCCESS or FAILURE>`. |
 
 ## Troubleshooting Steps
 
@@ -124,7 +152,7 @@ Use a result from the deployment or add-node validation that you're running now.
    - `Couldn't check the Network ATC intents on this machine`: the step couldn't tell whether Network ATC configures the adapter, so it doesn't let the remediation steps change it. Fix the problem that the message names, for example with `Get-NetIntent` and `Get-WindowsFeature -Name NetworkATC`, and then run this step again.
    - `Network ATC intent <intent> already configures <adapter>`: Network ATC already configured this adapter, and it needs the configuration that Network ATC set. Don't remove it. Check that your result is from the validation that you're running now.
 
-   If `Get-NetAdapter` returns an error, stop and check that you pasted the whole `TargetResourceID` value exactly as the result shows it.
+   If `Get-NetAdapter` returns an error, stop and check that you pasted the whole `TargetResourceID` value exactly as the result shows it. If you did and your result's `Detail` starts with `Expected [ 1 ] adapter with name`, follow the steps for that failure, below.
 
 If a remediation command returns `Cannot validate argument on parameter 'Name'. The argument is null.`, the variables aren't set in this PowerShell window, or step 3 stopped you. Run step 3 again on the node that the result names, and continue only if it shows the adapter.
 
@@ -146,10 +174,16 @@ Run these steps on the node that your result names, after you set the variables 
    ```powershell
    Get-NetAdapter -Name $adapterName | Get-NetIPAddress -AddressFamily IPv4 -PrefixOrigin @("Manual", "DHCP") | Remove-NetIPAddress
    ```
+
+   PowerShell asks you to confirm the removal of each address, once for the active configuration and once for the saved one. Answer `Y` for each, or `A` for all.
+
+   **Changes:** removes the manual and DHCP IPv4 addresses from the Storage Adapter that your result names. Other adapters aren't affected.
 2. Disable DHCP on the Storage Adapter.
    ```powershell
    Get-NetAdapter -Name $adapterName | Set-NetIPInterface -Dhcp Disabled
    ```
+
+   **Changes:** turns off DHCP for IPv4 and IPv6 on that Storage Adapter. Other adapters aren't affected.
 3. Verify that the Storage Adapter does not have any IP addresses configured.
    ```powershell
    Get-NetAdapter -Name $adapterName | Get-NetIPAddress -AddressFamily IPv4 -PrefixOrigin @("Manual", "DHCP")
@@ -161,6 +195,8 @@ Run these steps on the node that your result names, after you set the variables 
 
 The Storage Adapter should support VLANID, but not have a value configured. Network ATC will configure the VLANID as part of the deployment process. To remediate this issue, follow these steps for each node and Storage Adapter that is listed.
 
+On current releases, this failure reads `Adapter has the following VLANID configured: [ y ]. The Storage adapter should support VLANID and have VLANID [ 0 ] or the expected VLANID [ z ].`, where `z` is the storage VLAN ID set for that adapter in the deployment. Setting the VLANID to 0, as the steps below do, passes in both cases.
+
 #### Remediation Steps
 
 Run these steps on the node that your result names, after you set the variables in [Before you start the remediation steps](#before-you-start-the-remediation-steps).
@@ -169,6 +205,8 @@ Run these steps on the node that your result names, after you set the variables 
    ```powershell
    Get-NetAdapter -Name $adapterName | Set-NetAdapterAdvancedProperty -RegistryKeyword "VLANID" -RegistryValue 0
    ```
+
+   **Changes:** sets the VLANID of that Storage Adapter to 0. Changing an advanced property can restart the adapter, so its link can go down for a few seconds. Other adapters aren't affected.
 2. Verify that the Storage Adapter does not have any VLANID configured.
    ```powershell
    Get-NetAdapter -Name $adapterName | Get-NetAdapterAdvancedProperty -RegistryKeyword "VLANID"
@@ -178,4 +216,73 @@ Run these steps on the node that your result names, after you set the variables 
 
 ### Failure: Adapter does not support VLANID. The Storage adapter should support VLANID.
 
-Storage Adapters must support VLANID.
+Storage Adapters must support VLANID. Network ATC sets the storage VLAN ID on these adapters, so an adapter whose driver doesn't expose the `VLANID` property can't be used for the storage intent.
+
+#### Remediation Steps
+
+Run these steps on the node that your result names, after you set the variables in [Before you start the remediation steps](#before-you-start-the-remediation-steps).
+
+1. Check whether the adapter's driver exposes the property. This step changes nothing.
+   ```powershell
+   Get-NetAdapter -Name $adapterName | Get-NetAdapterAdvancedProperty -RegistryKeyword "VLANID"
+   ```
+
+   Expected result: one row whose `DisplayName` is `VLAN ID`. If nothing is listed, the driver doesn't expose the property.
+2. Install the network adapter driver that your hardware vendor supports for Azure Local, or use another adapter that supports VLAN IDs for the storage intent. Then run step 1 again.
+
+### Failure: Storage adapter has default route configured: [ x.x.x.x ]. The storage adapter should not have a default route configured.
+
+Current releases report this failure. A default route (`0.0.0.0/0`) on a Storage Adapter usually comes from a default gateway that was set together with a manual IP address, or from DHCP.
+
+#### Remediation Steps
+
+Run these steps on the node that your result names, after you set the variables in [Before you start the remediation steps](#before-you-start-the-remediation-steps).
+
+1. Remove the default route from the Storage Adapter.
+   ```powershell
+   Get-NetAdapter -Name $adapterName | Get-NetRoute -DestinationPrefix 0.0.0.0/0 -AddressFamily IPv4 | Remove-NetRoute
+   ```
+
+   PowerShell asks you to confirm the removal, once for the active configuration and once for the saved one. Answer `Y` for each, or `A` for all.
+
+   **Changes:** removes the IPv4 default route of the Storage Adapter that your result names. The default routes of other adapters, including the management adapter, aren't affected.
+2. Verify that the Storage Adapter has no default route.
+   ```powershell
+   Get-NetAdapter -Name $adapterName | Get-NetRoute -DestinationPrefix 0.0.0.0/0 -AddressFamily IPv4
+   ```
+
+   Expected result: no routes. On an adapter that has none, PowerShell returns the error `No matching MSFT_NetRoute objects found`, which means the same thing.
+
+If the result also lists IP addresses, follow the remediation steps for that failure too.
+
+### Failure: Adapter [ x ] exists but is not Up (current status: y). The Storage adapter must be in the Up state.
+
+Current releases report this failure. The adapter is disabled, or its link is down.
+
+#### Remediation Steps
+
+Run these steps on the node that your result names, after you set the variables in [Before you start the remediation steps](#before-you-start-the-remediation-steps).
+
+1. Check the adapter's state. This step changes nothing.
+   ```powershell
+   Get-NetAdapter -Name $adapterName | Format-List Name, Status, MediaConnectionState, LinkSpeed
+   ```
+
+   Expected result: `Status` is `Up` and `MediaConnectionState` is `Connected`.
+2. If `Status` is `Disabled`, enable the adapter.
+   ```powershell
+   Get-NetAdapter -Name $adapterName | Enable-NetAdapter
+   ```
+
+   **Changes:** enables that Storage Adapter. Other adapters aren't affected.
+3. If `Status` is `Disconnected`, check the cable, the transceiver and the switch port, or for a switchless storage network the cable to the other machine. Then run step 1 again.
+
+### Failure: Expected [ 1 ] adapter with name [ x ]. But found [ n ].
+
+The adapter name in the storage intent of your deployment must match exactly one physical adapter on each machine. With `n` = `0`, the machine has no physical adapter with that name, and step 3 of [Before you start the remediation steps](#before-you-start-the-remediation-steps) returns an error from `Get-NetAdapter`.
+
+1. List the physical adapters on the machine. This step changes nothing.
+   ```powershell
+   Get-NetAdapter -Physical | Format-Table Name, InterfaceDescription, Status
+   ```
+2. Use the same adapter names on every machine. Either change the adapter names in the storage intent of your deployment to the names in this list, or rename the adapter on this machine with `Rename-NetAdapter` so that its name matches the storage intent. Then run the validation again.
