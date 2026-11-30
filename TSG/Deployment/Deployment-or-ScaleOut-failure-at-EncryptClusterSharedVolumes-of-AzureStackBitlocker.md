@@ -163,7 +163,7 @@ else {
 }
 ```
 
-An empty value (`''`) means the setting isn't on the node. If every setting matches, the settings are in place now; go to [Resume the operation](#resume-the-operation). If the operation then fails again with the same message, contact Microsoft Support with the error message and the output of this script and the Validation script.
+An empty value (`''`) means the setting isn't on the node. A value that is set but different may be a deliberate customization; save this output, because step 2 sets all eight back to the baseline. After the operation completes, you can set such a value again with `Set-AzsSecurity -Type SecuritySettings -SettingName <setting name> -Value <value>`, using the setting name from step 2. If every setting matches, the settings are in place now; go to [Resume the operation](#resume-the-operation). If the operation then fails again with the same message, contact Microsoft Support with the error message and the output of this script and the Validation script.
 
 ### 2. Reset the settings to the security baseline
 **Changes:** `Set-AzsSecurity` applies the security baseline again on this node only and sets these eight settings to their baseline values. Settings that you changed with `Set-AzsSecurity` stay as you set them, unless they are among these eight. It doesn't change BitLocker encryption, volumes or key protectors, and it doesn't restart the node. It can take several minutes. `-Force` skips the confirmation prompt.
@@ -182,7 +182,7 @@ $fdvSettings = @(
 Set-AzsSecurity -Type SecuritySettings -DefaultSettings $fdvSettings -Force
 ```
 
-If the command reports that the settings are managed by cluster security intent, run it with `-Cluster` instead; that starts an action plan that resets them on every node. If it fails for another reason, stop and contact Microsoft Support with the error.
+If the command reports that the settings are managed by cluster security intent, they were customized for the whole cluster with `Set-AzsSecurity -Cluster`. Don't override them from this node; stop and contact Microsoft Support. If the command fails for another reason, stop and contact Microsoft Support with the error.
 
 ### 3. Verify the fix
 Run the step 1 script again. It should report `All BitLocker fixed data drive recovery settings match the security baseline.` Then go to [Resume the operation](#resume-the-operation).
@@ -192,7 +192,7 @@ Resume the deployment or scale-out process that previously failed.
 
 Once deployment or scale-out operation has completed, **please reboot your impacted machine** to make sure all updated settings are in effect.
 
-If workloads already run on the impacted machine, drain it before the restart with `Suspend-ClusterNode -Name <node name> -Drain`, and bring it back with `Resume-ClusterNode -Name <node name> -Failback Immediate` after it's up.
+If workloads already run on the impacted machine, drain it before the restart with `Suspend-ClusterNode -Name <node name> -Drain -Wait`, which returns when the drain has finished. Then run `(Get-ClusterNode -Name <node name>).DrainStatus` and restart only if it shows `Completed`; otherwise resolve the roles that didn't move first. After the machine is back up, run `Resume-ClusterNode -Name <node name> -Failback Immediate`.
 
 # Escalation
 If the steps don't resolve the failure, or the same message comes back after you resume, open a support request in the [Azure portal](https://portal.azure.com/#blade/Microsoft_Azure_Support/HelpAndSupportBlade). Include the failed step, the full error message, the output of the Validation script and of the checks you ran, and what you tried.
