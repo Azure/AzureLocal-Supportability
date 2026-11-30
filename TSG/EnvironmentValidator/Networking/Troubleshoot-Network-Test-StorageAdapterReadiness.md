@@ -144,10 +144,10 @@ Use a result from the deployment or add-node validation that you're running now.
        $adapterName = $null
    } else {
        $adapter = @(Get-NetAdapter -Physical -Name $adapterName -ErrorAction SilentlyContinue)
-       if ($adapter.Count -eq 1) {
+       if ($adapter.Count -eq 1 -and $adapter[0].Name -eq $adapterName) {
            $adapter
        } else {
-           "Found $($adapter.Count) physical adapters named $adapterName on this machine. Don't run the remediation steps."
+           "This machine doesn't have exactly one physical adapter named $adapterName (found $($adapter.Count)). Don't run the remediation steps."
            $adapterName = $null
        }
    }
@@ -158,7 +158,7 @@ Use a result from the deployment or add-node validation that you're running now.
    - `Couldn't check the Network ATC intents on this machine`: the step couldn't tell whether Network ATC configures the adapter, so it doesn't let the remediation steps change it. Fix the problem that the message names, for example with `Get-NetIntent` and `Get-WindowsFeature -Name NetworkATC`, and then run this step again.
    - `Network ATC intent <intent> already configures <adapter>`: Network ATC already configured this adapter, and it needs the configuration that Network ATC set. Don't remove it. Check that your result is from the validation that you're running now.
 
-   - `Found <n> physical adapters named <adapter>`: this machine doesn't have exactly one physical adapter with that name, which is what the test requires. Check that you pasted the whole `TargetResourceID` value exactly as the result shows it. If you did, and your result's `Detail` starts with `Expected [ 1 ] adapter with name`, follow the steps for that failure, below.
+   - `This machine doesn't have exactly one physical adapter named <adapter>`: no physical adapter has exactly that name, or more than one does, and the test requires exactly one. A name with a wildcard character such as `*` stops here too. Check that you pasted the whole `TargetResourceID` value exactly as the result shows it. If you did, and your result's `Detail` starts with `Expected [ 1 ] adapter with name`, follow the steps for that failure, below.
 
 If a remediation command returns `Cannot validate argument on parameter 'Name'. The argument is null.`, the variables aren't set in this PowerShell window, or step 3 stopped you. Run step 3 again on the node that the result names, and continue only if it shows the adapter.
 
