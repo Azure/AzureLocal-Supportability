@@ -93,13 +93,13 @@ The `Type` column shows `Base policy`, `Supplemental, base present`, `Supplement
 - `NOT AFFECTED`: the first file is a base policy, or there is no GUID-named file, so this issue doesn't occur on this node. Don't rename anything on it.
 - `STOP`: the first file is a policy that this workaround doesn't cover, such as a supplemental policy whose base policy is present, or `CiTool.exe` didn't return its policy list. Renaming that file could change App Control enforcement. Don't rename anything on this node, and contact Microsoft Support with the output.
 
-If no node reports `AFFECTED`, this known issue doesn't explain the error. Don't continue with Step 2.
+If no node reports `AFFECTED`, don't continue with Step 2. If every node reports `NOT AFFECTED`, this known issue doesn't explain the error. A `STOP` result doesn't rule it out: the error can have the same cause, for example when another supplemental policy is the first file, but this workaround doesn't cover that case. Contact Microsoft Support with the Step 1 output from each node that reports `STOP`.
 
 ### Step 2: Temporarily rename the supplemental policy file
 
 **Changes:** On the node where you run it, the script renames `{E060CBBE-A530-479A-BFA5-AD9C2BA94150}.cip` in the active policies folder to `{E060CBBE-A530-479A-BFA5-AD9C2BA94150}.cip.backup`, but only if the node still reports `AFFECTED` in the Step 1 test. It leaves every other policy file as it is, doesn't refresh App Control policies, and doesn't restart the node or affect running VMs. This supplemental policy has no effect while its base policy isn't deployed, so the rename doesn't change what App Control allows to run.
 
-**Plan for:** running Step 3 right after you rename the file on every node that reports `AFFECTED`; no maintenance window is needed. The telemetry component copies the file back into the folder whenever it's installed, and the affected validator then fails again until you repeat Steps 1 and 2.
+**Plan for:** running Step 3 right after you rename the file on every node that reports `AFFECTED`; no maintenance window is needed. The telemetry component copies the file back into the folder whenever it's installed. If that happens after the rename, the affected validator fails again, and Step 2 doesn't rename the file a second time because the backup from the first rename already exists. Keep both files and contact Microsoft Support.
 
 > [!WARNING]
 > Rename only `{E060CBBE-A530-479A-BFA5-AD9C2BA94150}.cip`, and only on a node where Step 1 reports `AFFECTED`. Don't rename a base policy file, such as `{A6368F66-E2C9-4AA2-AB79-8743F6597683}.cip`, or a supplemental policy file whose base policy is present. Renaming those changes App Control enforcement on the node: it can weaken protection or block software that the policy allows.
@@ -146,7 +146,7 @@ Invoke-AzStackHciUpgradeValidation
 
 The `Test-WdacEnablement` check should now pass. If other validators fail, address those separately - this workaround only resolves the WDAC supplemental policy crash.
 
-If `Test-WdacEnablement` fails with the null-valued expression error again, run Step 1 on every node. If a node reports `AFFECTED` again, the telemetry component copied the file back; repeat Step 2 on that node and re-run the validation. If no node reports `AFFECTED`, [roll back the rename](#roll-back-the-rename) and contact Microsoft Support.
+If `Test-WdacEnablement` fails with the null-valued expression error again, run Step 1 on every node. If a node reports `AFFECTED` again, the telemetry component copied the file back after the rename. Don't rename it again: keep both the `.cip` file and the `.cip.backup` file, and contact Microsoft Support with the Step 1 output. If no node reports `AFFECTED`, [roll back the rename](#roll-back-the-rename) and contact Microsoft Support.
 
 ### Step 4: Verify and continue
 
