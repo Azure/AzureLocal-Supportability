@@ -126,14 +126,40 @@ Compare the VMSwitch configuration across all nodes and ensure they are consiste
 
 3. Option A, Create Missing VMSwitch
 
-   ```powershell
-   # Create VMSwitch on nodes that don't have it
-   # Run this on nodes missing the VMSwitch
-   New-VMSwitch -Name "testSwitch" -NetAdapterName "ethernet 2" -AllowManagementOS $true
+   Use Option B or Option 1 when you can. Deployment then creates the switch through Network ATC, and Microsoft Learn recommends Network ATC intents rather than creating a switch embedded teaming (SET) switch manually with `New-VMSwitch`. See [Host network requirements for Azure Local](https://learn.microsoft.com/azure/azure-local/concepts/host-network-requirements#overview-of-key-network-adapter-capabilities).
 
-   # Verify creation
-   Get-VMSwitch -Name "testSwitch"
+   The check accepts a switch on a node only when all of these are true:
+
+   - It's a SET switch.
+   - Its members are exactly the adapters that the output lists for that node.
+   - It has the same name as the switch on the other nodes.
+
+   A switch created over one adapter without `-EnableEmbeddedTeaming $true` isn't a SET switch, so the check keeps reporting that node as "has no VMSwitch assigned".
+
+   Read two values from the validator output before you start:
+
+   - **Adapters:** every name in the parentheses after the node name in `TargetResourceID`. For example, `azloc-node2 (ethernet 2)` lists `ethernet 2`, and `azloc-node2 (ethernet, ethernet 2)` lists `ethernet` and `ethernet 2`.
+   - **Switch name:** the name in square brackets in `AdditionalData.Detail`. For example, `has VMSwitch [testSwitch]` gives `testSwitch`.
+
+   **Changes:** Creates a SET virtual switch over the listed adapters on this node. With `-AllowManagementOS $true`, it also adds a host virtual network adapter, and the host's traffic on the listed adapters then goes through the switch. Other adapters and the other nodes don't change.
+
+   **Plan for:** a maintenance window. Network connectivity on the listed adapters, including management traffic that uses them, can drop while the switch is created, so run the step from the node's console or over an adapter that isn't listed.
+
+   ```powershell
+   # Run this on each node that the output reports as "has no VMSwitch assigned".
+   # Use the switch name from the other nodes and every adapter listed for this node,
+   # for example -NetAdapterName "ethernet", "ethernet 2" when the output lists two adapters.
+   New-VMSwitch -Name "testSwitch" -NetAdapterName "ethernet 2" -EnableEmbeddedTeaming $true -AllowManagementOS $true
+
+   # Verify: lists the switch and its member adapters. For a switch without
+   # embedded teaming, it returns "Teaming is not enabled on the specified switch".
+   Get-VMSwitchTeam -Name "testSwitch" | Format-List Name, NetAdapterInterfaceDescription
+   (Get-NetAdapter -Name "ethernet 2").InterfaceDescription
    ```
+
+   Expected result: `NetAdapterInterfaceDescription` lists the interface description of each listed adapter, the same values that the last command prints, and no other adapter.
+
+   Stop if `New-VMSwitch` fails, or if `Get-VMSwitchTeam` returns an error or lists different adapters. Remove the switch that you created on this node with `Remove-VMSwitch -Name "testSwitch" -Force`, and use Option B instead.
 
 4. Option B, Remove Existing VMSwitch
 
