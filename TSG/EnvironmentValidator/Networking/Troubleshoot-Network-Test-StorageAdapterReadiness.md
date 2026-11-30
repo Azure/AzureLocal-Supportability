@@ -19,7 +19,7 @@
   </tr>
   <tr>
     <th style="text-align:left;">Impact</th>
-    <td>Deployment or Add Node stops at validation until every failing Storage Adapter is fixed. The fix changes only the Storage Adapter that each result names, before Network ATC configures it, so running workloads aren't affected. The customer's IT team or the partner that deploys the system usually runs it, in a few minutes per adapter.</td>
+    <td>Deployment or Add Node stops at validation until every failing Storage Adapter is fixed. The fix changes only the Storage Adapter that each result names, before Network ATC configures it, so running workloads aren't affected. A driver update, for an adapter that doesn't support VLANID, is the exception: it can affect every port that uses that driver. The customer's IT team or the partner that deploys the system usually runs it, in a few minutes per adapter.</td>
   </tr>
   <tr>
     <th style="text-align:left;">Applicable Scenarios</th>
@@ -143,16 +143,22 @@ Use a result from the deployment or add-node validation that you're running now.
        "Network ATC intent $($atcIntent.IntentName) already configures $adapterName on this machine. Don't run the remediation steps."
        $adapterName = $null
    } else {
-       Get-NetAdapter -Name $adapterName
+       $adapter = @(Get-NetAdapter -Physical -Name $adapterName -ErrorAction SilentlyContinue)
+       if ($adapter.Count -eq 1) {
+           $adapter
+       } else {
+           "Found $($adapter.Count) physical adapters named $adapterName on this machine. Don't run the remediation steps."
+           $adapterName = $null
+       }
    }
    ```
 
-   Expected result: one adapter whose `Name` is the adapter name from your result. In three cases the step prints a message, clears `$adapterName` so that the remediation commands change nothing on this machine, and you stop:
+   Expected result: one physical adapter whose `Name` is the adapter name from your result. In four cases the step prints a message, clears `$adapterName` so that the remediation commands change nothing on this machine, and you stop:
    - `This machine isn't <node>`: you're signed in to another node. Sign in to the node that the result names and run this step again.
    - `Couldn't check the Network ATC intents on this machine`: the step couldn't tell whether Network ATC configures the adapter, so it doesn't let the remediation steps change it. Fix the problem that the message names, for example with `Get-NetIntent` and `Get-WindowsFeature -Name NetworkATC`, and then run this step again.
    - `Network ATC intent <intent> already configures <adapter>`: Network ATC already configured this adapter, and it needs the configuration that Network ATC set. Don't remove it. Check that your result is from the validation that you're running now.
 
-   If `Get-NetAdapter` returns an error, stop and check that you pasted the whole `TargetResourceID` value exactly as the result shows it. If you did and your result's `Detail` starts with `Expected [ 1 ] adapter with name`, follow the steps for that failure, below.
+   - `Found <n> physical adapters named <adapter>`: this machine doesn't have exactly one physical adapter with that name, which is what the test requires. Check that you pasted the whole `TargetResourceID` value exactly as the result shows it. If you did, and your result's `Detail` starts with `Expected [ 1 ] adapter with name`, follow the steps for that failure, below.
 
 If a remediation command returns `Cannot validate argument on parameter 'Name'. The argument is null.`, the variables aren't set in this PowerShell window, or step 3 stopped you. Run step 3 again on the node that the result names, and continue only if it shows the adapter.
 
@@ -228,7 +234,14 @@ Run these steps on the node that your result names, after you set the variables 
    ```
 
    Expected result: one row whose `DisplayName` is `VLAN ID`. If nothing is listed, the driver doesn't expose the property.
-2. Install the network adapter driver that your hardware vendor supports for Azure Local, or use another adapter that supports VLAN IDs for the storage intent. Then run step 1 again.
+2. Use another adapter that supports VLAN IDs for the storage intent, or update the adapter's driver to the version that your hardware vendor supports for Azure Local, following the vendor's procedure. Then run step 1 again.
+
+   > [!WARNING]
+   > A driver update isn't limited to the adapter that your result names. It can restart every port that uses the same driver, including the management adapters, so this machine can lose its network connection, and it can need a reboot.
+
+   **Changes:** replaces the driver for every adapter that uses it.
+
+   **Plan for:** console or out-of-band access to the machine, such as its baseboard management controller (BMC), in case the network connection drops; a time when a restart of the machine is acceptable; and the vendor's rollback procedure, such as keeping the current driver package so that you can reinstall it.
 
 ### Failure: Storage adapter has default route configured: [ x.x.x.x ]. The storage adapter should not have a default route configured.
 
@@ -238,7 +251,13 @@ Current releases report this failure. A default route (`0.0.0.0/0`) on a Storage
 
 Run these steps on the node that your result names, after you set the variables in [Before you start the remediation steps](#before-you-start-the-remediation-steps).
 
-1. Remove the default route from the Storage Adapter.
+1. Check that the machine has another default route, on its management adapter, and record the route that you remove. This step changes nothing.
+   ```powershell
+   Get-NetRoute -DestinationPrefix 0.0.0.0/0 -AddressFamily IPv4 | Format-Table InterfaceAlias, NextHop, RouteMetric
+   ```
+
+   Expected result: the Storage Adapter's route and at least one route on the management adapter. Note the `NextHop` and `RouteMetric` of the Storage Adapter's route. If the Storage Adapter's route is the only one, stop: the machine needs its default gateway on the management adapter, and removing this route can disconnect it. Fix the management adapter first, as described in [Troubleshoot-Network-Test-NetworkDefaultGatewayRequirement](Troubleshoot-Network-Test-NetworkDefaultGatewayRequirement.md).
+2. Remove the default route from the Storage Adapter.
    ```powershell
    Get-NetAdapter -Name $adapterName | Get-NetRoute -DestinationPrefix 0.0.0.0/0 -AddressFamily IPv4 | Remove-NetRoute
    ```
@@ -246,7 +265,9 @@ Run these steps on the node that your result names, after you set the variables 
    PowerShell asks you to confirm the removal, once for the active configuration and once for the saved one. Answer `Y` for each, or `A` for all.
 
    **Changes:** removes the IPv4 default route of the Storage Adapter that your result names. The default routes of other adapters, including the management adapter, aren't affected.
-2. Verify that the Storage Adapter has no default route.
+
+   **Plan for:** if you're connected to the machine through that route, use its console or out-of-band access. To put the route back, run `Get-NetAdapter -Name $adapterName | New-NetRoute -DestinationPrefix 0.0.0.0/0 -AddressFamily IPv4 -NextHop <NextHop> -RouteMetric <RouteMetric>` with the values that you noted in step 1.
+3. Verify that the Storage Adapter has no default route.
    ```powershell
    Get-NetAdapter -Name $adapterName | Get-NetRoute -DestinationPrefix 0.0.0.0/0 -AddressFamily IPv4
    ```
