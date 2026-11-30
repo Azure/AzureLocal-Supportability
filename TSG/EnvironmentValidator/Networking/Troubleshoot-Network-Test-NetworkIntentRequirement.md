@@ -148,20 +148,29 @@ Common ways to get here:
 
 ##### Verify Current Intent Configuration
 
-1. See what the check read. On the first machine, run this in an elevated Windows PowerShell session. It finds the latest run of the check in the Environment Checker logs and prints that part of the log:
+1. See what the check read. On the first machine, run this in an elevated Windows PowerShell session. It finds the most recent run of the check in the Environment Checker logs, by the time logged at the start of each run, and prints that part of the log:
 
    ```powershell
    $logFolders = @('C:\CloudDeployment\Logs', (Join-Path $HOME '.AzStackHci'))
    if ($env:LocalRootFolderPath) { $logFolders += Join-Path $env:LocalRootFolderPath 'MASLogs' }
    $marker = 'Parameters used for current validator: [ Test-NwkValidator_NetworkIntentRequirement ]'
    $hits = @(Get-ChildItem -Path $logFolders -Filter 'AzStackHciEnvironmentChecker*.log' -ErrorAction SilentlyContinue |
-       Sort-Object LastWriteTime |
        Select-String -SimpleMatch -Pattern $marker)
+   $runs = @(foreach ($hit in $hits) {
+       $time = [datetime]::MinValue
+       if ($hit.Line -match '^\[(.+?)\]' -and
+           [datetime]::TryParseExact($Matches[1], 'G', [Globalization.CultureInfo]::CurrentCulture, [Globalization.DateTimeStyles]::None, [ref]$time)) {
+           [pscustomobject]@{ Time = $time; Path = $hit.Path; LineNumber = $hit.LineNumber }
+       }
+   })
    if ($hits.Count -eq 0) {
        'No run of this check was found in the Environment Checker logs.'
+   } elseif ($runs.Count -eq 0) {
+       'Runs of this check were found, but this session can''t read their times.'
    } else {
-       $lines = @(Get-Content -LiteralPath $hits[-1].Path)
-       for ($i = $hits[-1].LineNumber - 1; $i -lt $lines.Count; $i++) {
+       $run = @($runs | Sort-Object Time)[-1]
+       $lines = @(Get-Content -LiteralPath $run.Path)
+       for ($i = $run.LineNumber - 1; $i -lt $lines.Count; $i++) {
            $lines[$i]
            if ($lines[$i].Contains('End of network validator [Test-NwkValidator_NetworkIntentRequirement]')) { break }
        }
@@ -191,6 +200,7 @@ Common ways to get here:
 
    - If `ClusterPattern` isn't `"RackAware"`, that run skipped the requirement and passed, so this check isn't what blocked it. Make sure you're reading the log of the failed validation.
    - If the output says `No run of this check was found in the Environment Checker logs.`, run the command on the other machines, or go to step 2 and check the configuration itself.
+   - If the output says `Runs of this check were found, but this session can't read their times.`, the check wrote the log in a different date and time format than this session uses (it writes times in the format of the account that runs it). Go to step 2 and check the configuration itself.
 
 2. Check the intents in your deployment configuration. For a portal deployment, review the intents on the **Networking** tab; step 1 shows what the portal submitted. For a file, run this in the folder that holds your ARM template parameters file (`azuredeploy.parameters.json`), or change the first line to point at your parameters file or deployment answer file. It reads the intents the same way the check does and applies the same storage-only rule:
 
@@ -330,26 +340,53 @@ After adding the storage-only intent to your deployment configuration, retry the
 
    `Status : FAILURE` shows the same detail as the deployment; fix the configuration again before you retry.
 
-2. **Operator action.** In the Azure portal, the person who runs the deployment starts the deployment validation again with the corrected configuration: on the deployment's **Validation** tab, or by deploying the ARM template again with **Deployment Mode** set to **Validate**. Done looks like a validation that passes; on the first machine, the check below then prints `STORAGE_INTENT_OK`.
+2. Just before the validation starts again in step 3, record the time on the first machine, in an elevated Windows PowerShell session:
+
+   ```powershell
+   $retryStart = Get-Date
+   Set-Content -LiteralPath (Join-Path $env:TEMP 'NetworkIntentRetryStart.txt') -Value $retryStart.ToString('o')
+   "Retry start: $($retryStart.ToString())"
+   ```
+
+   It prints the time, for example `Retry start: 12/1/2025 9:58:10 AM`. Step 3 counts only results the check logs after this time.
+
+   **Changes:** Writes the time to `NetworkIntentRetryStart.txt` in your `TEMP` folder. Nothing else changes; delete the file when you're done.
+
+3. **Operator action.** In the Azure portal, the person who runs the deployment starts the deployment validation again with the corrected configuration: on the deployment's **Validation** tab, or by deploying the ARM template again with **Deployment Mode** set to **Validate**. Done looks like a validation that passes; on the first machine, the check below then prints `STORAGE_INTENT_OK`.
 
    **Changes:** Starts a new deployment validation with the corrected configuration. It doesn't change the intents on the machines.
 
-   To confirm on the first machine, print the check's latest result line:
+   To confirm, run this on the first machine as the same user who recorded the start time. It reads only the deployment's Environment Checker logs, not the `$HOME\.AzStackHci` folder where a run you start yourself writes, and prints the latest result the check logged after the retry start:
 
    ```powershell
-   $logFolders = @('C:\CloudDeployment\Logs', (Join-Path $HOME '.AzStackHci'))
-   if ($env:LocalRootFolderPath) { $logFolders += Join-Path $env:LocalRootFolderPath 'MASLogs' }
-   $result = Get-ChildItem -Path $logFolders -Filter 'AzStackHciEnvironmentChecker*.log' -ErrorAction SilentlyContinue |
-       Sort-Object LastWriteTime |
-       Select-String -SimpleMatch -Pattern '] [Test-NwkValidator_NetworkIntentRequirement] ' |
-       Select-Object -Last 1
-   if (-not $result) {
-       'NO_RESULT_FOUND'
+   $retryStart = [datetime]::MinValue
+   $startFile = Join-Path $env:TEMP 'NetworkIntentRetryStart.txt'
+   $recorded = (Test-Path -LiteralPath $startFile) -and
+       [datetime]::TryParseExact([string](Get-Content -LiteralPath $startFile -TotalCount 1), 'o', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$retryStart)
+   if (-not $recorded) {
+       'RETRY_START_NOT_RECORDED'
    } else {
-       $result.Line
-       if ($result.Line -like '*Test is passed.*') { 'STORAGE_INTENT_OK' }
-       elseif ($result.Line -like '*skip the storage intent requirement check*') { 'CHECK_SKIPPED_NOT_RACKAWARE' }
-       else { 'STORAGE_INTENT_STILL_FAILING' }
+       $logFolders = @('C:\CloudDeployment\Logs')
+       if ($env:LocalRootFolderPath) { $logFolders += Join-Path $env:LocalRootFolderPath 'MASLogs' }
+       $hits = @(Get-ChildItem -Path $logFolders -Filter 'AzStackHciEnvironmentChecker*.log' -ErrorAction SilentlyContinue |
+           Select-String -SimpleMatch -Pattern '] [Test-NwkValidator_NetworkIntentRequirement] ')
+       $results = @(foreach ($hit in $hits) {
+           $time = [datetime]::MinValue
+           if ($hit.Line -match '^\[(.+?)\]' -and
+               [datetime]::TryParseExact($Matches[1], 'G', [Globalization.CultureInfo]::CurrentCulture, [Globalization.DateTimeStyles]::None, [ref]$time) -and
+               $time -gt $retryStart) {
+               [pscustomobject]@{ Time = $time; Line = $hit.Line }
+           }
+       })
+       if ($results.Count -eq 0) {
+           'RETRY_RESULT_NOT_AVAILABLE'
+       } else {
+           $result = @($results | Sort-Object Time)[-1]
+           $result.Line
+           if ($result.Line -like '*Test is passed.*') { 'STORAGE_INTENT_OK' }
+           elseif ($result.Line -like '*skip the storage intent requirement check*') { 'CHECK_SKIPPED_NOT_RACKAWARE' }
+           else { 'STORAGE_INTENT_STILL_FAILING' }
+       }
    }
    ```
 
@@ -362,7 +399,8 @@ After adding the storage-only intent to your deployment configuration, retry the
 
    - `STORAGE_INTENT_STILL_FAILING`: run [Verify Current Intent Configuration](#verify-current-intent-configuration) again; step 1 shows the intents the new validation read.
    - `CHECK_SKIPPED_NOT_RACKAWARE`: the validation ran with a cluster pattern other than `RackAware`, so the check didn't apply. Confirm the pattern with [Checking Cluster Pattern](#checking-cluster-pattern).
-   - `NO_RESULT_FOUND`: no result for this check is in the logs on this machine; run the command on the other machines.
+   - `RETRY_RESULT_NOT_AVAILABLE`: the deployment logs on this machine have no result of this check from after the retry start. The validation may not have reached the check yet, or it stopped at an earlier step. Wait until the validation finishes and confirm again. If it still prints this, use the results on the **Validation** tab.
+   - `RETRY_START_NOT_RECORDED`: no start time was recorded for this user. If the validation hasn't started yet, run step 2. If it has, record the time it started instead: in step 2, replace `Get-Date` with `(Get-Date).AddMinutes(-30)` for a validation that started 30 minutes ago, run it, and confirm again.
 
 ---
 
