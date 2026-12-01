@@ -170,11 +170,14 @@ Remove the Attack Surface Reduction configuration from **every Group Policy scop
 
 **Most common fix (start here):** in the great majority of cases the finding comes from a domain Group Policy object that a directory administrator applied to the nodes' organizational unit. Edit that GPO (Step 5.1), set the ASR policy to **Not Configured**, then run `gpupdate /force` on each node (Step 5.3). This is a configuration change only: it does **not** restart nodes or bounce running VMs.
 
+> [!WARNING]
+> A domain GPO can also apply to computers outside this Azure Local instance. Those computers don't get the Azure Local security baseline, so clearing the ASR setting in a shared GPO leaves them without those ASR rules. If the GPO applies to other computers, don't clear the setting in it: with the GPO owner, exclude only the Azure Local machines from it instead (for example, with the GPO's security filtering).
+
 1. **For a domain scope (a `SOMID` that is an Active Directory distinguished name, for example `OU=Hci001,DC=contoso,DC=com`):** in the Group Policy Management Console, edit the Group Policy object linked at that scope (the GPO name from the `gpresult` report in Step 3) and clear the ASR configuration at:
 
    `Computer Configuration > Policies > Administrative Templates > Windows Components > Microsoft Defender Antivirus > Microsoft Defender Exploit Guard > Attack Surface Reduction > Configure Attack Surface Reduction rules`
 
-   Set it to **Not Configured** (or remove the specific rule entries). If the GPO exists only to set ASR on these nodes, unlinking it from the scope has the same effect. Coordinate with the Active Directory or Group Policy owner before changing a shared GPO.
+   Set it to **Not Configured** (or remove the specific rule entries). If the GPO exists only to set ASR on these nodes, unlinking it from the scope has the same effect. Before you change it, back up the GPO in the Group Policy Management Console (right-click the GPO, then **Back Up**), so its owner can restore it if the change has to be undone.
 
 2. **For a local scope (`SOMID` is `Local`):** on the affected node, open `gpedit.msc` and set the same policy to **Not Configured**:
 
