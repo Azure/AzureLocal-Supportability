@@ -256,6 +256,9 @@ Run this block in the **same session**, only after Step 1 succeeds and you confi
 
 **Changes:** Updates the stored LCM credentials used by ECE lifecycle operations. This changes a deployment setting: the deployment (LCM) user password that ECE stores. The stored password can't be read back, so this step can't record the current value first. No AD password change, node restart, or VM restart is requested.
 
+> [!WARNING]
+> This overwrites the password that ECE stores, and the previous value can't be recovered. Step 1 lets through only a password that AD accepts for this account, so if an operation still fails afterward, run Step 1 and Step 2 again with the account's current AD password; don't try to restore the old value. If you aren't sure that the displayed account is the configured deployment account, stop and contact CSS before you run this step.
+
 ```powershell
 & {
 if ($adPasswordValidated -ne $true) {
@@ -378,12 +381,11 @@ $Sid_LocalAdminCapability = 'S-1-5-114'
 $Sid_AdministratorsGroup  = 'S-1-5-32-544'
 $isBlocked = $false
 
-$TempCfg = Join-Path $env:TEMP 'secpol.cfg'
+$TempCfg = Join-Path $env:TEMP ('secpol-{0}.cfg' -f [guid]::NewGuid())
 
 Write-Host "=== Checking SeDenyNetworkLogonRight ==="
 
-# Export effective user rights
-Remove-Item $TempCfg -Force -ErrorAction SilentlyContinue
+# Export effective user rights to a new file, so an old export can't be read by mistake
 secedit /export /areas USER_RIGHTS /cfg $TempCfg | Out-Null
 if (-not (Test-Path $TempCfg)) {
     throw 'secedit could not export the user rights, so nothing was checked. Run this in an elevated session.'
