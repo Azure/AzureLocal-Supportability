@@ -83,7 +83,7 @@ To find the event and the log or report entry, run this on the node that ran the
     $since = (Get-Date).AddDays(-1)   # a time before the validation run to check
     $check = 'StorageConnections_VMSwitch_Configuration'
     $detail = 'Storage Adapter VMSwitch configurations differ between nodes'
-    $sinceUtc = $since.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'")
+    $sinceUtc = $since.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture)
     try {
         $events = @(Get-WinEvent -LogName 'AzStackHciEnvironmentChecker' -FilterXPath "*[System[EventID=17205 and TimeCreated[@SystemTime>='$sinceUtc']]]" -ErrorAction Stop)
     } catch {
