@@ -119,7 +119,7 @@ The script reads the AzureStackOSConfigAgent module that applies the security ba
 | 2510 to 2609 | Azure Local handles the cause in this article itself. The settings were missing or overridden for another reason, such as a Group Policy object. | Wait for drift control to put them back. |
 | 2610 and later | As for 2510 to 2609. | Reset the missing settings with `Set-AzsSecurity`. |
 
-None of the steps applies every baseline default by hand. When Azure Local applies the security baseline, it keeps choices you made at deployment, such as turning off SMB signing or Credential Guard; applying every default by hand would undo them. Step 3 sets only BitLocker recovery settings that are missing. It changes a setting that looks set on purpose only after the setting's owner agrees.
+None of the steps applies every baseline default by hand. When Azure Local applies the security baseline, it keeps choices you made at deployment, such as turning off SMB signing or Credential Guard; applying every default by hand would undo them. Step 3 names only BitLocker recovery settings that are missing. Where it resets them, Azure Local applies the node's security baseline again, which also puts back any other setting changed outside the security cmdlets; so with drift control off, the owner of the security settings decides first.
 
 Run these steps in an elevated Windows PowerShell session on the impacted node.
 
@@ -175,7 +175,7 @@ The last line of the output is one of these results:
 | `FDV_CHANGED` | All eight settings are on the node. One or more have a value other than the baseline value, but `FDVRecovery` and `FDVActiveDirectoryBackup` don't. |
 | `FDV_CHANGED_BLOCKING` | `FDVRecovery` or `FDVActiveDirectoryBackup` has a value other than the baseline value. With it, BitLocker doesn't save recovery information in Active Directory. Other settings may also be missing or have another value. |
 
-These eight values are the same in the security baseline of every release from 2505 on. None of them is a deployment choice: the security settings you choose at deployment, such as SMB signing, Credential Guard, drift control and BitLocker for data volumes, don't include them, and Azure Local always applies the baseline values. A setting that isn't on the node wasn't applied. A setting with another value was changed after deployment, for example by a Group Policy object, with `Set-AzsSecurity` on 2610 and later, or while drift control was off, so it looks set on purpose. Save this output: step 3 sets missing settings, and changes a value that was set on purpose only after its owner agrees.
+These eight values are the same in the security baseline of every release from 2505 on. None of them is a deployment choice: the security settings you choose at deployment, such as SMB signing, Credential Guard, drift control and BitLocker for data volumes, don't include them, and Azure Local always applies the baseline values. A setting that isn't on the node wasn't applied. A setting with another value was changed after deployment, for example by a Group Policy object, with `Set-AzsSecurity` on 2610 and later, or while drift control was off, so it looks set on purpose. Save this output: step 3 sets missing settings, and changes a value that was set on purpose only after its owner agrees, or, with drift control on, puts back only what drift control puts back anyway.
 
 If the result is `FDV_MATCH`, the settings are in place now. Run step 2 anyway, because a Group Policy object can set them again at its next refresh.
 
@@ -348,10 +348,59 @@ Use the part for the release range that the version check reported. If step 1 pr
 ### 2505 and earlier, and 2510 to 2609
 These releases have no command that sets only these settings back. If drift control is on, which is the default, Azure Local refreshes its security settings every 90 minutes and puts back values that differ from the baseline (see [Security features for Azure Local](https://learn.microsoft.com/azure/azure-local/concepts/security-features)). Wait up to 90 minutes after step 2, then go to step 4. If step 1 still prints `FDV_MISSING` or `FDV_CHANGED_BLOCKING` after 90 minutes, or if you turned drift control off at deployment, contact Microsoft Support with the output of steps 1 and 2. This article doesn't change a value that was set on purpose on these releases.
 
-### 2506 to 2509
-On these releases, drift control doesn't put back settings that the security baseline step skipped, because they were never applied. Azure Local installs the Microsoft.OSConfig module, and for a domain-joined machine it applies the baseline as the OSConfig scenario `SecurityBaseline/AL/MemberServer` under the authority `8345CBE6-CEFC-462A-8219-78F3FC0377C1`. This script sets the fixed data drive recovery settings of that scenario that aren't on the node, and only those, to their baseline values under the same authority. It leaves a setting that has another value, because that value looks set on purpose. It sets the values instead of asking OSConfig for the default values, because missing default values are the cause of this failure. This failure occurs only on domain-joined clusters, so the script uses the member server scenario.
+### Before you fix the settings on 2506 to 2509, or 2610 and later
+The resets below name only BitLocker recovery settings, but Azure Local then applies the node's whole security baseline document again. Settings changed with `Set-AzsSecurity`, `Enable-AzsSecurity` or `Disable-AzsSecurity`, and the security choices made at deployment, keep their values. A setting changed any other way, for example directly in the registry while drift control was off, goes back to its baseline value, whether it's a BitLocker setting or not. With drift control on, Azure Local puts such a value back every 90 minutes anyway. This check reads the drift control state of this node and changes nothing:
 
-**Changes:** The BitLocker recovery policy settings that aren't on the node are set to their baseline values, on this node only. OSConfig keeps every other setting of the scenario as it is, including SMB signing, Credential Guard and any setting that has another value. It doesn't change BitLocker encryption, volumes or key protectors, and it doesn't restart the node.
+```powershell
+& {
+    try {
+        $drift = Get-AzsSecurity -FeatureName DriftControl -Local -ErrorAction Stop
+    } catch {
+        Write-Host "The drift control state can't be read on this node: $($_.Exception.Message)"
+        'DRIFT_CONTROL_UNKNOWN'
+        return
+    }
+    if ([string]$drift -eq 'True') {
+        'DRIFT_CONTROL_ON'
+    } else {
+        Write-Host 'Drift control is off on this node.'
+        'DRIFT_CONTROL_OFF'
+    }
+}
+```
+
+| Result | Next |
+| --- | --- |
+| `DRIFT_CONTROL_ON` | Continue with the part for your release range below. |
+| `DRIFT_CONTROL_OFF` or `DRIFT_CONTROL_UNKNOWN` | Continue with the confirmation below. |
+
+> [!WARNING]
+> With drift control off, the reset puts back every security setting on this node that was changed outside `Set-AzsSecurity`, `Enable-AzsSecurity` and `Disable-AzsSecurity`, not only the BitLocker recovery settings. Such changes may have been made on purpose, for example while following the steps to change protected settings on 2609 and earlier.
+
+**Stop here and confirm.** The administrator who owns the security settings of this system decides whether the reset can go ahead on this node. Before deciding, they review which security settings were changed on this node outside the security cmdlets, record their current values, and accept that those settings go back to their baseline values. If those settings must keep their values, don't run the reset; contact Microsoft Support with the output of steps 1 and 2 and this check. Done when the owner has agreed, and the following check prints `DRIFT_CONTROL_OFF`, which means the drift control state the owner reviewed hasn't changed. If it prints `DRIFT_CONTROL_ON`, nothing else is put back beyond what drift control does every 90 minutes; continue below.
+
+```powershell
+& {
+    try {
+        $drift = Get-AzsSecurity -FeatureName DriftControl -Local -ErrorAction Stop
+    } catch {
+        Write-Host "The drift control state can't be read on this node: $($_.Exception.Message)"
+        'DRIFT_CONTROL_UNKNOWN'
+        return
+    }
+    if ([string]$drift -eq 'True') {
+        'DRIFT_CONTROL_ON'
+    } else {
+        Write-Host 'Drift control is off on this node.'
+        'DRIFT_CONTROL_OFF'
+    }
+}
+```
+
+### 2506 to 2509
+On these releases, drift control doesn't put back settings that the security baseline step skipped, because they were never applied. Azure Local installs the Microsoft.OSConfig module, and for a domain-joined machine it applies the baseline as the OSConfig scenario `SecurityBaseline/AL/MemberServer` under the authority `8345CBE6-CEFC-462A-8219-78F3FC0377C1`. This script adds the fixed data drive recovery settings that aren't on the node, and only those, to that scenario's document under the same authority, with their baseline values. It doesn't change the value of any other setting in the document, including a BitLocker setting that has another value. OSConfig then applies the whole document again, so a setting changed outside it goes back to its value in the document; see [Before you fix the settings on 2506 to 2509, or 2610 and later](#before-you-fix-the-settings-on-2506-to-2509-or-2610-and-later). It sets the values instead of asking OSConfig for the default values, because missing default values are the cause of this failure. This failure occurs only on domain-joined clusters, so the script uses the member server scenario.
+
+**Changes:** The BitLocker recovery policy settings that aren't on the node are set to their baseline values, on this node only. The other settings in the scenario's document keep their values there, including the SMB signing and Credential Guard choices made at deployment. OSConfig applies the whole document again, so any setting on this node that was changed outside it goes back to its value in the document. It doesn't change BitLocker encryption, volumes or key protectors, and it doesn't restart the node.
 
 ```powershell
 & {
@@ -411,7 +460,7 @@ Only if step 1 printed `FDV_CHANGED_BLOCKING`. `FDVRecovery` or `FDVActiveDirect
 > [!WARNING]
 > The next script changes settings that look to have been set on purpose. It sets `FDVRecovery` and `FDVActiveDirectoryBackup` to 1 on this node, so BitLocker saves recovery information for fixed data drives in Active Directory again. Run it only after the owner has agreed.
 
-**Changes:** `Bitlocker_FDVRecovery` and `Bitlocker_FDVActiveDirectoryBackup` are set to 1 in the OSConfig scenario on this node only. Every other setting stays as it is. It doesn't change BitLocker encryption, volumes or key protectors, and it doesn't restart the node. To go back, the owner sets the previous values again the same way they set them before.
+**Changes:** `Bitlocker_FDVRecovery` and `Bitlocker_FDVActiveDirectoryBackup` are set to 1 in the OSConfig scenario on this node only. The other settings in the scenario's document keep their values there, and OSConfig applies the whole document again, so any setting on this node that was changed outside it goes back to its value in the document. It doesn't change BitLocker encryption, volumes or key protectors, and it doesn't restart the node. To go back, the owner sets the previous values again the same way they set them before.
 
 ```powershell
 & {
@@ -438,9 +487,9 @@ First check whether any of the eight settings was set for the whole cluster with
 
 If it lists any of the names in the scripts below, stop and contact Microsoft Support. A reset would put that setting back to the baseline value on this node only, so the node would no longer match the cluster. If the command fails, stop and contact Microsoft Support with the error; don't run the reset.
 
-This script resets only the settings that aren't on the node. It leaves a setting that has another value, because that value looks set on purpose.
+This script names only the settings that aren't on the node. A setting that has another value because it was changed with `Set-AzsSecurity` keeps that value. `Set-AzsSecurity` applies the whole security baseline again, so a setting changed any other way goes back to its baseline value; see [Before you fix the settings on 2506 to 2509, or 2610 and later](#before-you-fix-the-settings-on-2506-to-2509-or-2610-and-later).
 
-**Changes:** `Set-AzsSecurity` applies the security baseline again on this node only and sets the BitLocker recovery settings that aren't on the node to their baseline values. Settings that you changed with `Set-AzsSecurity` stay as you set them, and so do SMB signing and Credential Guard. It doesn't change BitLocker encryption, volumes or key protectors, and it doesn't restart the node. It can take several minutes. `-Confirm:$false` skips the confirmation prompt.
+**Changes:** `Set-AzsSecurity` applies the security baseline again on this node only and sets the BitLocker recovery settings that aren't on the node to their baseline values. Settings changed with `Set-AzsSecurity`, `Enable-AzsSecurity` or `Disable-AzsSecurity` keep their values, and so do the security choices made at deployment. Any other setting changed outside those cmdlets on this node goes back to its baseline value. It doesn't change BitLocker encryption, volumes or key protectors, and it doesn't restart the node. It can take several minutes. `-Confirm:$false` skips the confirmation prompt.
 
 ```powershell
 & {
@@ -493,7 +542,7 @@ Only if step 1 printed `FDV_CHANGED_BLOCKING`. `FDVRecovery` or `FDVActiveDirect
 > [!WARNING]
 > The next script changes settings that look to have been set on purpose. It resets `BitlockerFDVRecovery` and `BitlockerFDVADBackup` to the baseline value 1 on this node, so BitLocker saves recovery information for fixed data drives in Active Directory again. Run it only after the owner has agreed.
 
-**Changes:** `Set-AzsSecurity` applies the security baseline again on this node only and sets `BitlockerFDVRecovery` and `BitlockerFDVADBackup` to their baseline values. Every other setting that you changed with `Set-AzsSecurity` stays as you set it. It doesn't change BitLocker encryption, volumes or key protectors, and it doesn't restart the node. To go back, the owner sets the previous values from the step 1 output again with `Set-AzsSecurity`.
+**Changes:** `Set-AzsSecurity` applies the security baseline again on this node only and sets `BitlockerFDVRecovery` and `BitlockerFDVADBackup` to their baseline values. Every other setting changed with `Set-AzsSecurity`, `Enable-AzsSecurity` or `Disable-AzsSecurity` keeps its value. Any other setting changed outside those cmdlets on this node goes back to its baseline value. It doesn't change BitLocker encryption, volumes or key protectors, and it doesn't restart the node. To go back, the owner sets the previous values from the step 1 output again with `Set-AzsSecurity`.
 
 ```powershell
 Set-AzsSecurity -Type SecuritySettings -DefaultSettings 'BitlockerFDVRecovery', 'BitlockerFDVADBackup' -Force -Confirm:$false
