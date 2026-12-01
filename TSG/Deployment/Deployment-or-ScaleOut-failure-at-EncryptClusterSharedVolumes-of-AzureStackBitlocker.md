@@ -343,13 +343,13 @@ The object was set up by your organization, so changing it changes configuration
 If it prints `GPO_SETS_FVE`, the object still applies; stop until the administrator has changed it. If it prints `GPO_RESULTS_UNAVAILABLE`, run the check in [If Group Policy results aren't available](#if-group-policy-results-arent-available) and ask the administrator to confirm the change. Then run steps 1 and 2 on every machine of the system, because the same object can apply to all of them, and go to step 3.
 
 ## 3. Put the settings back to the security baseline
-Use the part for the release range that the version check reported. If step 1 printed `FDV_MATCH`, skip this step.
+Use the part for the release range that the version check reported. On 2506 to 2509, and on 2610 and later, first run the check in [Before you fix the settings on 2506 to 2509, or 2610 and later](#before-you-fix-the-settings-on-2506-to-2509-or-2610-and-later). If step 1 printed `FDV_MATCH`, skip this step.
 
 ### 2505 and earlier, and 2510 to 2609
-These releases have no command that sets only these settings back. If drift control is on, which is the default, Azure Local refreshes its security settings every 90 minutes and puts back values that differ from the baseline (see [Security features for Azure Local](https://learn.microsoft.com/azure/azure-local/concepts/security-features)). Wait up to 90 minutes after step 2, then go to step 4. If step 1 still prints `FDV_MISSING` or `FDV_CHANGED_BLOCKING` after 90 minutes, or if you turned drift control off at deployment, contact Microsoft Support with the output of steps 1 and 2. This article doesn't change a value that was set on purpose on these releases.
+These releases have no command that sets only these settings back. If drift control is on, which is the default, Azure Local refreshes its security settings every 90 minutes and puts back values that differ from the baseline (see [Security features for Azure Local](https://learn.microsoft.com/azure/azure-local/concepts/security-features)). Wait up to 90 minutes after step 2, then go to step 4. If step 1 still prints `FDV_MISSING` or `FDV_CHANGED_BLOCKING` after 90 minutes, or if drift control is off on this node, for example because it was turned off at deployment or to change a protected setting, contact Microsoft Support with the output of steps 1 and 2. This article doesn't change a value that was set on purpose on these releases.
 
 ### Before you fix the settings on 2506 to 2509, or 2610 and later
-The resets below name only BitLocker recovery settings, but Azure Local then applies the node's whole security baseline document again. Settings changed with `Set-AzsSecurity`, `Enable-AzsSecurity` or `Disable-AzsSecurity`, and the security choices made at deployment, keep their values. A setting changed any other way, for example directly in the registry while drift control was off, goes back to its baseline value, whether it's a BitLocker setting or not. With drift control on, Azure Local puts such a value back every 90 minutes anyway. This check reads the drift control state of this node and changes nothing:
+The resets below name only BitLocker recovery settings, but Azure Local then applies the node's whole security baseline document again. Settings changed with `Enable-AzsSecurity` or `Disable-AzsSecurity`, or with `Set-AzsSecurity` on 2610 and later, and the security choices made at deployment, keep their values. A setting changed any other way, for example directly in the registry while drift control was off, goes back to its baseline value, whether it's a BitLocker setting or not. With drift control on, Azure Local puts such a value back every 90 minutes anyway. This check reads the drift control state of this node and changes nothing:
 
 ```powershell
 & {
@@ -362,9 +362,12 @@ The resets below name only BitLocker recovery settings, but Azure Local then app
     }
     if ([string]$drift -eq 'True') {
         'DRIFT_CONTROL_ON'
-    } else {
+    } elseif ([string]$drift -eq 'False') {
         Write-Host 'Drift control is off on this node.'
         'DRIFT_CONTROL_OFF'
+    } else {
+        Write-Host "The drift control state of this node is not clear: '$drift'"
+        'DRIFT_CONTROL_UNKNOWN'
     }
 }
 ```
@@ -377,7 +380,7 @@ The resets below name only BitLocker recovery settings, but Azure Local then app
 > [!WARNING]
 > With drift control off, the reset puts back every security setting on this node that was changed outside `Set-AzsSecurity`, `Enable-AzsSecurity` and `Disable-AzsSecurity`, not only the BitLocker recovery settings. Such changes may have been made on purpose, for example while following the steps to change protected settings on 2609 and earlier.
 
-**Stop here and confirm.** The administrator who owns the security settings of this system decides whether the reset can go ahead on this node. Before deciding, they review which security settings were changed on this node outside the security cmdlets, record their current values, and accept that those settings go back to their baseline values. If those settings must keep their values, don't run the reset; contact Microsoft Support with the output of steps 1 and 2 and this check. Done when the owner has agreed, and the following check prints `DRIFT_CONTROL_OFF`, which means the drift control state the owner reviewed hasn't changed. If it prints `DRIFT_CONTROL_ON`, nothing else is put back beyond what drift control does every 90 minutes; continue below.
+**Stop here and confirm.** Only if the check printed `DRIFT_CONTROL_OFF` or `DRIFT_CONTROL_UNKNOWN`. The administrator who owns the security settings of this system decides whether the reset can go ahead on this node. Before deciding, they review which security settings were changed on this node outside the security cmdlets, record their current values, and accept that those settings go back to their baseline values. If those settings must keep their values, don't run the reset; contact Microsoft Support with the output of steps 1 and 2 and this check. Done when the owner has agreed, and the following check prints the same result as before, `DRIFT_CONTROL_OFF` or `DRIFT_CONTROL_UNKNOWN`, which means the drift control state the owner reviewed hasn't changed. If it prints `DRIFT_CONTROL_ON`, nothing else is put back beyond what drift control does every 90 minutes; continue below.
 
 ```powershell
 & {
@@ -390,15 +393,18 @@ The resets below name only BitLocker recovery settings, but Azure Local then app
     }
     if ([string]$drift -eq 'True') {
         'DRIFT_CONTROL_ON'
-    } else {
+    } elseif ([string]$drift -eq 'False') {
         Write-Host 'Drift control is off on this node.'
         'DRIFT_CONTROL_OFF'
+    } else {
+        Write-Host "The drift control state of this node is not clear: '$drift'"
+        'DRIFT_CONTROL_UNKNOWN'
     }
 }
 ```
 
 ### 2506 to 2509
-On these releases, drift control doesn't put back settings that the security baseline step skipped, because they were never applied. Azure Local installs the Microsoft.OSConfig module, and for a domain-joined machine it applies the baseline as the OSConfig scenario `SecurityBaseline/AL/MemberServer` under the authority `8345CBE6-CEFC-462A-8219-78F3FC0377C1`. This script adds the fixed data drive recovery settings that aren't on the node, and only those, to that scenario's document under the same authority, with their baseline values. It doesn't change the value of any other setting in the document, including a BitLocker setting that has another value. OSConfig then applies the whole document again, so a setting changed outside it goes back to its value in the document; see [Before you fix the settings on 2506 to 2509, or 2610 and later](#before-you-fix-the-settings-on-2506-to-2509-or-2610-and-later). It sets the values instead of asking OSConfig for the default values, because missing default values are the cause of this failure. This failure occurs only on domain-joined clusters, so the script uses the member server scenario.
+Run the check in [Before you fix the settings on 2506 to 2509, or 2610 and later](#before-you-fix-the-settings-on-2506-to-2509-or-2610-and-later) first. On these releases, drift control doesn't put back settings that the security baseline step skipped, because they were never applied. Azure Local installs the Microsoft.OSConfig module, and for a domain-joined machine it applies the baseline as the OSConfig scenario `SecurityBaseline/AL/MemberServer` under the authority `8345CBE6-CEFC-462A-8219-78F3FC0377C1`. This script adds the fixed data drive recovery settings that aren't on the node, and only those, to that scenario's document under the same authority, with their baseline values. It doesn't change the value of any other setting in the document, including a BitLocker setting that has another value. OSConfig then applies the whole document again, so a setting changed outside it goes back to its value in the document; see [Before you fix the settings on 2506 to 2509, or 2610 and later](#before-you-fix-the-settings-on-2506-to-2509-or-2610-and-later). It sets the values instead of asking OSConfig for the default values, because missing default values are the cause of this failure. This failure occurs only on domain-joined clusters, so the script uses the member server scenario.
 
 **Changes:** The BitLocker recovery policy settings that aren't on the node are set to their baseline values, on this node only. The other settings in the scenario's document keep their values there, including the SMB signing and Credential Guard choices made at deployment. OSConfig applies the whole document again, so any setting on this node that was changed outside it goes back to its value in the document. It doesn't change BitLocker encryption, volumes or key protectors, and it doesn't restart the node.
 
@@ -479,7 +485,7 @@ Only if step 1 printed `FDV_CHANGED_BLOCKING`. `FDVRecovery` or `FDVActiveDirect
 Expected result: `Processed 2 out of 2 settings.` If the command returns an error, stop and contact Microsoft Support with the error. Then go to step 4.
 
 ### 2610 and later
-First check whether any of the eight settings was set for the whole cluster with `Set-AzsSecurity -Cluster`. This command lists the settings set that way and changes nothing:
+Run the check in [Before you fix the settings on 2506 to 2509, or 2610 and later](#before-you-fix-the-settings-on-2506-to-2509-or-2610-and-later) first. Then check whether any of the eight settings was set for the whole cluster with `Set-AzsSecurity -Cluster`. This command lists the settings set that way and changes nothing:
 
 ```powershell
 (Get-AzsSecurityPolicyIntent -Type SecuritySettings).Keys
