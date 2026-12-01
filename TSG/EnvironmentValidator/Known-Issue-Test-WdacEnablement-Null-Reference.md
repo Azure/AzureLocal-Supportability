@@ -41,13 +41,34 @@ The upgrade readiness validation fails with an error similar to:
 - The cluster is healthy, operational, and does not have customer-configured WDAC enforcement
 - The `root\Microsoft\Windows\CI` WMI namespace exists and is accessible
 
+### Where this failure appears
+
+| Surface | Status | Where to look |
+| --- | --- | --- |
+| PowerShell on a node | shown | `Invoke-AzStackHciUpgradeValidation` prints `You cannot call a method on a null-valued expression.` in red, then the script stack trace, which points at `AzStackHci.Upgrade.Helpers.psm1` (the line number depends on the Environment Checker version), and stops with that error. Step 1 in this article prints `AFFECTED`, or `STOP` when a different policy file causes the error. |
+| Windows event logs | shown | On the node that ran the validation: Event Viewer > Applications and Services Logs > **AzStackHciEnvironmentChecker**, source `AzStackHciEnvironmentChecker/Operational`, Event ID **17203**, level Error, with the message `You cannot call a method on a null-valued expression.` A second Event ID 17203 error holds the script stack trace. |
+| Component / tool log files | shown | `AzStackHciEnvironmentChecker.log` in `%USERPROFILE%\.AzStackHci` for the account that ran the validation, or in the folder that you pass with `-OutputPath`, contains the `[ERROR] [Invoke-AzStackHciUpgradeValidation]` lines shown in [Symptoms](#symptoms). The run also writes `AzStackHciEnvironmentReport.json` to the same folder. |
+| Windows Admin Center (standalone) | shown | Inferred from the Windows event logs row: on a connection to the node that ran the validation, the **Events** tool reads the same **AzStackHciEnvironmentChecker** log, so it shows the same Event ID 17203 errors. The cluster **Alerts** don't list this failure, because the check raises no Health Service fault. |
+| Cluster logs (Get-ClusterLog) | not-evident | Not evident in the cluster logs. The check runs in the PowerShell session on each node: it reads the active policies folder, refreshes the App Control policies, and reads the Code Integrity event log. It doesn't use or change any cluster role, resource, or node. |
+| Failover Cluster Manager | not-evident | Not evident in Failover Cluster Manager, for the same reason: the check isn't a cluster role, resource, or node state. |
+
 ## Resolution
 
 ### Step 1: Confirm this is the issue
 
 The affected validator checks only the first GUID-named `.cip` file that `Get-ChildItem` returns from the Code Integrity active policies folder. When that file is a supplemental policy, the validator finds no Code Integrity policy event (ID 3099 or 3096) for it and fails with the null-valued expression error. On affected nodes, that file is `{E060CBBE-A530-479A-BFA5-AD9C2BA94150}.cip`. A platform telemetry component places this supplemental policy in the folder even when the base policy that it extends, the Azure Local App Control for Business (WDAC) base policy (file `{A6368F66-E2C9-4AA2-AB79-8743F6597683}.cip`), isn't deployed. Without its base policy, the supplemental policy has no effect.
 
-On each cluster node, run the following script in an elevated PowerShell session. It lists the GUID-named `.cip` files in the order that the validator reads them, shows how `CiTool.exe` reports each one, and prints a result for the node. This step changes nothing.
+This issue affects Environment Checker versions 10.2509.0.2010 through 2606. To see the versions installed on a node, run the following command. It changes nothing.
+
+```powershell
+Get-Module -Name AzStackHci.EnvironmentChecker -ListAvailable | Select-Object Name, Version
+```
+
+`Invoke-AzStackHciUpgradeValidation` loads the highest version listed. If that version is 10.2607 or later, this known issue doesn't explain the error, so don't continue with these steps.
+
+Don't use the Code Integrity event log (`Microsoft-Windows-CodeIntegrity/Operational`) to check for this issue. The validator refreshes the policies first and reads the events from that refresh, and the log keeps only the most recent events, so older 3099 or 3096 events are often already gone on a healthy node.
+
+On each cluster node, run the following script in an elevated PowerShell session. A remote session that you open with `Enter-PSSession -ComputerName <node name>` as a member of the node's local Administrators group also works. The script lists the GUID-named `.cip` files in the order that the validator reads them, shows how `CiTool.exe` reports each one, and prints a result for the node. This step changes nothing.
 
 ```powershell
 $cipPath = "$env:SystemRoot\System32\CodeIntegrity\CiPolicies\Active"
