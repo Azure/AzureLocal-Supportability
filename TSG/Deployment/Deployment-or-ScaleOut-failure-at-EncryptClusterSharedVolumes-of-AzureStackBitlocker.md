@@ -185,52 +185,130 @@ The security baseline doesn't set these values through Group Policy, so on a nod
 ```powershell
 & {
     $gpoNames = @{}
-    Get-CimInstance -Namespace 'root\rsop\computer' -ClassName 'RSOP_GPO' -ErrorAction Stop | ForEach-Object { $gpoNames[$_.id] = $_.name }
-    if ($gpoNames.Count -eq 0) {
-        Write-Warning 'No Group Policy results are recorded on this node. Use gpresult.exe as described below.'
+    $fveRows = @()
+    try {
+        Get-CimInstance -Namespace 'root\rsop\computer' -ClassName 'RSOP_GPO' -ErrorAction Stop | ForEach-Object { $gpoNames[$_.id] = $_.name }
+        $fveRows = @(Get-CimInstance -Namespace 'root\rsop\computer' -ClassName 'RSOP_RegistryPolicySetting' -ErrorAction Stop |
+            Where-Object { $_.registryKey -like '*\Policies\Microsoft\FVE' })
+    } catch {
+        Write-Host "Group Policy results can't be read on this node: $($_.Exception.Message)"
+        'GPO_RESULTS_UNAVAILABLE'
         return
     }
-    $fveRows = @(Get-CimInstance -Namespace 'root\rsop\computer' -ClassName 'RSOP_RegistryPolicySetting' -ErrorAction Stop |
-        Where-Object { $_.registryKey -like '*\Policies\Microsoft\FVE' })
-    if ($fveRows.Count -eq 0) {
-        'No Group Policy object sets BitLocker policy on this node.'
+    if ($gpoNames.Count -eq 0) {
+        Write-Host 'No Group Policy results are recorded on this node.'
+        'GPO_RESULTS_UNAVAILABLE'
+    } elseif ($fveRows.Count -eq 0) {
+        Write-Host 'No Group Policy object sets BitLocker policy on this node.'
+        'GPO_NONE'
     } else {
         $fveRows | Sort-Object -Property GPOID, valueName |
-            Format-Table -Property @{ Name = 'GPO'; Expression = { $gpoNames[$_.GPOID] } }, valueName -AutoSize
+            ForEach-Object { Write-Host "$($gpoNames[$_.GPOID]) sets $($_.valueName)" }
+        'GPO_SETS_FVE'
     }
 }
 ```
+
+The last line of the output is one of these results:
+
+| Result | Meaning | Next |
+| --- | --- | --- |
+| `GPO_NONE` | The last Group Policy refresh applied no BitLocker policy to this node. | If step 1 printed `FDV_MATCH`, go to [Resume the operation](#resume-the-operation). Otherwise go to step 3. |
+| `GPO_SETS_FVE` | A Group Policy object sets BitLocker policy on this node. The lines above the result name each object and value. | Go to [Fix a Group Policy object that sets BitLocker policy](#fix-a-group-policy-object-that-sets-bitlocker-policy). |
+| `GPO_RESULTS_UNAVAILABLE` | The node has no Group Policy results to read, or they can't be read. | Go to [If Group Policy results aren't available](#if-group-policy-results-arent-available). |
 
 Expected result on a node that matches the security baseline:
 
 ```output
 No Group Policy object sets BitLocker policy on this node.
+GPO_NONE
 ```
 
-If the script prints that line and step 1 printed `FDV_MATCH`, go to [Resume the operation](#resume-the-operation); if the operation then fails again with the same message, contact Microsoft Support with the error message and the output of steps 1 and 2 and the Validation script. If the script prints that line and step 1 printed another result, go to step 3. If it returns an error or a warning, run `gpresult.exe /scope computer /r` instead. If **Applied Group Policy Objects** lists only `Local Group Policy`, continue as if the script had printed that line; otherwise ask your Active Directory administrator whether a listed object sets BitLocker policy, and continue below if one does.
-
-If it lists a Group Policy object, that object overrides the security baseline on this node. Example output:
+Example output when a Group Policy object sets BitLocker policy:
 
 ```output
-GPO                      valueName
----                      ---------
-Contoso BitLocker policy FDVActiveDirectoryBackup
-Contoso BitLocker policy FDVRequireActiveDirectoryBackup
+Contoso BitLocker policy sets FDVActiveDirectoryBackup
+Contoso BitLocker policy sets FDVRequireActiveDirectoryBackup
+GPO_SETS_FVE
 ```
 
-Changing security baseline settings through Group Policy isn't supported on Azure Local (see [Manage security defaults for Azure Local](https://learn.microsoft.com/azure/azure-local/manage/manage-secure-baseline)). [Prepare Active Directory for Azure Local deployment](https://learn.microsoft.com/azure/azure-local/deploy/deployment-prep-active-directory) blocks inheritance on the organizational unit (OU) of the machines, but a Group Policy object linked with the **Enforced** option, or linked to that OU itself, still applies. Ask your Active Directory administrator to exclude the Azure Local machines from it, for example with the WMI filter that article describes. If the object is `Local Group Policy`, set the policies under **Computer Configuration** > **Administrative Templates** > **Windows Components** > **BitLocker Drive Encryption** back to **Not Configured** in the Local Group Policy Editor (`gpedit.msc`) on this node.
+If you resume with `GPO_NONE` and the operation fails again with the same message, contact Microsoft Support with the error message, the output of steps 1 and 2, and the output of the Validation script.
 
-**Changes:** Changing a domain Group Policy object's scope affects every computer it applies to, not only this node. Run steps 1 and 2 on every machine of the system afterward, because the same object can apply to all of them.
-
-Then refresh Group Policy on this node:
+### If Group Policy results aren't available
+Without Group Policy results, this node can't show which settings a domain Group Policy object applies, so this check never reports that no object sets BitLocker policy. It reads the local Group Policy file on the node for BitLocker policy, and lists the Group Policy objects that the last refresh applied. It changes nothing:
 
 ```powershell
-gpupdate.exe /target:computer /force
+& {
+    $found = @()
+    $pol = Join-Path -Path $env:SystemRoot -ChildPath 'System32\GroupPolicy\Machine\Registry.pol'
+    if (Test-Path -LiteralPath $pol) {
+        $bytes = [IO.File]::ReadAllBytes($pol)
+        if ($bytes.Length -gt 8) {
+            $text = [Text.Encoding]::Unicode.GetString($bytes, 8, $bytes.Length - 8)
+            $found = @([regex]::Matches($text, '\[([^\x00;\]]+)\x00;([^\x00;]*)\x00;') |
+                Where-Object { $_.Groups[1].Value -like '*\Policies\Microsoft\FVE' } |
+                ForEach-Object { $_.Groups[2].Value })
+        }
+    }
+    $list = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\State\Machine\GPO-List'
+    $applied = @(Get-ChildItem -LiteralPath $list -ErrorAction SilentlyContinue |
+        ForEach-Object { (Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue).DisplayName } |
+        Where-Object { $_ })
+    Write-Host "Group Policy objects applied at the last refresh: $(if ($applied.Count) { $applied -join '; ' } else { 'none listed' })"
+    if ($found.Count -gt 0) {
+        Write-Host "Local Group Policy sets BitLocker policy: $($found -join ', ')"
+        'GPO_SETS_FVE'
+    } else {
+        Write-Warning 'Local Group Policy sets no BitLocker policy. The settings of the other listed objects cannot be read on this node.'
+        'GPO_CHECK_INCOMPLETE'
+    }
+}
 ```
 
-**Changes:** Group Policy is applied again on this node, and values that the excluded Group Policy object had set are removed. Other policies are applied again unchanged.
+If it prints `GPO_SETS_FVE`, Local Group Policy sets BitLocker policy; go to [Fix a Group Policy object that sets BitLocker policy](#fix-a-group-policy-object-that-sets-bitlocker-policy). If it prints `GPO_CHECK_INCOMPLETE`, the result isn't clean. Ask your Active Directory administrator to look at each listed object other than `Local Group Policy`, and at any object linked with the **Enforced** option above the organizational unit (OU) of the machines, for settings under **Computer Configuration** > **Administrative Templates** > **Windows Components** > **BitLocker Drive Encryption**. If one has such settings, go to [Fix a Group Policy object that sets BitLocker policy](#fix-a-group-policy-object-that-sets-bitlocker-policy). If none has, go to step 3.
 
-Expected result: `gpupdate` reports that the computer policy update completed successfully. Run this step's script again; it should print `No Group Policy object sets BitLocker policy on this node.` If it still lists the object, stop until your Active Directory administrator has changed its scope. Then go to step 3.
+### Fix a Group Policy object that sets BitLocker policy
+The object overrides the security baseline on this node. Changing security baseline settings through Group Policy isn't supported on Azure Local (see [Manage security defaults for Azure Local](https://learn.microsoft.com/azure/azure-local/manage/manage-secure-baseline)). [Prepare Active Directory for Azure Local deployment](https://learn.microsoft.com/azure/azure-local/deploy/deployment-prep-active-directory) blocks inheritance on the OU of the machines, but a Group Policy object linked with the **Enforced** option, or linked to that OU itself, still applies.
+
+The object was set up by your organization, so changing it changes configuration that your organization chose.
+
+> [!WARNING]
+> Taking the Azure Local machines out of a Group Policy object's scope removes every setting that the object applies to them, not only its BitLocker settings. The Group Policy refresh that follows also applies any other Group Policy change that is waiting for this node. Plan for both before anything changes.
+
+**Stop here and confirm.** The administrator who owns the object decides how to take its BitLocker settings away from the Azure Local machines and makes the change: the Active Directory administrator, from their management machine, for a domain object, or the administrator of this node for `Local Group Policy`. Before changing anything, the administrator reviews which other settings the object applies to the machines, keeps the controls they still need, for example in a separate object without the BitLocker Drive Encryption settings, saves a backup of the object with its links and filters, and plans a maintenance window. Then, for a domain object, the administrator takes the machines out of its scope, for example with the WMI filter that the Prepare Active Directory article describes; for `Local Group Policy`, the administrator sets the policies under **Computer Configuration** > **Administrative Templates** > **Windows Components** > **BitLocker Drive Encryption** back to **Not Configured** in the Local Group Policy Editor (`gpedit.msc`). In the maintenance window, the administrator refreshes Group Policy on each machine with `gpupdate.exe /target:computer /force`. Done when the following check prints `GPO_NONE` on this node.
+
+**Changes:** The object no longer applies any of its settings to the machines taken out of its scope; a domain object can apply to other computers too, and they keep it unless the administrator changes their scope as well. The refresh applies Group Policy again on this node: the values that the object had set are removed, and any other Group Policy change that was waiting for this node takes effect.
+
+**Plan for:** the maintenance window that the administrator planned, and a review of the other settings the object applied, before the change.
+
+```powershell
+& {
+    $gpoNames = @{}
+    $fveRows = @()
+    try {
+        Get-CimInstance -Namespace 'root\rsop\computer' -ClassName 'RSOP_GPO' -ErrorAction Stop | ForEach-Object { $gpoNames[$_.id] = $_.name }
+        $fveRows = @(Get-CimInstance -Namespace 'root\rsop\computer' -ClassName 'RSOP_RegistryPolicySetting' -ErrorAction Stop |
+            Where-Object { $_.registryKey -like '*\Policies\Microsoft\FVE' })
+    } catch {
+        Write-Host "Group Policy results can't be read on this node: $($_.Exception.Message)"
+        'GPO_RESULTS_UNAVAILABLE'
+        return
+    }
+    if ($gpoNames.Count -eq 0) {
+        Write-Host 'No Group Policy results are recorded on this node.'
+        'GPO_RESULTS_UNAVAILABLE'
+    } elseif ($fveRows.Count -eq 0) {
+        Write-Host 'No Group Policy object sets BitLocker policy on this node.'
+        'GPO_NONE'
+    } else {
+        $fveRows | Sort-Object -Property GPOID, valueName |
+            ForEach-Object { Write-Host "$($gpoNames[$_.GPOID]) sets $($_.valueName)" }
+        'GPO_SETS_FVE'
+    }
+}
+```
+
+If it prints `GPO_SETS_FVE`, the object still applies; stop until the administrator has changed it. If it prints `GPO_RESULTS_UNAVAILABLE`, run the check in [If Group Policy results aren't available](#if-group-policy-results-arent-available) and ask the administrator to confirm the change. Then run steps 1 and 2 on every machine of the system, because the same object can apply to all of them, and go to step 3.
 
 ## 3. Put the settings back to the security baseline
 Use the part for the release range that the version check reported. If step 1 printed `FDV_MATCH`, skip this step.
