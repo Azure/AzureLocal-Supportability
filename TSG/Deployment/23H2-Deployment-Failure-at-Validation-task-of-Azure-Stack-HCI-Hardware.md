@@ -42,26 +42,26 @@ StartTimeUtc=xxx, EndTimeUtc=xxx, Status=Error, Exception=Type
 'ValidateHardware' of Role 'EnvironmentValidator' raised an exception:\"Message\":  \"Hardware requirements not met. 
 ```
 
-Later versions of the Environment Checker, for example version 10.2701, report the processor part of this failure in a result named `AzStackHci_Hardware_Processor` (display name **Processor Properties**) that covers all machines. Its detail names each machine and processor value that failed, for example:
+Newer versions of the Environment Checker, such as version 10.2605, report the processor part of this failure in one result named `AzStackHci_Hardware_Processor` (display name **Processor Properties**) that covers all machines. Its detail names each machine and processor value that failed, for example:
 
 ```text
 - Node01
-  - Processor property VMMonitorModeExtensions value False. Expected True (Virtualization Support)
-  - Processor property VirtualizationFirmwareEnabled value False. Expected True (Virtualization Support)
+  - Processor property 'VMMonitorModeExtensions' value 'False'. Expected 'True' (Virtualization Support) (2 instances)
+  - Processor property 'VirtualizationFirmwareEnabled' value 'False'. Expected 'True' (Virtualization Support) (2 instances)
 ```
 
-A Secure Boot failure in the same task is reported as `AzStackHci_Hardware_SecureBoot`, or in earlier versions as `AzStackHci_Hardware_Test_Secure_Boot` for each machine, with a detail line such as `SecureBoot is False on Node01. Expected True.` Earlier versions put the values in quotes, for example `SecureBoot is 'False' on Node01. Expected 'True'.`
+The number in `(2 instances)` counts the processors of that machine that report the value. A Secure Boot failure in the same task is reported as `AzStackHci_Hardware_SecureBoot`, or in older versions as `AzStackHci_Hardware_Test_Secure_Boot` for each machine, with a detail line that starts with `SecureBoot is 'False' on Node01. Expected 'True'.` From version 10.2610, the detail lines show the values without quotes, for example `SecureBoot is False on Node01. Expected True.`
 
 ## At a glance
 
 | Question | Answer |
 | --- | --- |
-| Applies to | Azure Local deployments, version 23H2 and later. The test names and messages in this article come from Environment Checker version 10.2701. |
+| Applies to | Azure Local deployments, version 23H2 and later. The result names and detail lines in this article come from Environment Checker version 10.2605; other versions can differ, as [Symptoms](#symptoms) describes. |
 | What's blocked? | Deployment. The task fails on the **Validation** tab, before the deployment creates the cluster, so the machines don't host any cluster workloads yet. |
 | Severity | Critical. The hardware check blocks deployment until every machine passes. |
 | Likely cause | Processor virtualization (Intel VT or AMD-V) or Secure Boot is turned off in the firmware (BIOS or UEFI) of one or more machines. |
 | Who fixes it | The server administrator, with access to each machine's firmware setup or its baseboard management controller (BMC), or the hardware vendor. It isn't a network or Azure setting. |
-| What it takes | Three read-only checks on each machine, a firmware change and a restart on each machine that needs it, then the validation again. The portal validation takes about 15 minutes for one or two machines. |
+| What it takes | Three read-only checks on each machine, a firmware change and a restart on each machine that needs it, then the validation again in the Azure portal. |
 
 # Where this failure appears
 
@@ -76,7 +76,7 @@ A Secure Boot failure in the same task is reported as `AzStackHci_Hardware_Secur
 | Windows Admin Center (standalone) | absent | Not characterized. |
 | Windows Admin Center in the Azure portal | absent | Not characterized. |
 
-To read the newest hardware results from the event log on the machine that ran the check, run this read-only block. It finds the processor and Secure Boot results under the names of earlier versions, which report each machine and processor value separately (such as `AzStackHci_Hardware_Test_Processor_Instance_Property_VMMonitorModeExtensions` and `AzStackHci_Hardware_Test_Secure_Boot`), and under the names of later versions (`AzStackHci_Hardware_Processor` and `AzStackHci_Hardware_SecureBoot`). It shows only the newest run:
+To read the newest hardware results from the event log on the machine that ran the check, run this read-only block. It finds the processor and Secure Boot results under the names of earlier versions, which report each machine and processor value separately (such as `AzStackHci_Hardware_Test_Processor_Instance_Property_VMMonitorModeExtensions` and `AzStackHci_Hardware_Test_Secure_Boot`), and under the names of later versions (`AzStackHci_Hardware_Processor` and `AzStackHci_Hardware_SecureBoot`). It shows only the newest run of the deployment's validation task:
 ```Powershell
 & {
     $results = @(Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath '*[System[(EventID=17205)]]' -MaxEvents 5000 -ErrorAction SilentlyContinue -ErrorVariable readErrors |
@@ -84,13 +84,15 @@ To read the newest hardware results from the event log on the machine that ran t
         ForEach-Object {
             $record = $_
             try { $result = $record.Message | ConvertFrom-Json } catch { return }
-            if ($result.Name -like 'AzStackHci_Hardware_*Processor*' -or $result.Name -like 'AzStackHci_Hardware_*Secure*Boot*') {
+            if (($result.Name -like 'AzStackHci_Hardware_*Processor*' -or $result.Name -like 'AzStackHci_Hardware_*Secure*Boot*') -and "$($result.HealthCheckSource)" -like 'Deployment*') {
                 [pscustomobject]@{ Time = $record.TimeCreated; Run = "$($result.HealthCheckSource)"; Name = $result.Name; Machine = $result.TargetResourceName; Status = "$($result.AdditionalData.Status)"; Detail = $result.AdditionalData.Detail }
             }
         })
-    foreach ($readError in $readErrors) { Write-Output "Get-WinEvent: $($readError.Exception.Message)" }
+    $readFailed = @($readErrors | Where-Object { $_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*' -and $_.FullyQualifiedErrorId -notlike 'NoMatchingLogsFound*' })
+    foreach ($readError in $readFailed) { Write-Output "EVENT_LOG_READ_ERROR: $($readError.Exception.Message)" }
+    if ($readFailed.Count -gt 0) { return }
     if ($results.Count -eq 0) {
-        Write-Output "HARDWARE_RESULTS_NOT_FOUND: The event log on this machine has no processor or Secure Boot results. Run this block on the machine that ran the validation."
+        Write-Output "HARDWARE_RESULTS_NOT_FOUND: The event log on this machine has no processor or Secure Boot results of a deployment validation. Run this block on the machine that ran the validation."
         return
     }
     $run = $results[0].Run
@@ -100,7 +102,7 @@ To read the newest hardware results from the event log on the machine that ran t
     $notPassed | Format-List Time, Name, Machine, Status, Detail
 }
 ```
-`NEWEST_HARDWARE_RUN` names the newest run and counts its results. A run ID that starts with `Deployment` comes from the deployment's validation task; one that starts with `Manual\` comes from a run that someone started on the machine, such as [Step 6](#step-6-check-the-hardware-tests-on-the-machine). The results of that run that didn't pass follow; a failed result shows `Status : FAILURE` and detail lines like the ones in [Symptoms](#symptoms). `HARDWARE_RESULTS_NOT_FOUND` means that the check didn't run on this machine; run the block on the other machines.
+`NEWEST_HARDWARE_RUN` names the newest run of the deployment's validation task, whose run ID starts with `Deployment`, and counts its results. The block leaves out runs of other operations, such as a run that someone started on the machine in [Step 6](#step-6-check-the-hardware-tests-on-the-machine), whose run ID starts with `Manual\`. The results of the run that didn't pass follow; a failed result shows `Status : FAILURE` and detail lines like the ones in [Symptoms](#symptoms). `HARDWARE_RESULTS_NOT_FOUND` means that the deployment's validation didn't write its results on this machine; run the block on the other machines. `EVENT_LOG_READ_ERROR` means that the block couldn't read the event log, so it shows no results; open PowerShell with **Run as administrator** and run the block again.
 
 # Issue Validation
 To confirm the scenario that you are encountering is the issue documented in this article, run the three read-only checks below on each machine (node) in the deployment. Open Windows PowerShell 5.1 with **Run as administrator** (`Confirm-SecureBootUEFI` needs administrator rights), and paste each block as a whole. The checks change nothing on the machine. Checks 2 and 3 read the same values as the hardware check. Each block ends with a result line in capital letters, such as `SECURE_BOOT_ON`. If a block prints an error and no result line, make sure that the session runs as administrator and run the block again. If the error stays, go to [Escalation](#escalation).
@@ -198,11 +200,11 @@ The test checks every machine as soon as the hypervisor isn't running on one of 
 
 ```text
 - Node01
-  - Processor property VirtualizationFirmwareEnabled value False. Expected True (Virtualization Support)
+  - Processor property 'VirtualizationFirmwareEnabled' value 'False'. Expected 'True' (Virtualization Support) (2 instances)
 - Node02
-  - Processor property VMMonitorModeExtensions value False. Expected True (Virtualization Support)
-  - Processor property SecondLevelAddressTranslationExtensions value False. Expected True (Virtualization Support)
-  - Processor property VirtualizationFirmwareEnabled value False. Expected True (Virtualization Support)
+  - Processor property 'VMMonitorModeExtensions' value 'False'. Expected 'True' (Virtualization Support) (2 instances)
+  - Processor property 'SecondLevelAddressTranslationExtensions' value 'False'. Expected 'True' (Virtualization Support) (2 instances)
+  - Processor property 'VirtualizationFirmwareEnabled' value 'False'. Expected 'True' (Virtualization Support) (2 instances)
 ```
 
 Work on the machines where the hypervisor isn't running:
@@ -252,7 +254,7 @@ else {
 ```
 `BITLOCKER_NOT_INSTALLED` means that the BitLocker feature isn't installed; Windows Server doesn't install it by default. Before deployment, BitLocker is usually off, because the deployment turns it on later. `BITLOCKER_SUSPENDED` means that the drive is encrypted but protection is already suspended, so a firmware change doesn't start recovery; Step 5 turns protection back on when you're done. If the block prints an error or `BITLOCKER_UNKNOWN`, stop and find out the drive's BitLocker state before you go on. Run the next block only if the check printed `BITLOCKER_ON`, and only after you have the drive's recovery key. It suspends protection until you resume it in Step 5:
 
-**Changes:** Suspends BitLocker protection of the operating system drive. The drive stays encrypted, but the key is available in the clear and Windows doesn't check the startup measurements until you resume protection in Step 5.
+**Changes:** Suspends BitLocker protection of this machine's operating system drive. The drive stays encrypted, but the key is available in the clear and Windows doesn't check the startup measurements until you resume protection in Step 5.
 ```Powershell
 Suspend-BitLocker -MountPoint $env:SystemDrive -RebootCount 0
 ```
@@ -303,7 +305,7 @@ Expected result: `FIRMWARE_SETTINGS_ON`. If it prints `Processor virtualization 
 ## Step 5: Resume BitLocker and check it
 Do this step on each machine where Step 1 printed `BITLOCKER_SUSPENDED`, or printed `BITLOCKER_ON` and you suspended BitLocker, as soon as the machine starts with the firmware settings that you keep. Also do it when you stop early: when the check in Step 4 still fails, after you return a setting to its earlier value, or before you wait for your hardware vendor. Skip it where Step 1 printed `BITLOCKER_OFF` or `BITLOCKER_NOT_INSTALLED`.
 
-**Changes:** Turns BitLocker protection of the operating system drive back on, sealed to the firmware settings that the machine started with.
+**Changes:** Turns BitLocker protection of this machine's operating system drive back on, sealed to the firmware settings that the machine started with.
 ```Powershell
 Resume-BitLocker -MountPoint $env:SystemDrive
 ```
@@ -324,7 +326,9 @@ Expected result: `BITLOCKER_PROTECTION_ON`. If `Resume-BitLocker` reports an err
 If protection has to stay suspended for now, for example because your hardware vendor will change the firmware again, tell the vendor or Microsoft Support that it's suspended, and do this step when that work is done.
 
 ## Step 6: Check the hardware tests on the machine
-If the Environment Checker module is on the machine (it ships with Azure Local), run the same two tests that the task runs. This run changes no settings; it writes its report under `$HOME\.AzStackHci` and its results to the event log. It checks only this machine; the portal validation in Step 7 checks all machines together.
+If the Environment Checker module is on the machine (it ships with Azure Local), run the same two tests that the task runs. It checks only this machine; the portal validation in Step 7 checks all machines together.
+
+**Changes:** Writes the Environment Checker report files under `$HOME\.AzStackHci` and the results to the event log of this machine. It changes no settings.
 ```Powershell
 if (Get-Command Invoke-AzStackHciHardwareValidation -ErrorAction SilentlyContinue) {
     $results = @(Invoke-AzStackHciHardwareValidation -Include Test-Processor, Test-SecureBoot -PassThru)
@@ -351,7 +355,7 @@ Expected result: `HARDWARE_TESTS_PASSED`. The output can list `AzStackHci_Hardwa
 ## Step 7: Retry the validation in the Azure portal
 Before you retry, record the time on the machine that ran the validation, so that the check in Step 8 counts only the results of the retry. That's the machine where the event log block in [Where this failure appears](#where-this-failure-appears) found the failed results. If you don't know which machine ran the validation, record the time on every machine, and run the check in Step 8 on every machine.
 
-**Changes:** Writes the current time to a small file in your TEMP folder.
+**Changes:** Writes the current time to a small file in your TEMP folder on this machine.
 ```Powershell
 $startFile = Join-Path $env:TEMP 'AzStackHci-hardware-retry-start.txt'
 [DateTime]::UtcNow.ToString('o') | Set-Content -Path $startFile -Encoding ASCII
@@ -378,14 +382,14 @@ When the **Azure Stack HCI hardware** task has finished, run this read-only chec
             $record = $_
             try { $result = $record.Message | ConvertFrom-Json } catch { return }
             $kind = if ($result.Name -like 'AzStackHci_Hardware_*Processor*') { 'PROCESSOR' } elseif ($result.Name -like 'AzStackHci_Hardware_*Secure*Boot*') { 'SECURE_BOOT' }
-            if ($kind -and "$($result.HealthCheckSource)" -notlike 'Manual\*') {
+            if ($kind -and "$($result.HealthCheckSource)" -like 'Deployment*') {
                 $severity = switch ("$($result.Severity)") { '2' { 'CRITICAL' } '1' { 'WARNING' } default { "$($result.Severity)" } }
                 [pscustomobject]@{ Kind = $kind; Run = "$($result.HealthCheckSource)"; Name = $result.Name; Machine = $result.TargetResourceName; Severity = $severity; Status = "$($result.AdditionalData.Status)"; Detail = $result.AdditionalData.Detail }
             }
         })
-    foreach ($readError in $readErrors) {
-        if ($readError.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { Write-Output "Get-WinEvent: $($readError.Exception.Message)" }
-    }
+    $readFailed = @($readErrors | Where-Object { $_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*' -and $_.FullyQualifiedErrorId -notlike 'NoMatchingLogsFound*' })
+    foreach ($readError in $readFailed) { Write-Output "EVENT_LOG_READ_ERROR: $($readError.Exception.Message)" }
+    if ($readFailed.Count -gt 0) { return }
     if ($results.Count -gt 0) {
         $run = $results[0].Run
         $results = @($results | Where-Object { $_.Run -eq $run })
@@ -410,12 +414,13 @@ When the **Azure Stack HCI hardware** task has finished, run this read-only chec
     foreach ($result in $failed) { Write-Output ("{0} ({1}) {2} {3}: {4}" -f $result.Status, $result.Severity, $result.Name, $result.Machine, $result.Detail) }
 }
 ```
-Expected result: `RETRY_HARDWARE_PASSED`, after a line with the run ID of the retry, which starts with `Deployment`. The check counts only results that are newer than the time recorded in Step 7, and it leaves out runs that someone started on the machine, such as Step 6 (their run ID starts with `Manual\`).
+Expected result: `RETRY_HARDWARE_PASSED`, after a line with the run ID of the retry, which starts with `Deployment`. The check counts only results that are newer than the time recorded in Step 7 and whose run ID starts with `Deployment`. It leaves out runs of other operations, such as the run in Step 6, whose run ID starts with `Manual\`.
 
 - `RETRY_HARDWARE_FAILED`: the lines after it name each processor or Secure Boot result of the retry that didn't pass, with its severity. Run the checks in [Issue Validation](#issue-validation) on every machine; if you need to change firmware again, start again at Step 1.
 - `RETRY_RESULT_PENDING`: the retry hasn't written its processor and Secure Boot results on this machine yet. Wait until the task has finished, and run the check again. If the check still prints `RETRY_RESULT_PENDING`, run it on the other machines where you recorded the time.
 - `RETRY_RESULT_INCOMPLETE`: the run of the retry has no processor result or no Secure Boot result; the line `PROCESSOR_RESULT_MISSING` or `SECURE_BOOT_RESULT_MISSING` says which. In virtual machines, for example, the task doesn't run the processor test. Check the result of the task in the portal.
 - `RETRY_START_NOT_RECORDED`: there's no recorded time on this machine. Record it with the block in Step 7 before the next retry.
+- `EVENT_LOG_READ_ERROR`: the check couldn't read the event log, so it can't tell the result. Open PowerShell with **Run as administrator** and run the check again.
 
 If the task fails again, run the checks in [Issue Validation](#issue-validation) on every machine and go to [Escalation](#escalation).
 
