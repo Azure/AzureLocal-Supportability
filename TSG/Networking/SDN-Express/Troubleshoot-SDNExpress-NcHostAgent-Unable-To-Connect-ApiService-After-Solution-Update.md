@@ -125,6 +125,9 @@ If the deployment user is not listed as local administrators, add them:
 
 **Changes:** adds the deployment user to the local Administrators group on each NC VM you name. Nothing else changes. To undo it, run `Remove-LocalGroupMember` with the same group and member.
 
+> [!WARNING]
+> The deployment user gets full local administrative control of each NC VM you name, and keeps it until you remove it from the group. Have the owner of the NC VMs approve this change before you run the command.
+
 ```powershell
 # Replace <DOMAIN\DEPLOY_USER> with your deployment user account identified
 Invoke-Command -ComputerName 'NC1','NC2','NC3' -ScriptBlock {
