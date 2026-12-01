@@ -32,9 +32,9 @@ The rule stops Cluster-Aware Updating (CAU) from starting the update installer o
 
 In short:
 
-1. On the node that the error names, look for Defender event ID 1121 for this rule, as described in [Issue Validation](#issue-validation).
+1. On the node that the error names, check whether Defender blocked the update installer during the failed update run, as described in [Issue Validation](#issue-validation).
 2. Find your Azure Local version and follow its steps in [Mitigation Details](#mitigation-details).
-3. When no node shows the rule in Block mode, resume the update.
+3. Resume the update only when the check in step 1 of [Version 2610 and later](#version-2610-and-later) prints `NO-BLOCK`.
 
 ## Symptoms
 
@@ -50,9 +50,9 @@ In the Azure portal, **Azure Update Manager** > **History** lists the update as 
 
 | Surface | Status | Evidence |
 | --- | --- | --- |
-| PowerShell on an Azure Local node | shown | The command in [Issue Validation](#issue-validation) returns event ID 1121 with rule ID `D1E49AAC-8F56-4280-B9BA-993A6D77406C`. The check in step 1 of [Version 2610 and later](#version-2610-and-later) shows `Block (1)` in the RuleAction field for each affected node. |
+| PowerShell on an Azure Local node | shown | The script in [Issue Validation](#issue-validation) lists event ID 1121 for rule ID `D1E49AAC-8F56-4280-B9BA-993A6D77406C` during the failed update run and prints `BLOCKED-DURING-FAILED-RUN`. The check in step 1 of [Version 2610 and later](#version-2610-and-later) shows `Block (1)` in the RuleAction field for each affected node and prints `BLOCK-SET` with their names. |
 | Azure portal | shown | **Azure Update Manager** > **History** lists the update as **Failed to update**, and **View details** on the error shows the message from [Symptoms](#symptoms). |
-| Windows event logs | shown | Event Viewer > Applications and Services Logs > Microsoft > Windows > Windows Defender > Operational, event ID 1121 (Warning) on the node that failed to update, with `ID: D1E49AAC-8F56-4280-B9BA-993A6D77406C`, `Process Name: C:\Windows\System32\wbem\WmiPrvSE.exe`, and a `Target Commandline` that runs `InstallMsuFiles.ps1`. In Audit mode, the same rule logs event ID 1122 instead. |
+| Windows event logs | shown | Event Viewer > Applications and Services Logs > Microsoft > Windows > Windows Defender > Operational, event ID 1121 (Warning) on the node that failed to update, logged during the failed update run, with `ID: D1E49AAC-8F56-4280-B9BA-993A6D77406C`, `Process Name: C:\Windows\System32\wbem\WmiPrvSE.exe`, and a `Target Commandline` that runs `InstallMsuFiles.ps1`. In Audit mode, the same rule logs event ID 1122 instead. |
 | Cluster logs (`Get-ClusterLog`) | absent | Not characterized. |
 | Windows Failover Cluster Manager | absent | Not characterized. |
 | Windows Admin Center (standalone host) | absent | Not characterized. |
@@ -87,19 +87,138 @@ You can use this Powershell command to check:
 Get-WinEvent -LogName "Microsoft-Windows-Windows Defender/Operational" -FilterXPath "*[System[(EventID=1121)]]" -MaxEvents 5 | Format-List
 ```
 
-The command only reads the log. Read the result like this:
+The command only reads the log. Use it to see what the events look like, not to decide: it lists only the five newest event ID 1121 entries, for every attack surface reduction rule and from any time. An event for this rule can come from an earlier update attempt, and newer events for other rules can push the one that matters out of the list.
 
-- **An event shows `ID: D1E49AAC-8F56-4280-B9BA-993A6D77406C`, `Process Name: C:\Windows\System32\wbem\WmiPrvSE.exe`, and a `Target Commandline` that runs `InstallMsuFiles.ps1`:** Defender blocked the update installer on this node. This is the issue in this article. Continue with [Mitigation Details](#mitigation-details).
-- **The events show only other rule IDs:** Defender logs event ID 1121 for every attack surface reduction rule that blocks something, so these events are for other rules. The command lists only the five newest events, so a larger `-MaxEvents` value also lists older ones.
-- **`No events were found that match the specified selection criteria.`:** No attack surface reduction rule has blocked anything on this node since the oldest event in the log. The log overwrites its oldest events when it's full, so this result rules out the issue only if the log still goes back to the failed update attempt. Check that with the next command.
-
-To see how far back the log goes, run this command on the same node. It prints the time of the oldest event in the log:
+To decide, run this script on the same node. It only reads. It finds the newest failed update run and its start and end times, reads every event ID 1121 for this rule without a count limit, and checks that the log goes back to the start of the run. It counts an event as during the run when it's no more than five minutes outside the run, to allow for clock differences between nodes. [Understand update phases of Azure Local](https://learn.microsoft.com/azure/azure-local/update/update-phases-23h2#installation-phase) describes the update run and the times that it records.
 
 ```powershell
-(Get-WinEvent -LogName "Microsoft-Windows-Windows Defender/Operational" -MaxEvents 1 -Oldest).TimeCreated
+& {
+    $runs = @(); $run = $null; $startUtc = $null; $endUtc = $null; $from = $null; $to = $null; $named = @()
+    $records = @(); $ruleEvents = @(); $unread = 0; $during = @(); $before = @(); $after = @(); $oldest = $null
+    $ruleId = 'D1E49AAC-8F56-4280-B9BA-993A6D77406C'
+    $logName = 'Microsoft-Windows-Windows Defender/Operational'
+    function ConvertTo-UtcTime($time) {
+        if ($null -eq $time) { return $null }
+        if ($time.Kind -eq [DateTimeKind]::Local) { return $time.ToUniversalTime() }
+        return [DateTime]::SpecifyKind($time, [DateTimeKind]::Utc)
+    }
+    function Get-StepMessage($step) {
+        if ($null -eq $step) { return }
+        $step.ErrorMessage
+        $step.AggregatedErrorMessages
+        foreach ($child in @($step.Steps | Where-Object { $_ })) { Get-StepMessage $child }
+    }
+    try {
+        $runs = @(Get-SolutionUpdate -ErrorAction Stop | Where-Object { "$($_.State)" -eq 'InstallationFailed' } |
+            Get-SolutionUpdateRun -ErrorAction Stop | Where-Object { "$($_.State)" -eq 'Failed' } |
+            Sort-Object -Property TimeStarted -Descending)
+    }
+    catch {
+        Write-Output "CHECK-INCOMPLETE: the update runs could not be read: $($_.Exception.Message)"
+        return
+    }
+    if ($runs.Count -eq 0) {
+        Write-Output 'NO-FAILED-RUN'
+        return
+    }
+    $run = $runs[0]
+    $startUtc = ConvertTo-UtcTime $run.Progress.StartTimeUtc
+    if ($null -eq $startUtc) { $startUtc = ConvertTo-UtcTime $run.TimeStarted }
+    if ($null -eq $startUtc) {
+        Write-Output 'CHECK-INCOMPLETE: the failed update run has no start time.'
+        return
+    }
+    $endUtc = ConvertTo-UtcTime $run.Progress.EndTimeUtc
+    if ($null -eq $endUtc) { $endUtc = ConvertTo-UtcTime $run.Progress.LastUpdatedTimeUtc }
+    if ($null -eq $endUtc -or $endUtc -lt $startUtc) { $endUtc = [DateTime]::UtcNow }
+    $from = $startUtc.AddMinutes(-5)
+    $to = $endUtc.AddMinutes(5)
+    Write-Output ('Failed update run, UTC: {0:yyyy-MM-dd HH:mm:ss} to {1:yyyy-MM-dd HH:mm:ss}' -f $startUtc, $endUtc)
+    $named = @(Get-StepMessage $run.Progress | ForEach-Object { [regex]::Matches([string]$_, "The node '([^']+)' failed to update") } |
+        ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+    if ($named.Count -eq 0) {
+        Write-Output 'The failed run does not name a node. Run this script on the node that the error names.'
+    }
+    elseif (-not ($named | Where-Object { ($_ -split '\.')[0] -eq $env:COMPUTERNAME })) {
+        Write-Output "WRONG-NODE: the failed run names $($named -join ', '), not this node. Run this script there."
+        return
+    }
+    else {
+        Write-Output "Nodes that the failed run names: $($named -join ', ')"
+    }
+    try {
+        $records = @(Get-WinEvent -LogName $logName -FilterXPath '*[System[(EventID=1121)]]' -ErrorAction Stop)
+    }
+    catch {
+        if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') {
+            Write-Output "CHECK-INCOMPLETE: the event log search failed: $($_.Exception.Message)"
+            return
+        }
+        $records = @()
+    }
+    $ruleEvents = @(foreach ($record in $records) {
+        try {
+            $data = @{}
+            foreach ($item in ([xml]$record.ToXml()).Event.EventData.Data) { $data[$item.GetAttribute('Name')] = $item.InnerText }
+            $time = $record.TimeCreated.ToUniversalTime()
+        }
+        catch {
+            $unread++
+            continue
+        }
+        if ($data['ID'] -eq $ruleId) {
+            $when = if ($time -lt $from) { 'before the run' } elseif ($time -gt $to) { 'after the run' } else { 'during the run' }
+            [pscustomobject]@{ TimeUtc = $time; When = $when; TargetCommandline = $data['Target Commandline'] }
+        }
+    })
+    $during = @($ruleEvents | Where-Object { $_.When -eq 'during the run' })
+    $before = @($ruleEvents | Where-Object { $_.When -eq 'before the run' })
+    $after = @($ruleEvents | Where-Object { $_.When -eq 'after the run' })
+    Write-Output ('Events for this rule: {0} during the run, {1} before it, {2} after it.' -f $during.Count, $before.Count, $after.Count)
+    foreach ($entry in @($ruleEvents | Sort-Object -Property TimeUtc)) {
+        Write-Output ('Blocked at {0:yyyy-MM-dd HH:mm:ss} UTC, {1}: {2}' -f $entry.TimeUtc, $entry.When, $entry.TargetCommandline)
+    }
+    if (@($during | Where-Object { $_.TargetCommandline -like '*InstallMsuFiles.ps1*' }).Count -gt 0) {
+        Write-Output 'BLOCKED-DURING-FAILED-RUN'
+        return
+    }
+    if ($during.Count -gt 0) {
+        Write-Output 'OTHER-BLOCK-DURING-FAILED-RUN'
+        return
+    }
+    if ($unread -gt 0) {
+        Write-Output "CHECK-INCOMPLETE: $unread event ID 1121 entries could not be read."
+        return
+    }
+    try {
+        $oldest = (Get-WinEvent -LogName $logName -MaxEvents 1 -Oldest -ErrorAction Stop).TimeCreated.ToUniversalTime()
+    }
+    catch {
+        if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') {
+            Write-Output 'LOG-DOES-NOT-COVER-RUN'
+            return
+        }
+        Write-Output "CHECK-INCOMPLETE: the oldest event in the log could not be read: $($_.Exception.Message)"
+        return
+    }
+    Write-Output ('Oldest event in the log, UTC: {0:yyyy-MM-dd HH:mm:ss}' -f $oldest)
+    if ($oldest -gt $from) {
+        Write-Output 'LOG-DOES-NOT-COVER-RUN'
+        return
+    }
+    Write-Output 'NOT-BLOCKED-DURING-FAILED-RUN'
+}
 ```
 
-If the oldest event is older than the failed update attempt, this issue didn't cause the failure. Search for the full error message as described in [Troubleshoot solution updates for Azure Local](https://learn.microsoft.com/azure/azure-local/update/update-troubleshooting-23h2#searching-for-known-issues-in-github). If the oldest event is newer, the log no longer covers the failure. Read the rule on every node with the check in step 1 of [Version 2610 and later](#version-2610-and-later) instead. It only reads settings, and it also runs on version 2609 and earlier. A node that shows `Block (1)` blocks the update installer.
+The script prints the start and end of the failed run, a `Blocked at` line with the time and command line of each event for this rule, and its result on the last line. Read the result like this:
+
+- `BLOCKED-DURING-FAILED-RUN`: Defender blocked `InstallMsuFiles.ps1` on this node during the failed run. This is the issue in this article. Continue with [Mitigation Details](#mitigation-details).
+- `OTHER-BLOCK-DURING-FAILED-RUN`: during the failed run, the rule blocked a process on this node that isn't `InstallMsuFiles.ps1`; its `Blocked at` line shows the command line. The rule can still be part of this failure, but this article doesn't cover that case. Don't change the rule because of this result alone: contact Microsoft Support with the output of the script and the full error message.
+- `NOT-BLOCKED-DURING-FAILED-RUN`: the search finished, the log goes back to the start of the run, and the rule blocked nothing on this node during the run, so it didn't cause the failure on this node. If the script lists more than one node that the failed run names, run it on each of them. If none of them shows a block, search for the full error message as described in [Troubleshoot solution updates for Azure Local](https://learn.microsoft.com/azure/azure-local/update/update-troubleshooting-23h2#searching-for-known-issues-in-github). Events that the script lists before or after the run don't explain this failure: they come from an earlier attempt or from later activity, so don't change the rule because of them. Before you resume the update, run the check in step 1 of [Version 2610 and later](#version-2610-and-later), because a node that still has the rule in Block mode blocks the next attempt.
+- `LOG-DOES-NOT-COVER-RUN`: the log doesn't go back to the start of the run, so it can't show whether the rule blocked the installer during it. Read the rule on every node with the check in step 1 of [Version 2610 and later](#version-2610-and-later) instead. It only reads settings, and it also runs on version 2609 and earlier. If it prints `BLOCK-SET`, the rule is set to Block on the nodes that it names: continue with [Mitigation Details](#mitigation-details). If it prints `NO-BLOCK`, the rule doesn't block the installer now: search for the full error message as described above. For any other result, follow the guidance in that step.
+- `WRONG-NODE`: the failed run names a different node. Run the script on the node that it names.
+- `NO-FAILED-RUN`: no update is in the failed state, for example because the update was resumed after it failed. Read the rule on every node with the check in step 1 of [Version 2610 and later](#version-2610-and-later) instead.
+- `CHECK-INCOMPLETE`: the script couldn't finish, and the rest of the line says why. Don't decide from it: fix what the line names and run the script again. If it keeps printing the same line, contact Microsoft Support with the output of the script.
 
 ## Cause
 A Windows Defender attack surface reduction rule named: **Block Process Creations originating from PSExec & WMI commands** has been enabled and set to Block (value 1).  It has a rule ID: D1E49AAC-8F56-4280-B9BA-993A6D77406C .
@@ -121,7 +240,7 @@ Get-SolutionUpdateEnvironment | Format-Table State, CurrentVersion
 - Version 2609 and earlier: follow [Version 2609 and earlier](#version-2609-and-earlier).
 - Version 2610 and later: follow [Version 2610 and later](#version-2610-and-later).
 
-Both paths end when you resume the update. A resumed update continues like any solution update and updates one machine at a time, so plan it for your usual update window.
+Both paths end when you resume the update, which acts on the whole cluster: it continues like any solution update and updates one machine at a time, so plan it for your usual update window.
 
 ### Version 2609 and earlier
 
@@ -140,9 +259,9 @@ The command prints a line such as `Processed 1 out of 1 settings.`, and it can a
 
 2. There are other places that this rule can be enabled, such as [Group policy (GP)](https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#group-policy "https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#group-policy"), [Mobile Device Management (MDM)](https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#mdm "https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#mdm"), and [Microsoft Configuration Manager](https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#microsoft-configuration-manager "https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#microsoft-configuration-manager").  You may need to explore these configurations and modify the rule there as well to avoid them overwriting the Azure Local security baseline setting configured in step 1.
 
-3. After you change every node, and any source from step 2, run the check in step 1 of [Version 2610 and later](#version-2610-and-later). It only reads settings, and it also runs on these versions. Confirm that no node shows `Block (1)` and that GroupPolicy doesn't name a GPO that sets `1`. `Audit (2)` is the expected value; `Not configured` doesn't block the installer either. You can then [resume the update](https://learn.microsoft.com/azure/azure-local/update/update-via-powershell-23h2#step-7-resume-the-update-if-needed).
+3. After you change every node, and any source from step 2, run the check in step 1 of [Version 2610 and later](#version-2610-and-later). It only reads settings, and it also runs on these versions. Continue only when it prints `NO-BLOCK`, which means that it read every node and its Group Policy, and that no node shows `Block (1)` or a GPO that sets `1`. `Audit (2)` is the expected value; `Not configured` doesn't block the installer either. You can then [resume the update](https://learn.microsoft.com/azure/azure-local/update/update-via-powershell-23h2#step-7-resume-the-update-if-needed).
 
-    If a node still shows `Block (1)`, or GroupPolicy names a GPO that sets `1`, stop and don't resume the update. A source from step 2 still sets Block on that node. If no such source applies to the node, contact Microsoft Support with the output of the check.
+    If the check prints `BLOCK-SET`, stop and don't resume the update. A source from step 2 still sets Block on the nodes that it names. If no such source applies to a node, contact Microsoft Support with the output of the check. For `POLICY-NOT-READ` or `NODE-NOT-CHECKED`, follow step 1 of [Version 2610 and later](#version-2610-and-later).
 
 ### Version 2610 and later
 
@@ -151,57 +270,76 @@ Starting with version 2610, this rule is one of the [settings you can't customiz
 1. Check the rule on every node: the value Defender applies, whether [drift control](https://learn.microsoft.com/azure/azure-local/concepts/security-features) is on, and whether a Group Policy object (GPO) sets the rule. Run this from one node. It only reads settings:
 
 ```powershell
-$ruleId = 'd1e49aac-8f56-4280-b9ba-993a6d77406c'
-$nodes = (Get-ClusterNode).Name
-Invoke-Command -ComputerName $nodes -ArgumentList $ruleId -ScriptBlock {
-    param($ruleId)
-    $pref = Get-MpPreference -ErrorAction Stop
-    $ids = @($pref.AttackSurfaceReductionRules_Ids)
-    $actions = @($pref.AttackSurfaceReductionRules_Actions)
-    $action = 'Not configured'
-    for ($i = 0; $i -lt $ids.Count; $i++) {
-        if ($ids[$i] -eq $ruleId) {
-            switch ([int]$actions[$i]) {
-                0 { $action = 'Disabled (0)' }
-                1 { $action = 'Block (1)' }
-                2 { $action = 'Audit (2)' }
-                6 { $action = 'Warn (6)' }
-                default { $action = "Other ($($actions[$i]))" }
+& {
+    $nodes = @(); $results = @(); $checked = @(); $notChecked = @(); $blockSet = @(); $notRead = @()
+    $ruleId = 'd1e49aac-8f56-4280-b9ba-993a6d77406c'
+    $nodes = @((Get-ClusterNode -ErrorAction Stop).Name | Where-Object { $_ })
+    if ($nodes.Count -eq 0) {
+        Write-Output 'NODE-NOT-CHECKED: the cluster nodes could not be listed.'
+        return
+    }
+    $results = @(Invoke-Command -ComputerName $nodes -ArgumentList $ruleId -ScriptBlock {
+        param($ruleId)
+        $pref = Get-MpPreference -ErrorAction Stop
+        $ids = @($pref.AttackSurfaceReductionRules_Ids)
+        $actions = @($pref.AttackSurfaceReductionRules_Actions)
+        $action = 'Not configured'
+        for ($i = 0; $i -lt $ids.Count; $i++) {
+            if ($ids[$i] -eq $ruleId) {
+                switch ([int]$actions[$i]) {
+                    0 { $action = 'Disabled (0)' }
+                    1 { $action = 'Block (1)' }
+                    2 { $action = 'Audit (2)' }
+                    6 { $action = 'Warn (6)' }
+                    default { $action = "Other ($($actions[$i]))" }
+                }
             }
         }
-    }
-    try {
-        Import-Module AzureStackOSConfigAgent -ErrorAction Stop 3>$null 4>$null
-        $drift = Get-AzsSecurity -FeatureName DriftControl -Local 3>$null 4>$null
-        $driftControl = if ($null -eq $drift) { 'Unknown' } else { [string]$drift }
-    }
-    catch {
-        $driftControl = "Unknown: $($_.Exception.Message)"
-    }
-    try {
-        $gpoNames = @{}
-        Get-CimInstance -Namespace 'root\rsop\computer' -ClassName 'RSOP_GPO' -ErrorAction Stop | ForEach-Object { $gpoNames[$_.id] = $_.name }
-        $gpoRows = @(Get-CimInstance -Namespace 'root\rsop\computer' -ClassName 'RSOP_RegistryPolicySetting' -Filter "RegistryKey = 'Software\\Policies\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard\\ASR\\Rules'" -ErrorAction Stop |
-            Where-Object { $_.ValueName -eq $ruleId -and $_.Precedence -eq 1 })
-        $groupPolicy = 'None'
-        if ($gpoRows.Count -gt 0) {
-            $groupPolicy = ($gpoRows | ForEach-Object {
-                $name = if ($gpoNames.ContainsKey($_.GPOID)) { $gpoNames[$_.GPOID] } else { $_.GPOID }
-                $value = ([System.Text.Encoding]::Unicode.GetString([byte[]]$_.Value)).Trim([char]0)
-                "$($name): $value"
-            }) -join '; '
+        try {
+            Import-Module AzureStackOSConfigAgent -ErrorAction Stop 3>$null 4>$null
+            $drift = Get-AzsSecurity -FeatureName DriftControl -Local 3>$null 4>$null
+            $driftControl = if ($null -eq $drift) { 'Unknown' } else { [string]$drift }
         }
-    }
-    catch {
-        $groupPolicy = "Unknown: $($_.Exception.Message)"
-    }
-    [pscustomobject]@{ Node = $env:COMPUTERNAME; RuleAction = $action; DriftControl = $driftControl; GroupPolicy = $groupPolicy }
-} | Select-Object Node, RuleAction, DriftControl, GroupPolicy | Format-List
+        catch {
+            $driftControl = "Unknown: $($_.Exception.Message)"
+        }
+        try {
+            $gpoNames = @{}
+            Get-CimInstance -Namespace 'root\rsop\computer' -ClassName 'RSOP_GPO' -ErrorAction Stop | ForEach-Object { $gpoNames[$_.id] = $_.name }
+            if ($gpoNames.Count -eq 0) { throw 'no Group Policy results were found on this node' }
+            $gpoRows = @(Get-CimInstance -Namespace 'root\rsop\computer' -ClassName 'RSOP_RegistryPolicySetting' -Filter "RegistryKey = 'Software\\Policies\\Microsoft\\Windows Defender\\Windows Defender Exploit Guard\\ASR\\Rules'" -ErrorAction Stop |
+                Where-Object { $_.ValueName -eq $ruleId -and $_.Precedence -eq 1 })
+            $groupPolicy = 'None'
+            if ($gpoRows.Count -gt 0) {
+                $groupPolicy = ($gpoRows | ForEach-Object {
+                    $name = if ($gpoNames.ContainsKey($_.GPOID)) { $gpoNames[$_.GPOID] } else { $_.GPOID }
+                    $value = ([System.Text.Encoding]::Unicode.GetString([byte[]]$_.Value)).Trim([char]0)
+                    "$($name): $value"
+                }) -join '; '
+            }
+        }
+        catch {
+            $groupPolicy = "Unknown: $($_.Exception.Message)"
+        }
+        [pscustomobject]@{ Node = $env:COMPUTERNAME; RuleAction = $action; DriftControl = $driftControl; GroupPolicy = $groupPolicy }
+    })
+    $checked = @($results | ForEach-Object { $_.PSComputerName })
+    $notChecked = @($nodes | Where-Object { $checked -notcontains $_ })
+    $blockSet = @($results | Where-Object { $_.RuleAction -eq 'Block (1)' -or $_.GroupPolicy -match ': 1(;|$)' } | ForEach-Object { $_.Node })
+    $notRead = @($results | Where-Object { $_.GroupPolicy -like 'Unknown*' } | ForEach-Object { $_.Node })
+    if ($blockSet.Count -gt 0) { Write-Output "BLOCK-SET: $($blockSet -join ', ')" }
+    if ($notRead.Count -gt 0) { Write-Output "POLICY-NOT-READ: $($notRead -join ', ')" }
+    if ($notChecked.Count -gt 0) { Write-Output "NODE-NOT-CHECKED: $($notChecked -join ', ')" }
+    if ($blockSet.Count + $notRead.Count + $notChecked.Count -eq 0) { Write-Output 'NO-BLOCK' }
+    $results | Select-Object Node, RuleAction, DriftControl, GroupPolicy | Format-List
+}
 ```
 
-The command prints one entry for each node, for example:
+The command prints its result first, and then one entry for each node, for example:
 
 ```text
+BLOCK-SET: NODE01
+
 Node         : NODE01
 RuleAction   : Block (1)
 DriftControl : True
@@ -213,13 +351,16 @@ DriftControl : True
 GroupPolicy  : None
 ```
 
-Check that every node is listed. If `Invoke-Command` can't connect to a node, it shows an error for that node and still checks the others. Fix the connection and run the command again before you continue.
+If the check can't connect to a node or read the Defender settings on it, it shows an error for that node, checks the others, and prints `NODE-NOT-CHECKED` with the name of the node. Fix what the error names and run the command again before you continue.
 
 Read the result like this:
 
-- **RuleAction** is the value Defender applies on the node now. **GroupPolicy** names the GPO that sets this rule on the node and the value it sets, for example `Default Domain Policy: 1`; `None` means no GPO sets it. Settings from MDM, Microsoft Defender for Endpoint and Configuration Manager don't appear in this field, so check those in their own consoles. `Unknown` in either field means the check couldn't read that value on the node; RuleAction is still valid.
+- **RuleAction** is the value Defender applies on the node now. **GroupPolicy** names the GPO that sets this rule on the node and the value it sets, for example `Default Domain Policy: 1`; `None` means no GPO sets it. Settings from MDM, Microsoft Defender for Endpoint and Configuration Manager don't appear in this field, so check those in their own consoles. `Unknown` in either field means the check couldn't read that value on the node; RuleAction is still valid. An `Unknown` GroupPolicy field doesn't show that no GPO sets the rule, so the check reports that node in `POLICY-NOT-READ`.
 - **DriftControl `True`:** Azure Local keeps this rule's baseline value, Audit (2), in the same registry value that Group Policy writes, and drift control writes it back at its next refresh, within 90 minutes. A GPO that sets Block writes it again the next time it applies, so the rule can switch between the two values: a node can show `Audit (2)` while a GPO still sets `1`, and the update can fail on some attempts and not others. Use the GroupPolicy field, not RuleAction alone, to find the nodes a GPO still targets.
 - **DriftControl `False`:** nothing writes the baseline value back. A node that shows `Block (1)` keeps it for as long as the source applies it, so every update attempt fails the same way. After you remove a GPO in step 2, the rule shows `Not configured` instead of `Audit (2)`, because removing the GPO deletes the value and drift control doesn't restore it.
+- **The first lines** sum up all nodes. `BLOCK-SET` names the nodes that show `Block (1)` or where GroupPolicy names a GPO that sets `1`; step 2 fixes them. `POLICY-NOT-READ` names the nodes where GroupPolicy is `Unknown`. `NODE-NOT-CHECKED` names the nodes that the check couldn't reach or read. `NO-BLOCK` means that the check read every node and its Group Policy, and found no Block value and no GPO that sets `1`. Resume the update only after `NO-BLOCK`. If the check prints none of these lines, it stopped before it finished: fix the error that it shows and run it again.
+
+For a node in `POLICY-NOT-READ`, the text after `Unknown:` in its GroupPolicy field is the error from the read. On that node, check that the Group Policy Client service is running (`Get-Service gpsvc`) and that `gpresult /r /scope computer` lists the applied Group Policy objects. Fix what the error names, and then run the check again. Don't resume the update while the GroupPolicy field of a node shows `Unknown`: the check can't show whether a GPO sets Block on that node, and a GPO that does sets it again at its next refresh. If the read keeps failing, contact Microsoft Support with the output of the check.
 
 2. For each node that shows `Block (1)`, or where GroupPolicy names a GPO that sets `1`, remove the Block setting for this rule at the source that sets it: [Group policy (GP)](https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#group-policy), [Mobile Device Management (MDM)](https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#mdm), Microsoft Defender for Endpoint security settings management, or [Microsoft Configuration Manager](https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#microsoft-configuration-manager). If you skip this step, that source applies Block again.
 
@@ -234,11 +375,11 @@ Read the result like this:
 
 If the change reaches devices other than the Azure Local nodes, put back the setting and assignments you recorded for those devices. Don't put Block back on the Azure Local nodes: on version 2610 and later it isn't a supported value for this rule, and it blocks the update installer again.
 
-3. After the change from step 2 reaches the nodes, allow up to 90 minutes for drift control to set the rule back to Audit (value 2). Then run the command from step 1 again and confirm that every node shows `Audit (2)`, and that GroupPolicy no longer names a GPO that sets `1`. On a node where DriftControl is `False`, expect `Not configured` instead of `Audit (2)`; the rule no longer blocks there either. In Audit mode Defender logs event ID 1122 instead of blocking, so new event ID 1121 entries for rule ID D1E49AAC-8F56-4280-B9BA-993A6D77406C should stop. Then [resume the update](https://learn.microsoft.com/azure/azure-local/update/update-via-powershell-23h2#step-7-resume-the-update-if-needed).
+3. After the change from step 2 reaches the nodes, allow up to 90 minutes for drift control to set the rule back to Audit (value 2). Then run the command from step 1 again. Continue only when it prints `NO-BLOCK` and every node shows `Audit (2)`. On a node where DriftControl is `False`, expect `Not configured` instead of `Audit (2)`; the rule no longer blocks there either. In Audit mode Defender logs event ID 1122 instead of blocking, so new event ID 1121 entries for rule ID D1E49AAC-8F56-4280-B9BA-993A6D77406C should stop. Then [resume the update](https://learn.microsoft.com/azure/azure-local/update/update-via-powershell-23h2#step-7-resume-the-update-if-needed).
 
-    If a node still shows `Block (1)`, or GroupPolicy still names a GPO that sets `1`, stop and don't resume the update. A node that still shows Block is usually still in scope of the source from step 2, so check that source again. If the source no longer applies to the node and it still shows Block after 90 minutes, contact Microsoft Support with the output of step 1.
+    If the check prints `BLOCK-SET`, stop and don't resume the update. A node that it names is usually still in scope of the source from step 2, so check that source again. If the source no longer applies to the node and it still shows Block after 90 minutes, contact Microsoft Support with the output of step 1. For `POLICY-NOT-READ` or `NODE-NOT-CHECKED`, follow step 1.
 
-    To return a `Not configured` node to the baseline value, turn drift control back on as described in [Enable drift control](https://learn.microsoft.com/azure/azure-local/manage/manage-secure-baseline#enable-drift-control). Drift control then also sets every other protected setting that changed while it was off back to its baseline value, so agree this with your security team first. You don't need to do it before you resume the update.
+    To return a `Not configured` node to the baseline value, turn drift control back on as described in [Enable drift control](https://learn.microsoft.com/azure/azure-local/manage/manage-secure-baseline#enable-drift-control). Choose the scope there: `-Local` changes only the node where you run it, and `-Cluster` changes every node in the cluster. Drift control then also returns every other protected setting that changed while it was off to its baseline or customized value on those nodes, so agree this with your security team first. You don't need to do it before you resume the update.
 
 ### **Additional Notes**
 More background information on Defender attack surface reduction rules is available [here](https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction "https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction"):
@@ -251,7 +392,7 @@ You can enable attack surface reduction rules by using any of the following meth
 
 
 ### **Other symptoms observed**
-**Note:**  It is not necessary to confirm these other symptoms if you have already confirmed the presence of Microsoft-Windows-Windows Defender event ID 1121 with rule ID: D1E49AAC-8F56-4280-B9BA-993A6D77406C blocking InstallMsuFiles.ps1.  These symptoms are provided here to lead you to check for the Microsoft-Windows-Windows Defender event ID 1121 as the cause of the issue.
+**Note:**  It is not necessary to confirm these other symptoms if you have already confirmed the presence of Microsoft-Windows-Windows Defender event ID 1121 with rule ID: D1E49AAC-8F56-4280-B9BA-993A6D77406C blocking InstallMsuFiles.ps1 during the failed update run.  These symptoms are provided here to lead you to check for the Microsoft-Windows-Windows Defender event ID 1121 as the cause of the issue.
 
 ### 0x80070005 (access denied) errors in CAU debug trace
 
