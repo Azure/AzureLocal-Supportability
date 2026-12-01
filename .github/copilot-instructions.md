@@ -209,10 +209,16 @@ Example:
 running machine in the cluster; it prints `ALL-NODES-UP` when every machine is back in the cluster.
 
 ```powershell
-if (@(Get-ClusterNode | Where-Object { $_.State -ne 'Up' }).Count -eq 0) { 'ALL-NODES-UP' } else { 'NODE-NOT-UP' }
+try {
+    $nodes = @(Get-ClusterNode -ErrorAction Stop)
+} catch {
+    $nodes = @()
+}
+if ($nodes.Count -eq 0) { 'NODE-STATE-UNKNOWN' } elseif (@($nodes | Where-Object { $_.State -ne 'Up' }).Count -eq 0) { 'ALL-NODES-UP' } else { 'NODE-NOT-UP' }
 ```
 
-Continue only when the check prints `ALL-NODES-UP`.
+Continue only when the check prints `ALL-NODES-UP`. `NODE-STATE-UNKNOWN` means the check couldn't
+read the cluster, which isn't evidence that the machines are up.
 ````
 
 ## Link Guidelines
