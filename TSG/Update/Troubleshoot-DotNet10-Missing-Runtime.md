@@ -44,25 +44,30 @@ We have not validated that .NET 8 has the bug, but just in case, the steps inclu
 | --- | --- | --- |
 | PowerShell on an Azure Local node | shown | The [Diagnosis](#diagnosis) check prints `dotnet.exe is missing` or `Required .NET 10 runtime Microsoft.AspNetCore.App is missing` (or `Microsoft.NETCore.App`) under the node's name. On the node, `dotnet --list-runtimes` lists no `Microsoft.NETCore.App 10.0` or no `Microsoft.AspNetCore.App 10.0` line. |
 | Windows event logs | shown | Each time a service that needs the missing runtime tries to start, the .NET host writes an Error to the **Application** log on that node, with source `.NET Runtime` and Event ID **1023**. The message starts with `Description: A .NET application failed.`, names the service's executable on the `Application:` line, and says `You must install or update .NET to run this application.` Its `Framework:` line names the missing runtime and the version the service needs, such as `Framework: 'Microsoft.AspNetCore.App', version '10.0.0' (x64)`, and the message then lists the versions it found. The command after this table lists these events. Service Control Manager entries in the System log were not characterized. |
-| Windows Failover Cluster Manager | shown | Under **Roles**, the `Azure Stack HCI Orchestrator Service Cluster Group` role and its `Azure Stack HCI Orchestrator Service` resource show the same state that `Get-ClusterGroup` returns in the Diagnosis. The orchestrator service needs both .NET 10 runtimes, so it can't come online on a node that is missing one. An online role doesn't show that every node has the runtimes. |
+| Windows Failover Cluster Manager | shown | Under **Roles**, the `Azure Stack HCI Orchestrator Service Cluster Group` role and its `Azure Stack HCI Orchestrator Service` resource show the same state that `Get-ClusterGroup` returns in the Diagnosis. The orchestrator service needs both .NET 10 runtimes, so it can't come online on a node that is missing one. The services of the `Azure Stack HCI Update Service`, `Azure Stack HCI Download Service` and `Azure Stack HCI Cloud Management` resources need both runtimes too, so their roles can fail the same way. An online role doesn't show that every node has the runtimes. |
 | Component / tool log files | not-evident | The failing service writes nothing to its own log files, because the .NET host stops before the service's code runs. Logs of other components that call the service were not characterized. |
-| Azure portal | absent | Not characterized. |
-| Cluster logs (`Get-ClusterLog`) | absent | Not characterized. |
-| Windows Admin Center (standalone host) | absent | Not characterized. |
-| Windows Admin Center in the Azure portal | absent | Not characterized. |
+| Azure portal | not-evident | The Azure Local instance and machine pages don't list a node's .NET runtimes, its services or its Application log, so they can't show which runtime is missing. An update or other operation that needs one of the services above can fail or stop making progress there without naming the runtime. Use the [Diagnosis](#diagnosis) on the nodes, or the **Events** and **Services** tools in Windows Admin Center in the Azure portal, to find the cause. |
+| Cluster logs (`Get-ClusterLog`) | shown | The cluster log records each state change of the cluster resources listed in the Failover Cluster Manager row, such as a resource that goes to `Failed` because its service can't start. It doesn't name the missing runtime, so use the event command after this table for the reason. `ECEAgent` is a node service, not a cluster resource, so the cluster log has no entry for it. |
+| Windows Admin Center (standalone host) | shown | In a connection to a node, the **Events** tool lists the Application log's `.NET Runtime` Event ID 1023 errors described in the event log row, and the **Services** tool shows the state of `ECEAgent` and the other services. Neither tool lists the installed .NET runtimes; use the Diagnosis for that. |
+| Windows Admin Center in the Azure portal | shown | Windows Admin Center in the Azure portal has the same **Events** and **Services** tools, with the same results as the standalone host. It needs the Windows Admin Center extension installed on the cluster. |
 
-To list these events for the last 30 days, run this block on each node:
+To list these events for the last 30 days, run this block from elevated Windows PowerShell on each node:
 
 ```powershell
 & {
+    $events = @()
+    $readError = $null
     try {
-        $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = '.NET Runtime'; Id = 1023; StartTime = (Get-Date).AddDays(-30) } -ErrorAction Stop |
+        # 2592000000 milliseconds is 30 days
+        $events = @(Get-WinEvent -LogName 'Application' -FilterXPath "*[System[Provider[@Name='.NET Runtime'] and (EventID=1023) and TimeCreated[timediff(@SystemTime) <= 2592000000]]]" -ErrorAction Stop |
             Where-Object { $_.Message -like '*You must install*' })
     } catch {
-        if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw }
-        $events = @()
+        # Get-WinEvent reports "no matching events" as an error; any other error means the log couldn't be read
+        if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { $readError = $_.Exception.Message }
     }
-    if ($events.Count -eq 0) {
+    if ($readError) {
+        "READ_ERROR on ${env:COMPUTERNAME}: $readError"
+    } elseif ($events.Count -eq 0) {
         "No .NET Runtime event 1023 for a missing runtime on $env:COMPUTERNAME in the last 30 days."
     } else {
         $events | Select-Object -First 10 -Property TimeCreated, MachineName, Message | Format-List
@@ -70,7 +75,7 @@ To list these events for the last 30 days, run this block on each node:
 }
 ```
 
-Each event shows when it was written, the node and the full message. If the node has no such event in that period, the block says so in one line. If it prints an error instead, it couldn't read the log, so the result says nothing about the events: resolve the error before you rely on this check.
+Each event shows when it was written, the node and the full message. If the node has no such event in that period, the block says so in one line. If it prints `READ_ERROR` and a message, it couldn't read the log, so the result says nothing about the events. This happens, for example, in a session that isn't running as an administrator. Run it again from elevated Windows PowerShell, and resolve the error before you rely on this check.
 
 ## Diagnosis
 
@@ -218,7 +223,7 @@ If `ECEAgent` is stopped on a node or the orchestrator group is offline, start o
 - `ECEAgent`: on the node where it's stopped, run `Start-Service -Name ECEAgent`.
 - HCI Orchestrator: run `Get-ClusterGroup "*HCI Orchestrator*" | Start-ClusterGroup`.
 
-Then rerun the Diagnosis. If you used the event check in [Where this failure appears](#where-this-failure-appears), run it again on each node where you started a service: it should list no event newer than the start. If it prints an error, it couldn't read the log, and the start isn't confirmed. If a component still does not start, stop and contact Microsoft Support.
+Then rerun the Diagnosis. If you used the event check in [Where this failure appears](#where-this-failure-appears), run it again on each node where you started a service: it should list no event newer than the start. If it prints `READ_ERROR`, it couldn't read the log, and the start isn't confirmed. If a component still does not start, stop and contact Microsoft Support.
 
 ## Escalation
 
