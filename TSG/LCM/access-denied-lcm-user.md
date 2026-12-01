@@ -39,6 +39,7 @@ Before running the following steps, please log into a node with the LCM user cre
 Run the script below on all cluster nodes. Replace the `$lcmUser` variable with your LCM (deployment) user, and fill in `$groupsContainingLCMUser` if not logged in as lcmUser. 
 
 ```Powershell
+& {
 # Set your LCM user
 $lcmUser = 'DOMAIN\LCMUser'
 # If logged in as LCMUser, run script at this point. Otherwise go to next comment
@@ -59,7 +60,7 @@ $groupsContainingLCMUser = (whoami /groups) |
 Write-Output "Checking if the LCM user or any of the specified groups are in the local Administrators group..."
 
 try {
-    $adminGroupMembers = Get-LocalGroupMember -Group 'Administrators'
+    $adminGroupMembers = Get-LocalGroupMember -Group 'Administrators' -ErrorAction Stop
 } catch {
     Write-Error "Failed to retrieve Administrators group members. Error: $_"
     return
@@ -86,9 +87,14 @@ if ($found) {
 } else {
     Write-Output "$lcmUser does NOT have administrative rights via the specified groups or directly."
 }
+}
 ```
 
+If the script prints `Failed to retrieve Administrators group members`, it stops there and checks nothing, so it isn't evidence that the LCM user is missing. Resolve that error first.
+
 If the script shows that the `lcmUser` is not in the local Administrators group, then run the mitigation below:
+
+**Changes:** adds the LCM user to the local Administrators group on this machine only. Run it on each machine where the check reported the user missing. To undo it, run `Remove-LocalGroupMember -Group 'Administrators' -Member <lcm_user>` on that machine.
 
 ```Powershell
 # Replace 'DOMAIN\LCMUser' with your actual LCM username
@@ -165,7 +171,7 @@ The user should have the following permissions on the OU:
 * CreateChild 
 * DeleteChild 
  
-If you do not see all of these ActiveDirectoryRights listed for this user, please follow [instructions to prepare active directory](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-prep-active-directory?view=azloc-2503), including running the `AsHciADArtifactsPreCreationTool` listed in the wiki to ensure all permissions are set appropriately for the user. Ensure these same permissions are applied to all OU objects and their descendents.
+If you do not see all of these ActiveDirectoryRights listed for this user, please follow [instructions to prepare active directory](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-prep-active-directory), including running the `AsHciADArtifactsPreCreationTool` listed in the wiki to ensure all permissions are set appropriately for the user. Ensure these same permissions are applied to all OU objects and their descendents.
 
 ### WinRM Trusted Hosts Configuration
 TrustedHosts should be checked on each node for correct configuration.
@@ -179,6 +185,8 @@ TrustedHosts should include the following:
 - Each cluster node's FQDN
 
 To set TrustedHosts, use one of the commands below and replace the placeholder values with your cluster node hostnames, IPs, and FQDNs.
+
+**Changes:** the WinRM TrustedHosts list on this machine only. The first command replaces the whole list, so any entry you leave out is removed. The second command adds to the existing list. Record the current value with the command above first, so you can set it back.
 
 ```PowerShell
 # Setting and overwriting all values
@@ -309,6 +317,8 @@ If the output has something similar to `CN="...protectedusers..."` the LCM user 
 ### Mitigation
 The LCM user must be removed from the "Protected Users" group.
 
+**Changes:** the LCM user's membership in the Protected Users group in AD. This applies to the account everywhere in the domain and removes the extra sign-in protections that group gives it. The password doesn't change.
+
 
 ## Invoke-Command fails with with Unknown Security Error
 `Note this section applies to errors with Invoke-Command to the <ClusterName> only, not to the <HostName>`
@@ -336,6 +346,9 @@ If you see entries for either `wsman/<ClusterName>` or `wsman/<ClusterName>.<FQD
 `Note - this issue is only for the Cluster's SPN. Nodes with SPN's of wsman/<HostName> is expected`
 ### Mitigation
 Remove the entries for `wsman/<ClusterName>` and `wsman/<ClusterName>.<FQDN>`
+
+**Changes:** removes these two service principal names from the cluster name object in AD, which affects connections to the cluster name from every machine. Nothing else on the object changes. Keep the `setspn -L <ClusterName>` output from above; to put an entry back, run `setspn -S <entry> <ClusterName>`.
+
 ```Powershell
 setspn -D wsman/<ClusterName> <ClusterName>
 setspn -D wsman/<ClusterName>.<FQDN> <ClusterName>
@@ -354,9 +367,10 @@ Type 'AddAsZHostToDomain' of Role 'BareMetal' raised an exception: Unable to con
 When you recently made Group Policy change and applied to Azure Local clusters, your admin account, either local admin or domain account added to node's local `Administrators` group, fails to remotely logon to a node and gets `Access is Denied` error. 
 
 ### Issue Validation
-Please run the following script on your node through BMC console, or through another user that can still remotely connect (i.e., via PowerShell session or RDP) to the impacted node.
+Please run the following script on your node through BMC console, or through another user that can still remotely connect (i.e., via PowerShell session or RDP) to the impacted node. Run it in an elevated session.
 
 ```powershell
+& {
 $ErrorActionPreference = 'Stop'
 
 # SIDs to check
@@ -369,7 +383,11 @@ $TempCfg = Join-Path $env:TEMP 'secpol.cfg'
 Write-Host "=== Checking SeDenyNetworkLogonRight ==="
 
 # Export effective user rights
+Remove-Item $TempCfg -Force -ErrorAction SilentlyContinue
 secedit /export /areas USER_RIGHTS /cfg $TempCfg | Out-Null
+if (-not (Test-Path $TempCfg)) {
+    throw 'secedit could not export the user rights, so nothing was checked. Run this in an elevated session.'
+}
 
 $denyLine = Select-String -Path $TempCfg `
     -Pattern '^SeDenyNetworkLogonRight\s*=' `
@@ -434,8 +452,9 @@ if ($isBlocked)
     }
 }
 Write-Host "=== Done ==="
+}
 ```
-If you see `Local admins blocked: YES` in the output, that means the issue is validated.
+If you see `Local admins blocked: YES` in the output, that means the issue is validated. If the script stops with `secedit could not export the user rights`, it checked nothing; that isn't a `NO` result.
 
 ### Mitigation
 Here is an example output from the validation script that validated the issue.
@@ -458,6 +477,8 @@ Please check the last section and find the GPO name that contains this  `DenyNet
 
 Location where you can find the policy: 
 ![Image](./images/access-denied-gpo-location.png)
+
+**Changes:** the GPO setting applies to every computer the GPO is linked to, not only the cluster machines. `gpupdate /force` reapplies all Group Policy settings on the machine where you run it.
 
 Once finished, run
 ```powershell
