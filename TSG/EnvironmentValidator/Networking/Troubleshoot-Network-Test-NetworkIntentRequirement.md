@@ -207,10 +207,11 @@ Common ways to get here:
    ```powershell
    $configFile = '.\azuredeploy.parameters.json'
    $config = Get-Content -Path $configFile -Raw | ConvertFrom-Json
+   $intents = @()
    if ($config.parameters) {
-       $intents = @($config.parameters.intentList.value)
+       $intents = @($config.parameters.intentList.value | Where-Object { $_ })
    } else {
-       $intents = @($config.scaleUnits[0].deploymentData.hostNetwork.intents)
+       $intents = @($config.scaleUnits | Select-Object -First 1 | ForEach-Object { $_.deploymentData.hostNetwork.intents } | Where-Object { $_ })
    }
    $report = foreach ($intent in $intents) {
        $types = @($intent.trafficType)
