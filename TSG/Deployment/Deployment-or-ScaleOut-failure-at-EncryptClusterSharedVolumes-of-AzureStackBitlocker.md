@@ -38,7 +38,7 @@ Azure Local applies its security baseline through OSConfig, the Windows componen
 
 For each volume, `EncryptClusterSharedVolumes` backs up the recovery password to Active Directory with `Backup-BitLockerKeyProtector`. BitLocker allows that only when the fixed data drive recovery settings of the security baseline are on the node. When they're missing, the backup fails with the message in [Symptoms](#symptoms).
 
-From release 2510, Azure Local handles the missing default values itself during the security baseline step. On 2510 and later, the same message means that the settings weren't in place for another reason, for example a Group Policy object that overrides them; see [Azure Local 2510 and later](#azure-local-2510-and-later).
+This cause applies to Azure Local 2506 to 2509. Before 2506, Azure Local applies the security baseline as one OSConfig document and doesn't use `Get-OSConfigDesiredConfiguration`. From 2510, it handles missing default values itself during the security baseline step. On those releases, the same message means that the settings weren't in place for another reason, for example a Group Policy object that overrides them; see [Mitigation](#mitigation).
 
 # Validation
 
@@ -69,99 +69,61 @@ foreach ($directory in $directories) {
 }
 ```
 
-The script reads how many settings were left without a default value. Before release 2510, the log has one count, `without default value: <count>`. From release 2510, the log first records the count that `Get-OSConfigDesiredConfiguration` returned, `without default value (retrieved from cmdlet): <count>`. If that count is above six, Azure Local reads the default values from the OSConfig module's metadata file instead and records a second count, `without default value (retrieved from PSD1): <count>`. That second count shows whether settings were left without a value, so the script reads it and not the first one. When `Get-OSConfigDesiredConfiguration` returns a default value for every setting, the log has no count line.
+The script reads how many settings were left without a default value. On 2506 to 2509, the log has one count, `without default value: <count>`. From release 2510, the log first records the count that `Get-OSConfigDesiredConfiguration` returned, `without default value (retrieved from cmdlet): <count>`. If that count is above six, Azure Local reads the default values from the OSConfig module's metadata file instead and records a second count, `without default value (retrieved from PSD1): <count>`. That second count shows whether settings were left without a value, so the script reads it and not the first one. When `Get-OSConfigDesiredConfiguration` returns a default value for every setting, the log has no count line.
 
-If you see warning messages, that means this issue happened at least once. On 2510 and later, no warning doesn't rule out the failure, because the settings can also be missing or overridden for another reason; step 1 for [2510 and later](#azure-local-2510-and-later) reads them directly.
+If you see warning messages, that means this issue happened at least once. No warning doesn't rule out the failure, because the settings can also be missing or overridden for another reason, and before 2506 the log has no count; step 1 in [Mitigation](#mitigation) reads the settings directly.
 
 # Mitigation
-Which steps to use depends on the Azure Local version of the node. Run this on the impacted node. It changes nothing:
+The steps below are the same on every release, except step 3. To find out which release range this node is in, run this on the impacted node. It changes nothing:
 
 ```powershell
 & {
+    if ([Environment]::OSVersion.Version.Build -lt 26100) {
+        Write-Warning 'This node does not run the 24H2 operating system, so this article does not apply.'
+        return
+    }
     $agent = Get-Module -ListAvailable -Name AzureStackOSConfigAgent | Select-Object -First 1
-    $common = if ($agent) { Join-Path -Path $agent.ModuleBase -ChildPath 'Scripts\Common.ps1' }
-    if (Get-Command -Name Set-AzsSecurity -ErrorAction SilentlyContinue) {
-        'Use the steps for Azure Local 2510 and later. This node has Set-AzsSecurity (2610 and later).'
-    } elseif ($common -and (Test-Path -LiteralPath $common)) {
-        if (Select-String -LiteralPath $common -Pattern 'retrieved from PSD1' -SimpleMatch -Quiet) {
-            'Use the steps for Azure Local 2510 and later. This node runs 2510 to 2609.'
-        } else {
-            'Use the steps for Azure Local 2509 and earlier.'
-        }
-    } else {
+    if (-not $agent) {
         Write-Warning 'The AzureStackOSConfigAgent module was not found on this node. Stop and contact Microsoft Support.'
+        return
+    }
+    $common = Join-Path -Path $agent.ModuleBase -ChildPath 'Scripts\Common.ps1'
+    if (Get-Command -Name Set-AzsSecurity -ErrorAction SilentlyContinue) {
+        'This node runs Azure Local 2610 or later.'
+    } elseif (-not (Test-Path -LiteralPath $common)) {
+        'This node runs Azure Local 2505 or earlier.'
+    } elseif (Select-String -LiteralPath $common -Pattern 'retrieved from PSD1' -SimpleMatch -Quiet) {
+        'This node runs Azure Local 2510 to 2609.'
+    } elseif (Select-String -LiteralPath $common -Pattern 'Get-OSConfigDesiredConfiguration' -SimpleMatch -Quiet) {
+        'This node runs Azure Local 2506 to 2509.'
+    } else {
+        Write-Warning 'The release could not be determined from the AzureStackOSConfigAgent module. Stop and contact Microsoft Support.'
     }
 }
 ```
 
-Expected result: one line that names the steps to use, for example:
+Expected result: one line that names the release range, for example:
 
 ```output
-Use the steps for Azure Local 2510 and later. This node runs 2510 to 2609.
+This node runs Azure Local 2506 to 2509.
 ```
 
 If it prints a warning instead, stop and contact Microsoft Support.
 
-`Set-AzsSecurity` is available from Azure Local 2610. The text `retrieved from PSD1` belongs to the check that Azure Local 2510 added to its security baseline step (see [Azure Local 2510 and later](#azure-local-2510-and-later)), so the script finds it only on 2510 and later.
+The script reads the AzureStackOSConfigAgent module that applies the security baseline. `Set-AzsSecurity` is available from 2610. Before 2506 the module is one file with no `Scripts` folder. The text `retrieved from PSD1` belongs to the check that 2510 added to its security baseline step, and from 2506 the module applies the baseline with `Get-OSConfigDesiredConfiguration`.
 
-## Azure Local 2509 and earlier
-This can be a transient error so there are two steps to mitigate the issue.
+| Release | Why the settings can be missing | Step 3 |
+| --- | --- | --- |
+| 2505 and earlier | The cause in this article doesn't apply. The settings were missing or overridden for another reason, such as a Group Policy object. | Wait for drift control to put them back. |
+| 2506 to 2509 | The cause in this article: the security baseline step skipped settings that `Get-OSConfigDesiredConfiguration` returned without a default value. | Set the eight settings with OSConfig. |
+| 2510 to 2609 | Azure Local handles the cause in this article itself. The settings were missing or overridden for another reason, such as a Group Policy object. | Wait for drift control to put them back. |
+| 2610 and later | As for 2510 to 2609. | Reset the eight settings with `Set-AzsSecurity`. |
 
-### 1. Validate if the issue is still there
-Run script on the impacted node. If it shows `Expected count and issue cannot be reproduced.`, the issue is no longer applicable and reproducible on this node.
-
-**Change the `domainJoinedCluster` value properly based on your deployment type.**
-
-```powershell
-# Change this value if cluster is not domain joined
-$domainJoinedCluster = $true
-$scenario = if ($domainJoinedCluster) { "SecurityBaseline/AL/MemberServer" } else { "SecurityBaseline/AL/WorkgroupMember" }
-$allSettings = Get-OSConfigDesiredConfiguration -Scenario $scenario
-$noDefault = ($allSettings | Where-Object {$null -eq $_.Default}).Count
-$actionType = 0
-if ($noDefault -gt 6) {
-    Write-Warning "$noDefault settings do not have a default value. Issue can be reproduced."
-    $actionType = 2
-} elseif (6 -eq $noDefault) {
-    Write-Host "$noDefault settings do not have a default value. Expected count and issue cannot be reproduced."
-    $actionType = 1
-} else {
-    Write-Warning "$noDefault settings do not have a default value. Unexpected count."
-    $actionType = 2
-}
-```
-
-### 2. Set the policy manually
-Please run the following script to apply settings manually. Please run it using the same PowerShell context (i.e., Same window or same remote session). 
-
-**Changes:** On this node only, the script applies the security baseline default values again (action type 1), or imports the OSConfig registry settings that ship with Azure Local and applies the security baseline document again (action type 2). It doesn't restart the node.
-
-```powershell
-if ($actionType -eq 1) {
-    $scenario = if ($domainJoinedCluster) { "SecurityBaseline/AL/MemberServer" } else { "SecurityBaseline/AL/WorkgroupMember" }
-    $allSettings = Get-OSConfigDesiredConfiguration -Scenario $scenario
-    $settingsWithDefault = $allSettings | Where-Object {$null -ne $_.Default} | ForEach-Object Name
-    Write-Host "Number of settings with default value defined in $scenario`: $($settingsWithDefault.Count)"
-    Set-OSConfigDesiredConfiguration -Scenario $scenario -Authority "8345CBE6-CEFC-462A-8219-78F3FC0377C1" -Setting $settingsWithDefault -Default
-} elseif ($actionType -eq 2) {
-    reg import "C:\Program Files\WindowsPowerShell\Modules\AzureStackOSConfigAgent\OSConfigCfg\OSConfig.reg"
-    reg import "C:\Program Files\WindowsPowerShell\Modules\AzureStackOSConfigAgent\OSConfigCfg\PMSystem.reg"
-    $content = Get-Content -Raw "C:\Program Files\WindowsPowerShell\Modules\AzureStackOSConfigAgent\OSConfigDoc\SecurityBaseLine.json"
-    Set-OsConfigurationDocument -Content $content -SourceId "8345CBE6-CEFC-462A-8219-78F3FC0377C1" -Wait
-} else {
-    Write-Error "Unexpected action type. Please double check if you have run the Step #1 mitigation script."
-}
-```
-Once you've applied the script without seeing any issues (you can ignore the registry import error that says `The operation completed successfully`), go to [Resume the operation](#resume-the-operation).
-
-## Azure Local 2510 and later
-From 2510, Azure Local handles the cause above itself. When `Get-OSConfigDesiredConfiguration` returns more than six settings without a default value, the security baseline step reads the default values from the OSConfig module's metadata file instead and applies them. If you still see the message on these releases, the fixed data drive recovery settings weren't in place on the node when `EncryptClusterSharedVolumes` ran, for example because a Group Policy object sets BitLocker policy on the node and overrides them.
-
-Don't use the steps for 2509 and earlier on these releases. Their count of settings without a default value no longer shows whether the settings were applied, and their step 2 applies the default value of every baseline setting, while Azure Local leaves out settings you chose at deployment, such as SMB signing or Credential Guard when you turned them off. From 2610 the files that their step 2 imports are no longer installed.
+None of the steps applies every baseline default by hand. When Azure Local applies the security baseline, it keeps choices you made at deployment, such as turning off SMB signing or Credential Guard; applying every default by hand would undo them. Step 3 sets only the eight BitLocker recovery settings that this failure needs.
 
 Run these steps in an elevated Windows PowerShell session on the impacted node.
 
-### 1. Check the BitLocker recovery settings
+## 1. Check the BitLocker recovery settings
 `EncryptClusterSharedVolumes` backs up each volume's recovery password to Active Directory. BitLocker allows that only when the fixed data drive recovery settings of the security baseline are in place. This script reads them and changes nothing:
 
 ```powershell
@@ -188,9 +150,9 @@ if ($wrong.Count -eq 0) {
 }
 ```
 
-These eight values are the same in the security baseline for 2506 through 2609 and for 2610 and later. An empty value (`''`) means the setting isn't on the node. A value that is set but different may be a deliberate customization; save this output, because step 3 sets all eight back to the baseline. If every setting matches, the settings are in place now. Run step 2 anyway, because a Group Policy object can set them again at its next refresh.
+These eight values are the same in the security baseline of every release from 2505 on. An empty value (`''`) means the setting isn't on the node. A value that is set but different may be a deliberate customization; save this output, because step 3 sets all eight back to the baseline. If every setting matches, the settings are in place now. Run step 2 anyway, because a Group Policy object can set them again at its next refresh.
 
-### 2. Check for a Group Policy object that sets BitLocker policy
+## 2. Check for a Group Policy object that sets BitLocker policy
 The security baseline doesn't set these values through Group Policy, so on a node that matches the baseline no Group Policy object sets BitLocker policy. This script lists every Group Policy object, domain or local, that sets a value under the BitLocker policy key on this node. It reads the result of the last Group Policy refresh and changes nothing:
 
 ```powershell
@@ -243,10 +205,41 @@ gpupdate.exe /target:computer /force
 
 Expected result: `gpupdate` reports that the computer policy update completed successfully. Run this step's script again; it should print `No Group Policy object sets BitLocker policy on this node.` If it still lists the object, stop until your Active Directory administrator has changed its scope. Then go to step 3.
 
-### 3. Put the settings back to the security baseline
-On 2510 to 2609, Azure Local has no command that sets only these settings back. If drift control is on, which is the default, Azure Local refreshes its security settings every 90 minutes and puts back values that differ from the baseline (see [Security features for Azure Local](https://learn.microsoft.com/azure/azure-local/concepts/security-features)). Wait up to 90 minutes after step 2, then go to step 4. If step 1 still warns after 90 minutes, or if you turned drift control off at deployment, contact Microsoft Support with the output of steps 1 and 2.
+## 3. Put the settings back to the security baseline
+Use the part for the release range that the version check reported. If step 1 matched, skip this step.
 
-On 2610 and later, first check whether any of the eight settings below was set for the whole cluster with `Set-AzsSecurity -Cluster`. This command lists the settings set that way and changes nothing:
+### 2505 and earlier, and 2510 to 2609
+These releases have no command that sets only these settings back. If drift control is on, which is the default, Azure Local refreshes its security settings every 90 minutes and puts back values that differ from the baseline (see [Security features for Azure Local](https://learn.microsoft.com/azure/azure-local/concepts/security-features)). Wait up to 90 minutes after step 2, then go to step 4. If step 1 still warns after 90 minutes, or if you turned drift control off at deployment, contact Microsoft Support with the output of steps 1 and 2.
+
+### 2506 to 2509
+On these releases, drift control doesn't put back settings that the security baseline step skipped, because they were never applied. Azure Local installs the Microsoft.OSConfig module, and for a domain-joined machine it applies the baseline as the OSConfig scenario `SecurityBaseline/AL/MemberServer` under the authority `8345CBE6-CEFC-462A-8219-78F3FC0377C1`. This script sets the eight fixed data drive recovery settings of that scenario, and only those, to their baseline values under the same authority. It sets the values instead of asking OSConfig for the default values, because missing default values are the cause of this failure. This failure occurs only on domain-joined clusters, so the script uses the member server scenario.
+
+**Changes:** The eight BitLocker recovery policy settings below are set to their baseline values on this node only. OSConfig keeps every other setting of the scenario as it is, including SMB signing and Credential Guard. It doesn't change BitLocker encryption, volumes or key protectors, and it doesn't restart the node.
+
+```powershell
+& {
+    if (-not (Get-Command -Name Set-OSConfigDesiredConfiguration -ErrorAction SilentlyContinue)) {
+        Write-Warning 'Set-OSConfigDesiredConfiguration was not found. Stop and contact Microsoft Support.'
+        return
+    }
+    $fdvSettings = @{
+        Bitlocker_FDVRecovery                     = 1
+        Bitlocker_FDVActiveDirectoryBackup        = 1
+        Bitlocker_FDVActiveDirectoryInfoToStore   = 1
+        Bitlocker_FDVRecoveryPassword             = 2
+        Bitlocker_FDVRecoveryKey                  = 2
+        Bitlocker_FDVManageDRA                    = 1
+        Bitlocker_FDVHideRecoveryPage             = 0
+        Bitlocker_FDVRequireActiveDirectoryBackup = 0
+    }
+    Set-OSConfigDesiredConfiguration -Scenario 'SecurityBaseline/AL/MemberServer' -Authority '8345CBE6-CEFC-462A-8219-78F3FC0377C1' -Value $fdvSettings -ErrorAction Stop
+}
+```
+
+Expected result: `Processed 8 out of 8 settings.` OSConfig may also warn that a restart is recommended; [Resume the operation](#resume-the-operation) covers the restart. Then go to step 4. If the command returns an error, for example about a conflict with another version of the scenario, stop and contact Microsoft Support with the error. Don't add `-Force`: it removes the conflicting OSConfig document.
+
+### 2610 and later
+First check whether any of the eight settings below was set for the whole cluster with `Set-AzsSecurity -Cluster`. This command lists the settings set that way and changes nothing:
 
 ```powershell
 (Get-AzsSecurityPolicyIntent -Type SecuritySettings).Keys
@@ -272,7 +265,7 @@ Set-AzsSecurity -Type SecuritySettings -DefaultSettings $fdvSettings -Force -Con
 
 If the command fails, stop and contact Microsoft Support with the error. After the operation completes, you can set a customized value from step 1 again with `Set-AzsSecurity -Type SecuritySettings -SettingName <setting name> -Value <value>`, using the setting name from this script.
 
-### 4. Verify the fix
+## 4. Verify the fix
 Run the step 1 script again. It should report `All BitLocker fixed data drive recovery settings match the security baseline.` Then go to [Resume the operation](#resume-the-operation). If it still warns about a setting, stop and contact Microsoft Support with its output.
 
 ## Resume the operation
