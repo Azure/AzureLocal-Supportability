@@ -244,11 +244,11 @@ each node identified in Step 3.
 
 **Most common fix (start here).** The usual cause is a node pointed at a DNS server that
 does not host or forward the Active Directory domain zone (for example a node left on an
-external-only resolver, or on the wrong server). Re-point that node's management adapter
-at a DNS server that resolves the AD domain, normally a domain controller (step 3
-below), or add a conditional forwarder for the AD domain on the current server (step 4
-below). The numbered steps confirm which of these applies; most failures are resolved by
-one of the two.
+external-only resolver, or on the wrong server). If the node's DNS servers differ from
+the ones entered at deployment, set them back (step 3 below). If the node already uses the
+deployment's servers, fix the DNS server, for example with a conditional forwarder for the
+AD domain (step 4 below). The numbered steps confirm which of these applies; most failures
+are resolved by one of the two.
 
 _New to any DNS term used below (A record, forwarder, conditional forwarder,
 split-horizon)? See the [Glossary](#glossary) at the end of this guide._
@@ -278,58 +278,138 @@ split-horizon)? See the [Glossary](#glossary) at the end of this guide._
    A server reporting `0 A record(s)` is the failing one: the node reaches it, but it
    cannot resolve the AD domain name.
 
-3. Confirm these are the DNS servers the cluster is supposed to use, comparing against
-   your documented management DNS servers (the ones that resolve the AD domain, normally
-   your domain controllers). If the node has no DNS server on its management adapter (the
-   `No DNS server configured` signature), or the configured servers are wrong, set the
-   correct ones (per node, applies immediately, no reboot).
+3. Set the node back to the deployment's DNS servers, only if it differs from them.
+   Compare the servers from step 1 with the DNS servers entered when the cluster was
+   deployed (normally your domain controllers; the healthy nodes use the same ones).
 
-   First identify which adapter is the management adapter, so the placeholders below are
-   concrete. It is the up adapter whose IPv4 address is the node's management IP; match
-   that IP to an `InterfaceAlias` here, then reuse the same `InterfaceAlias` from Step 1
-   to see the DNS servers currently on it:
+   **Stop here and confirm** which case applies before you change anything:
+
+   - **The management adapter has no DNS server (the `No DNS server configured`
+     signature), or servers that differ from the ones entered at deployment.** Setting
+     this node back to the deployment's servers is the fix. Continue with this step.
+   - **The node already uses the servers entered at deployment, and step 2 shows one of
+     them failing.** Don't replace it with a different server. The Azure Local
+     [deployment prerequisites](https://learn.microsoft.com/azure/azure-local/deploy/deployment-prerequisites)
+     state that after deployment, the DNS servers used by the nodes and the Arc Resource
+     Bridge can't be changed. Fix that DNS server instead (step 4). If the server itself
+     must be replaced, open a Microsoft support case before you change any node.
+   - **The cluster isn't deployed yet** (the readiness check before deployment). Set the
+     servers you'll enter in the deployment configuration. Continue with this step.
+
+   Identify the management adapter, so the placeholders below are concrete. It is the up
+   adapter whose IPv4 address is the node's management IP; match that IP to an
+   `InterfaceAlias` here:
 
    ```powershell
    Get-NetIPConfiguration | Where-Object { $_.IPv4Address } |
        Select-Object InterfaceAlias, @{ n = 'IPv4'; e = { $_.IPv4Address.IPAddress -join ', ' } }
    ```
 
-   The correct `<dns1>`,`<dns2>` are your deployment's documented management DNS servers
-   (the same ones the healthy nodes resolve against, normally your domain controllers).
-   Record the original values first so the change can be rolled back. This step changes
-   nothing:
+   Record the current DNS servers of every adapter, including an adapter that has none,
+   and whether each list was set by hand (`static`) or supplied automatically
+   (`automatic`). The block saves the record to `dns-servers-before-change.json` in your
+   profile folder and never overwrites an earlier record, so run it before the change. It
+   changes no network setting:
 
    ```powershell
-   Get-DnsClientServerAddress -AddressFamily IPv4 |
-       Where-Object ServerAddresses |
-       Select-Object InterfaceAlias, @{ n = 'ServerAddresses'; e = { $_.ServerAddresses -join ', ' } } |
-       ConvertTo-Json
+   $recordFile = Join-Path $env:USERPROFILE 'dns-servers-before-change.json'
+   $ifRoot = 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces'
+   $current = @(Get-DnsClientServerAddress -AddressFamily IPv4 | ForEach-Object {
+       $guid = (Get-NetAdapter -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue).InterfaceGuid
+       $source = 'unknown'
+       if ($guid) {
+           $static = (Get-ItemProperty -Path "$ifRoot\$guid" -ErrorAction SilentlyContinue).NameServer
+           if ($static) { $source = 'static' } else { $source = 'automatic' }
+       }
+       [pscustomobject]@{
+           InterfaceAlias  = $_.InterfaceAlias
+           ServerAddresses = [string[]]@($_.ServerAddresses | Where-Object { $_ })
+           Source          = $source
+       }
+   })
+   if (Test-Path $recordFile) {
+       Write-Warning "A record already exists at $recordFile and was not overwritten. Keep it until you no longer need to undo the change."
+   } else {
+       ConvertTo-Json -InputObject $current -Depth 3 | Set-Content -Path $recordFile -Encoding UTF8
+       Write-Host "Recorded to $recordFile"
+   }
+   $current | Select-Object InterfaceAlias, @{ n = 'ServerAddresses'; e = { $_.ServerAddresses -join ', ' } }, Source |
+       Format-Table -AutoSize
    ```
 
-   Keep the printed `ServerAddresses` of the management adapter with your change record,
-   then set the correct servers on the management adapter:
+   Expect one row per adapter. If the file already existed, the warning means an earlier
+   record is kept; use that one to undo, because it holds the values from before any
+   change.
+
+   Then set the deployment's servers on the management adapter. `<dns1>`,`<dns2>` are the
+   DNS servers entered at deployment.
 
    **Changes:** replaces the DNS server list on this node's management adapter. It applies
-   immediately, with no reboot. Running VMs and the other nodes are not affected.
+   immediately, with no reboot. Other adapters, running VMs, and the other nodes are not
+   affected.
 
    ```powershell
    Set-DnsClientServerAddress -InterfaceAlias '<ManagementAdapter>' -ServerAddresses '<dns1>','<dns2>'
    ```
 
-   > [!NOTE]
-   > This changes the DNS servers that were set at deployment. Replace only a server that
-   > step 2 shows is failing, and keep the servers that resolve the AD domain. The Azure
-   > Local [deployment prerequisites](https://learn.microsoft.com/azure/azure-local/deploy/deployment-prerequisites)
-   > state that the DNS servers used by the nodes and the Arc Resource Bridge can't be
-   > changed after deployment, so on an already-deployed cluster prefer fixing the DNS
-   > server itself (step 4). To put the original servers back, run the same
-   > `Set-DnsClientServerAddress` command with the `ServerAddresses` values you recorded in
-   > place of `<dns1>`,`<dns2>`.
+   Compare every adapter with the record. This step changes nothing:
+
+   ```powershell
+   & {
+       $recordFile = Join-Path $env:USERPROFILE 'dns-servers-before-change.json'
+       $record = Get-Content -Path $recordFile -Raw -ErrorAction Stop | ConvertFrom-Json
+       foreach ($r in $record) {
+           $now = Get-DnsClientServerAddress -InterfaceAlias $r.InterfaceAlias -AddressFamily IPv4 -ErrorAction SilentlyContinue
+           $was = @($r.ServerAddresses | Where-Object { $_ }) -join ', '
+           $is = @($now.ServerAddresses | Where-Object { $_ }) -join ', '
+           if (-not $now) { $state = 'MISSING' } elseif ($was -eq $is) { $state = 'SAME' } else { $state = 'CHANGED' }
+           '{0,-8} {1}: recorded [{2}] ({3}), now [{4}]' -f $state, $r.InterfaceAlias, $was, $r.Source, $is
+       }
+   }
+   ```
+
+   After the change, expect `CHANGED` for the management adapter only, with the new
+   servers, and `SAME` for every other adapter. If another adapter shows `CHANGED` or
+   `MISSING`, stop and undo the change as below. Then confirm the fix with step 2 and
+   [Verification](#6-verification-prove-the-failure-cleared).
+
+   To undo the change, put back the recorded servers. An adapter recorded as `static`
+   gets its recorded list back. An adapter recorded as `automatic` (including one that had
+   no DNS server) gets its static list removed, which is how it was before.
+
+   **Changes:** puts back the recorded DNS servers on each adapter of this node whose list
+   differs from the record. Adapters that match the record are not touched. It applies
+   immediately, with no reboot.
+
+   ```powershell
+   & {
+       $recordFile = Join-Path $env:USERPROFILE 'dns-servers-before-change.json'
+       $record = Get-Content -Path $recordFile -Raw -ErrorAction Stop | ConvertFrom-Json
+       foreach ($r in $record) {
+           $now = Get-DnsClientServerAddress -InterfaceAlias $r.InterfaceAlias -AddressFamily IPv4 -ErrorAction SilentlyContinue
+           $was = @($r.ServerAddresses | Where-Object { $_ })
+           if (-not $now) { Write-Warning "$($r.InterfaceAlias): adapter not found, not restored."; continue }
+           if ((@($now.ServerAddresses | Where-Object { $_ }) -join ',') -eq ($was -join ',')) { continue }
+           if ($r.Source -eq 'static') {
+               Set-DnsClientServerAddress -InterfaceAlias $r.InterfaceAlias -ServerAddresses $was
+           } elseif ($r.Source -eq 'automatic') {
+               Set-DnsClientServerAddress -InterfaceAlias $r.InterfaceAlias -ResetServerAddresses
+           } else {
+               Write-Warning "$($r.InterfaceAlias): source unknown, not restored. Recorded servers: $($was -join ', ')"
+               continue
+           }
+           "Restored $($r.InterfaceAlias)"
+       }
+   }
+   ```
+
+   Then run the compare block again. Every adapter must show `SAME`. If one still shows
+   `CHANGED`, set it by hand to the recorded servers and contact support.
 
 4. Fix the failing DNS server, choosing the option that matches the environment:
 
-   - If the configured server is wrong or stale, re-point the node at a DNS server that
-     resolves the AD domain, normally a domain controller (Step 3).
+   - If the configured server differs from the ones entered at deployment, set the node
+     back to the deployment's servers (step 3).
    - If the configured server is correct but does not host the AD domain zone, add a
      conditional forwarder for the AD domain on that server, pointing at a domain
      controller (or otherwise enable AD domain resolution on it). This change is made on
@@ -341,10 +421,10 @@ split-horizon)? See the [Glossary](#glossary) at the end of this guide._
    - Confirm that DNS traffic on port 53 from the nodes to the DNS servers is not blocked
      by a firewall.
 
-Re-pointing a node's DNS client is a [LOW RISK] change: it is per-node, immediate, and
-reversible by restoring the previous servers. Changing an upstream DNS server or domain
-controller is a [MEDIUM RISK] change, because it can affect other systems that use it, so
-coordinate with its owner. No node drain or reboot is required for DNS-client changes.
+Setting a node's DNS client back to the deployment's servers is per-node and immediate,
+and the undo block in step 3 puts the recorded servers back. Changing an upstream DNS
+server or domain controller can affect other systems that use it, so coordinate with its
+owner. No node drain or reboot is required for DNS-client changes.
 
 ### 6. Verification: prove the failure cleared
 
