@@ -82,10 +82,17 @@ foreach ($msu in $msuFiles)
 | 2 (0x00000002) or 3 (0x00000003) | The file or its folder wasn't found. | Check the path and the file name, then run the command again. |
 | 5 (0x00000005) | Access is denied. wusa.exe returns this when it has to install the update from a remote session. | Run the command on the node itself, for example over remote desktop. |
 
-To see each install attempt and its result, including the attempts the update made, read the Setup event log on the node (see [Where this failure appears](#where-this-failure-appears) for the event IDs). If there are no such events, `Get-WinEvent` reports that no events were found.
+To see each install attempt and its result, including the attempts the update made, read the Setup event log on the node (see [Where this failure appears](#where-this-failure-appears) for the event IDs). If the log has no WUSA events, the command prints `No WUSA events`. If it prints `READ ERROR`, the log couldn't be read, so it tells you nothing about the attempts: run it again in an elevated session on the node.
 
 ```powershell
-Get-WinEvent -FilterHashtable @{ LogName = 'Setup'; ProviderName = 'Microsoft-Windows-WUSA' } -MaxEvents 20 | Format-List TimeCreated, Id, Message
+try
+{
+    Get-WinEvent -LogName 'Setup' -FilterXPath "*[System[Provider[@Name='Microsoft-Windows-WUSA']]]" -MaxEvents 20 -ErrorAction Stop | Format-List TimeCreated, Id, Message
+}
+catch
+{
+    if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { Write-Host 'No WUSA events' } else { Write-Host "READ ERROR: $($_.Exception.Message)" }
+}
 ```
 
 ## Restart a node after exit code 3010
