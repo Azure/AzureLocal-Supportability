@@ -170,7 +170,7 @@ The package-inspection and installer blocks run remotely on every node in `$impa
 
 Expected result: for each node, the list of installers and then `Package version <version> on <node> can be installed.` If the block prints an error or a warning instead, stop and contact Microsoft Support.
 
-For .NET 8 you would use the 'Microsoft.DotNet8.Runtime.Installer' package name.
+For .NET 8 you would use the 'Microsoft.DotNet8.Runtime.Installer' package name. The block checks a .NET 8 package the same way, without the 10.0.11 minimum.
 
 ```powershell
 foreach ($node in $impacted_nodes) {
@@ -200,7 +200,8 @@ foreach ($node in $impacted_nodes) {
             Write-Warning "The installers on $($env:COMPUTERNAME) don't all have one version, or an installer is missing (versions: $($versions -join ', '); missing: $($missing -join ', '); other files: $($unversioned.Name -join ', ')). Stop and contact Microsoft Support."
             return
         }
-        if ([version]$versions[0] -lt [version]'10.0.11') {
+        $packageVersion = [version]$versions[0]
+        if ($packageVersion.Major -eq 10 -and $packageVersion -lt [version]'10.0.11') {
             Write-Warning "The package on $($env:COMPUTERNAME) is version $($versions[0]), older than 10.0.11. Stop and contact Microsoft Support."
             return
         }
