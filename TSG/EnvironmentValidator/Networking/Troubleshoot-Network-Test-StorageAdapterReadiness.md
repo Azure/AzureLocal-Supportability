@@ -118,7 +118,7 @@ Use a result from the deployment or add-node validation that you're running now.
        Format-Table TimeCreated, TargetResourceID, @{ Label = "Detail"; Expression = { $_.AdditionalData.Detail } } -Wrap
    ```
 
-   If the command lists nothing, no adapter's newest result of this test failed on this machine. If it returns `No events were found that match the specified selection criteria` or `There is not an event log on the localhost computer that matches "AzStackHciEnvironmentChecker"`, the validator didn't run on this machine: run the command on the machine where it ran, or take the result from the output of the operation.
+   If the command lists nothing, no adapter's newest result of this test failed on this machine. If it returns `No events were found that match the specified selection criteria` or `There is not an event log on the localhost computer that matches "AzStackHciEnvironmentChecker"`, the validator didn't run on this machine. It records the results for every node on the one machine where it runs, so run the command on the other machines of the operation, and on Add Node also on the existing machines of the cluster, or take the result from the output of the operation.
 
 2. Sign in to that node and open a PowerShell window. Run all the remediation steps for this result on that node and in that same window, because they use the variables that the next step sets.
 3. Set the node and the adapter name from the result, and check them. Replace `<TargetResourceID>` with the value of `TargetResourceID` from your result, exactly as it appears, for example `AZLOC-NODE1, ethernet 3`. If the node is `localhost`, replace `localhost` with the name of this machine. This step changes nothing.
@@ -166,7 +166,7 @@ If a remediation command returns `Cannot validate argument on parameter 'Name'. 
 
 If more than one result failed, follow these steps and the remediation steps for each failing result.
 
-When you have fixed every failing result, run the validation again from where you started the operation, for example with **Try again** on the **Validation** tab of an Azure portal deployment, and check that this test passes.
+When you have fixed every failing result, run the validation again from where you started the operation, for example with **Try again** on the **Validation** tab of an Azure portal deployment, or by running `Invoke-AzStackHciNetworkValidation` again if you ran it yourself, and check that this test passes.
 
 ---
 
