@@ -195,10 +195,20 @@ the per-node bullet layout differ.
 The health-check result file is cluster-wide: every node reads the same file from the
 cluster shared volume, so the file alone doesn't show which node is failing now. Use
 Option A to see the failing result, then run the check's test on every node to see which
-nodes fail and against which DNS server. This step changes nothing:
+nodes fail and against which DNS server. First set `$externalName` to the name in the
+failing `Detail`. On builds that use the dedicated DNS validator it depends on the
+cluster's registration cloud: `management.azure.com` for Azure public cloud,
+`management.usgovcloudapi.net` for Azure Government, and `management.chinacloudapi.cn`
+for Azure China. The legacy check queries `microsoft.com`. This step changes nothing:
 
 ```powershell
+$externalName = 'management.azure.com'
 Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
+    $name = $using:externalName
+    $line1, $line2, $line3, $advProxy = netsh winhttp show advproxy
+    if ([bool]($advProxy | ConvertFrom-Json -ErrorAction SilentlyContinue).Proxy) {
+        return [pscustomobject]@{ Result = 'SKIPPED'; Adapter = ''; Server = ''; Detail = 'WinHTTP proxy set: the check skips DNS on this node' }
+    }
     $up = @(Get-NetAdapter | Where-Object Status -eq 'Up' | ForEach-Object InterfaceIndex)
     $configured = @(Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -in $up -and $_.ServerAddresses })
     if (-not $configured) {
@@ -206,20 +216,19 @@ Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
     }
     foreach ($a in $configured) {
         foreach ($dns in $a.ServerAddresses) {
-            foreach ($name in 'management.azure.com', 'microsoft.com') {
-                $count = @(Resolve-DnsName -Name $name -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue |
-                    Where-Object { $_.Type -eq 'A' }).Count
-                $result = 'PASS'
-                if ($count -eq 0) { $result = 'FAILING' }
-                [pscustomobject]@{ Result = $result; Adapter = $a.InterfaceAlias; Server = $dns; Detail = "$name returned $count A record(s)" }
-            }
+            $count = @(Resolve-DnsName -Name $name -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue |
+                Where-Object { $_.Type -eq 'A' }).Count
+            $result = 'PASS'
+            if ($count -eq 0) { $result = 'FAILING' }
+            [pscustomobject]@{ Result = $result; Adapter = $a.InterfaceAlias; Server = $dns; Detail = "$name returned $count A record(s)" }
         }
     }
 } | Sort-Object PSComputerName | Format-Table PSComputerName, Result, Adapter, Server, Detail -AutoSize
 ```
 
-Each node prints one row for each DNS server on an up adapter and each name the check
-queries (`management.azure.com` on newer builds, `microsoft.com` on older ones).
+Each node prints one row for each DNS server on an up adapter. A node with a WinHTTP proxy
+prints one `SKIPPED` row instead, because the check skips DNS on a node with a proxy (see
+step 2); don't change DNS on that node for this check.
 A node with any `FAILING` row can't resolve external names through that server and needs
 the fix in Step 5 (Remediation). A node with only `PASS` rows resolves it now. A node that prints an
 error instead of rows was not checked: resolve the error and run this step again. If
@@ -274,19 +283,18 @@ the [Glossary](#glossary) at the end of this guide._
    ```
 
 2. Test each DNS server on each up adapter the same way the validator does, resolving
-   the external names directly against that server. The block counts only A records and
-   tests both names the check uses (`management.azure.com` on newer builds,
-   `microsoft.com` on older ones). This step changes nothing:
+   the external name directly against that server. Set `$externalName` to the name in the
+   failing `Detail`, as in Step 3. The block counts only A records. This step changes
+   nothing:
 
    ```powershell
+   $externalName = 'management.azure.com'
    $up = @(Get-NetAdapter | Where-Object Status -eq 'Up' | ForEach-Object InterfaceIndex)
    foreach ($a in @(Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -in $up -and $_.ServerAddresses })) {
        foreach ($dns in $a.ServerAddresses) {
-           foreach ($name in 'management.azure.com', 'microsoft.com') {
-               $count = @(Resolve-DnsName -Name $name -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue |
-                   Where-Object { $_.Type -eq 'A' }).Count
-               '{0} | {1} | {2}: {3} A record(s)' -f $a.InterfaceAlias, $dns, $name, ([int]$count)
-           }
+           $count = @(Resolve-DnsName -Name $externalName -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue |
+               Where-Object { $_.Type -eq 'A' }).Count
+           '{0} | {1} | {2}: {3} A record(s)' -f $a.InterfaceAlias, $dns, $externalName, ([int]$count)
        }
    }
    ```
