@@ -201,9 +201,10 @@ Validation of the issue is difficult due to multiple changes across different re
 
 ### Step 1: Validate the current password against AD [READ-ONLY]
 
-Run this block first. Replace `<lcm_username>` with your LCM username (without domain prefix). LCM password synchronization can be run from any node.
+Run this block first. Replace `<lcm_username>` with your LCM username (without domain prefix). LCM password synchronization can be run from any node. Paste the whole block at once: it runs as one unit, so a failed check stops the block before `$adPasswordValidated` is set.
 
 ```powershell
+. {
 $lcmUsername = '<lcm_username>'
 $adPasswordValidated = $false
 $ErrorActionPreference = 'Stop'
@@ -234,6 +235,7 @@ finally {
     $ctx.Dispose()
 }
 $adPasswordValidated = $true
+}
 ```
 
 **Expected result:** `AD accepted the password for <domain>\<lcm_username>.`
@@ -242,15 +244,17 @@ $adPasswordValidated = $true
 
 ### Step 2: Write the validated password to ECE
 
-Run this block in the **same session**, only after Step 1 succeeds and you confirm the displayed account is the configured deployment account.
+Run this block in the **same session**, only after Step 1 succeeds and you confirm the displayed account is the configured deployment account. Paste the whole block at once.
 
-**Impact:** Updates the stored LCM credentials used by ECE lifecycle operations. No AD password change, node restart, or VM restart is requested.
+**Changes:** Updates the stored LCM credentials used by ECE lifecycle operations. This changes a deployment setting: the deployment (LCM) user password that ECE stores. The stored password can't be read back, so this step can't record the current value first. No AD password change, node restart, or VM restart is requested.
 
 ```powershell
+& {
 if ($adPasswordValidated -ne $true) {
     throw 'Complete Step 1 successfully in this session before updating ECE.'
 }
 Set-AzureStackLCMUserPassword -Identity $lcmUsername -NewPassword $pw -ErrorAction Stop
+}
 ```
 
 **Expected result:** The cmdlet completes without errors.
@@ -377,8 +381,7 @@ Remove-Item $TempCfg -Force -ErrorAction SilentlyContinue
 if (-not $denyLine) {
     Write-Host "SeDenyNetworkLogonRight: NOT configured"
     Write-Host "Local admins blocked: NO"
-}
-else {
+} else {
     Write-Host "SeDenyNetworkLogonRight: CONFIGURED"
     Write-Host "Raw value:"
     Write-Host "  $($denyLine.Line)"
