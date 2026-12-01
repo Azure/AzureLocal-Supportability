@@ -130,7 +130,10 @@ To decide, run this script on the same node. It only reads. It finds the newest 
     }
     $endUtc = ConvertTo-UtcTime $run.Progress.EndTimeUtc
     if ($null -eq $endUtc) { $endUtc = ConvertTo-UtcTime $run.Progress.LastUpdatedTimeUtc }
-    if ($null -eq $endUtc -or $endUtc -lt $startUtc) { $endUtc = [DateTime]::UtcNow }
+    if ($null -eq $endUtc -or $endUtc -lt $startUtc) {
+        Write-Output 'CHECK-INCOMPLETE: the failed update run has no end time at or after its start time.'
+        return
+    }
     $from = $startUtc.AddMinutes(-5)
     $to = $endUtc.AddMinutes(5)
     Write-Output ('Failed update run, UTC: {0:yyyy-MM-dd HH:mm:ss} to {1:yyyy-MM-dd HH:mm:ss}' -f $startUtc, $endUtc)
@@ -210,7 +213,7 @@ To decide, run this script on the same node. It only reads. It finds the newest 
 }
 ```
 
-The script prints the start and end of the failed run, a `Blocked at` line with the time and command line of each event for this rule, and its result on the last line. Read the result like this:
+The script prints the start and end of the failed run, a `Blocked at` line with the time and command line of each event for this rule, and its result on the last line. The update cmdlets can also print `VERBOSE:` lines first; they aren't part of the result. Read the result like this:
 
 - `BLOCKED-DURING-FAILED-RUN`: Defender blocked `InstallMsuFiles.ps1` on this node during the failed run. This is the issue in this article. Continue with [Mitigation Details](#mitigation-details).
 - `OTHER-BLOCK-DURING-FAILED-RUN`: during the failed run, the rule blocked a process on this node that isn't `InstallMsuFiles.ps1`; its `Blocked at` line shows the command line. The rule can still be part of this failure, but this article doesn't cover that case. Don't change the rule because of this result alone: contact Microsoft Support with the output of the script and the full error message.
@@ -218,7 +221,7 @@ The script prints the start and end of the failed run, a `Blocked at` line with 
 - `LOG-DOES-NOT-COVER-RUN`: the log doesn't go back to the start of the run, so it can't show whether the rule blocked the installer during it. Read the rule on every node with the check in step 1 of [Version 2610 and later](#version-2610-and-later) instead. It only reads settings, and it also runs on version 2609 and earlier. If it prints `BLOCK-SET`, the rule is set to Block on the nodes that it names: continue with [Mitigation Details](#mitigation-details). If it prints `NO-BLOCK`, the rule doesn't block the installer now: search for the full error message as described above. For any other result, follow the guidance in that step.
 - `WRONG-NODE`: the failed run names a different node. Run the script on the node that it names.
 - `NO-FAILED-RUN`: no update is in the failed state, for example because the update was resumed after it failed. Read the rule on every node with the check in step 1 of [Version 2610 and later](#version-2610-and-later) instead.
-- `CHECK-INCOMPLETE`: the script couldn't finish, and the rest of the line says why. Don't decide from it: fix what the line names and run the script again. If it keeps printing the same line, contact Microsoft Support with the output of the script.
+- `CHECK-INCOMPLETE`: the script couldn't finish, and the rest of the line says why. Don't decide from it: fix what the line names and run the script again. If it keeps printing the same line, contact Microsoft Support with the output of the script. If the line says that the failed update run has no start time or no end time, the script can't tell which events happened during the run, and running it again doesn't help: read the rule on every node with the check in step 1 of [Version 2610 and later](#version-2610-and-later), as for `LOG-DOES-NOT-COVER-RUN`, and include the output of both in a support request.
 
 ## Cause
 A Windows Defender attack surface reduction rule named: **Block Process Creations originating from PSExec & WMI commands** has been enabled and set to Block (value 1).  It has a rule ID: D1E49AAC-8F56-4280-B9BA-993A6D77406C .
@@ -240,7 +243,11 @@ Get-SolutionUpdateEnvironment | Format-Table State, CurrentVersion
 - Version 2609 and earlier: follow [Version 2609 and earlier](#version-2609-and-earlier).
 - Version 2610 and later: follow [Version 2610 and later](#version-2610-and-later).
 
-Both paths end when you resume the update, which acts on the whole cluster: it continues like any solution update and updates one machine at a time, so plan it for your usual update window.
+Both paths end when you resume the update.
+
+**Changes:** Resuming the update acts on the whole cluster: it continues like any solution update across every machine in the cluster, one machine at a time.
+
+**Plan for:** Your usual update window.
 
 ### Version 2609 and earlier
 
@@ -379,7 +386,9 @@ If the change reaches devices other than the Azure Local nodes, put back the set
 
     If the check prints `BLOCK-SET`, stop and don't resume the update. A node that it names is usually still in scope of the source from step 2, so check that source again. If the source no longer applies to the node and it still shows Block after 90 minutes, contact Microsoft Support with the output of step 1. For `POLICY-NOT-READ` or `NODE-NOT-CHECKED`, follow step 1.
 
-    To return a `Not configured` node to the baseline value, turn drift control back on as described in [Enable drift control](https://learn.microsoft.com/azure/azure-local/manage/manage-secure-baseline#enable-drift-control). Choose the scope there: `-Local` changes only the node where you run it, and `-Cluster` changes every node in the cluster. Drift control then also returns every other protected setting that changed while it was off to its baseline or customized value on those nodes, so agree this with your security team first. You don't need to do it before you resume the update.
+    To return a `Not configured` node to the baseline value, turn drift control back on as described in [Enable drift control](https://learn.microsoft.com/azure/azure-local/manage/manage-secure-baseline#enable-drift-control). You don't need to do it before you resume the update.
+
+    **Changes:** Turns drift control on. Choose the scope: `-Local` changes only the node where you run it, and `-Cluster` changes every node in the cluster. Drift control then also returns every other protected setting that changed while it was off to its baseline or customized value on those nodes, so agree this with your security team first.
 
 ### **Additional Notes**
 More background information on Defender attack surface reduction rules is available [here](https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction "https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction"):
