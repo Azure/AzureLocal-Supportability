@@ -205,6 +205,9 @@ that the action worked:
 Example:
 
 ````markdown
+**Changes:** turns on only this machine. When it rejoins the cluster, Storage Spaces Direct
+resynchronizes its drives. No other machine changes.
+
 **Operator action.** On the machine's BMC, power the machine on. Then run the check below on a
 running machine in the cluster; it prints `ALL-NODES-UP` when every machine is back in the cluster.
 
