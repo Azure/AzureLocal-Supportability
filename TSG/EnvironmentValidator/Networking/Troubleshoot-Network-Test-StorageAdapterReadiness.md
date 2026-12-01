@@ -51,7 +51,7 @@ This environment validator checks that the Storage Adapters are properly configu
 _This validator only applies to Azure Local deployments with a separate Storage Network Intent._
 
 > [!IMPORTANT]
-> First confirm whether the storage network uses automatic or customized IP addresses. With customized addressing, a new node needs its manually configured storage IP addresses. Don't follow the automatic-IP cleanup steps to remove those required addresses, and don't change the storage adapters on existing cluster members to prepare a new node.
+> First confirm whether the storage network uses automatic or customized IP addresses. During **Add Node** with customized addressing, the new node needs its manually configured storage IP addresses. During **initial deployment**, specify the customized IPs in the deployment inputs; they don't have to be configured on the adapters before validation because deployment configures them later. Don't follow the automatic-IP cleanup steps to remove required customized addresses, and don't change the storage adapters on existing cluster members to prepare a new node.
 
 ## Table of contents
 
@@ -79,7 +79,7 @@ The IP requirements depend on the storage addressing mode:
 | Addressing mode and operation | IP requirement |
 | --- | --- |
 | Automatic storage IP | Before Network ATC configures the adapter, it must have no Manual or DHCP IPv4 addresses. DHCP must be disabled. |
-| Customized storage IP, deployment | The deployment storage IP configuration must include the node and adapter. Verify the configured node name, IPv4 address and subnet mask in the deployment inputs. |
+| Customized storage IP, deployment | The deployment inputs must specify the node, adapter, IPv4 address and subnet mask. The IP does **not** have to be configured on the adapter before validation; the deployment process configures it. An adapter with no preconfigured IP is allowed when the node's customized IP entry is present. |
 | Customized storage IP, Add Node, new node not listed in the existing storage IP configuration | Each storage adapter on the new node must have exactly one Manual IPv4 address, in an existing storage subnet for that adapter, without duplicating an existing node's storage IP. Zero IPs, DHCP, multiple IPs, an address outside those subnets or a duplicate address fail validation. |
 
 Use the approved storage network plan to identify the addressing mode, adapter names, IP addresses, subnet masks and VLAN IDs. A switchless layout can have more than one subnet for the same adapter name across existing nodes. Match the planned link and VLAN; don't choose an arbitrary address just because it falls within one of those subnets.
@@ -272,7 +272,7 @@ Use this section when a **Deployment** result reports:
 No StorageAdapterIPInfo entry for node [<node>] on adapter [<adapter>] during [Deployment].
 ```
 
-Review the customized storage network inputs in the deployment tool or template you used. Confirm that the reported node is included, its name matches the intended machine, and its storage adapter has the planned IPv4 address and subnet mask. Correct missing or mismatched inputs using that supported deployment workflow, then rerun validation.
+Review the customized storage network inputs in the deployment tool or template you used. Confirm that the reported node is included, its name matches the intended machine, and the inputs specify the planned IPv4 address and subnet mask for its storage adapter. This failure means a deployment configuration entry is missing, not that an IP must already be assigned to the adapter. The deployment process configures the customized IP later; don't manually assign it just to pass this check. Correct missing or mismatched inputs using that supported deployment workflow, then rerun validation.
 
 **Changes:** correcting the deployment inputs changes the intended configuration for the pending deployment. Record the original inputs first; don't change a running cluster's storage configuration or edit internal configuration files to manufacture an entry.
 
