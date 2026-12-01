@@ -214,7 +214,7 @@ msi: C:\NugetStore\Microsoft.AzureStack.AzureCLI.2.67.0.1\content\azure-cli-2.67
 
 3. **Uninstall any Azure CLI with an unsupported version**
 
-**Changes:** uninstalls every Az CLI, 32-bit or 64-bit, whose version is not `$azSupportedVersion`. It does not change the Az CLI extensions in `C:\CloudContent\AzCliExtensions`. **Plan for:** az commands on this node fail from this step until step 5 completes, so run steps 3, 4, and 5 one after the other.
+**Changes:** uninstalls every Az CLI, 32-bit or 64-bit, whose version is not `$azSupportedVersion`. It does not change the Az CLI extensions in the folder that the machine environment variable `AZURE_EXTENSION_DIR` names, usually `C:\CloudContent\AzCliExtensions`. **Plan for:** az commands on this node fail from this step until step 5 completes, so run steps 3, 4, and 5 one after the other.
 ```Powershell
 & {
     if (-not $azSupportedVersion -or -not $azcliPath) { Write-Host 'Stop: run step 2 in this PowerShell window first.'; return }
