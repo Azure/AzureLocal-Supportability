@@ -96,10 +96,9 @@ if ($base) {
 
 if (-not $latest) {
     Write-Warning "No HealthCheck result file found on this node (the folder is missing or no health check has run yet). Use Option B, C, or D, or run this on a different node."
-}
-else {
+} else {
     Write-Host "Reading: $($latest.FullName)"
-    Get-Content $latest.FullName -Raw | ConvertFrom-Json |
+    (Get-Content $latest.FullName -Raw | ConvertFrom-Json) |
         Where-Object { $_.Name -in $names -and $_.Status -ne 0 -and $_.Status -ne 'SUCCESS' } |
         Select-Object Severity,
             @{ n = 'Source';      e = { $_.AdditionalData.Source } },
@@ -213,7 +212,7 @@ Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
         # Emit an explicit NO DATA row so this node is never silently treated as passing.
         return [pscustomobject]@{ Detail = 'NO DATA: no HealthCheck result file on this node (use Option C, the event log)' }
     }
-    $failing = Get-Content $latest.FullName -Raw | ConvertFrom-Json |
+    $failing = (Get-Content $latest.FullName -Raw | ConvertFrom-Json) |
         Where-Object { $_.Name -in $names -and $_.Status -ne 0 -and $_.Status -ne 'SUCCESS' } |
         Select-Object @{ n = 'Detail'; e = { $_.AdditionalData.Detail } }
     if ($failing) { $failing }
@@ -246,7 +245,7 @@ each node identified in Step 3.
 **Most common fix (start here).** The usual cause is a node pointed at a DNS server that
 does not host or forward the Active Directory domain zone (for example a node left on an
 external-only resolver, or on the wrong server). Re-point that node's management adapter
-at a DNS server that resolves the AD domain, normally a domain controller (step 2
+at a DNS server that resolves the AD domain, normally a domain controller (step 3
 below), or add a conditional forwarder for the AD domain on the current server (step 4
 below). The numbered steps confirm which of these applies; most failures are resolved by
 one of the two.
@@ -264,7 +263,22 @@ split-horizon)? See the [Glossary](#glossary) at the end of this guide._
        Select-Object InterfaceAlias, @{ n = 'DnsServers'; e = { $_.ServerAddresses -join ', ' } }
    ```
 
-2. Confirm these are the DNS servers the cluster is supposed to use, comparing against
+2. Test each configured DNS server the same way the validator does, resolving the AD
+   domain name directly against that server:
+
+   ```powershell
+   $adDomain = (Get-CimInstance Win32_ComputerSystem).Domain
+   foreach ($dns in ((Get-DnsClientServerAddress -AddressFamily IPv4).ServerAddresses | Sort-Object -Unique)) {
+       $count = @(Resolve-DnsName -Name $adDomain -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue |
+           Where-Object { $_.Type -eq 'A' }).Count
+       '{0}: {1} A record(s)' -f $dns, ([int]$count)
+   }
+   ```
+
+   A server reporting `0 A record(s)` is the failing one: the node reaches it, but it
+   cannot resolve the AD domain name.
+
+3. Confirm these are the DNS servers the cluster is supposed to use, comparing against
    your documented management DNS servers (the ones that resolve the AD domain, normally
    your domain controllers). If the node has no DNS server on its management adapter (the
    `No DNS server configured` signature), or the configured servers are wrong, set the
@@ -282,31 +296,40 @@ split-horizon)? See the [Glossary](#glossary) at the end of this guide._
 
    The correct `<dns1>`,`<dns2>` are your deployment's documented management DNS servers
    (the same ones the healthy nodes resolve against, normally your domain controllers).
-   Record the original values first so the change can be rolled back, then set them on
-   the management adapter:
+   Record the original values first so the change can be rolled back. This step changes
+   nothing:
+
+   ```powershell
+   Get-DnsClientServerAddress -AddressFamily IPv4 |
+       Where-Object ServerAddresses |
+       Select-Object InterfaceAlias, @{ n = 'ServerAddresses'; e = { $_.ServerAddresses -join ', ' } } |
+       ConvertTo-Json
+   ```
+
+   Keep the printed `ServerAddresses` of the management adapter with your change record,
+   then set the correct servers on the management adapter:
+
+   **Changes:** replaces the DNS server list on this node's management adapter. It applies
+   immediately, with no reboot. Running VMs and the other nodes are not affected.
 
    ```powershell
    Set-DnsClientServerAddress -InterfaceAlias '<ManagementAdapter>' -ServerAddresses '<dns1>','<dns2>'
    ```
 
-3. Test each configured DNS server the same way the validator does, resolving the AD
-   domain name directly against that server:
-
-   ```powershell
-   $adDomain = (Get-CimInstance Win32_ComputerSystem).Domain
-   foreach ($dns in ((Get-DnsClientServerAddress -AddressFamily IPv4).ServerAddresses | Sort-Object -Unique)) {
-       $count = (Resolve-DnsName -Name $adDomain -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue).Count
-       '{0}: {1} A record(s)' -f $dns, ([int]$count)
-   }
-   ```
-
-   A server reporting `0 A record(s)` is the failing one: the node reaches it, but it
-   cannot resolve the AD domain name.
+   > [!NOTE]
+   > This changes the DNS servers that were set at deployment. Replace only a server that
+   > step 2 shows is failing, and keep the servers that resolve the AD domain. The Azure
+   > Local [deployment prerequisites](https://learn.microsoft.com/azure/azure-local/deploy/deployment-prerequisites)
+   > state that the DNS servers used by the nodes and the Arc Resource Bridge can't be
+   > changed after deployment, so on an already-deployed cluster prefer fixing the DNS
+   > server itself (step 4). To put the original servers back, run the same
+   > `Set-DnsClientServerAddress` command with the `ServerAddresses` values you recorded in
+   > place of `<dns1>`,`<dns2>`.
 
 4. Fix the failing DNS server, choosing the option that matches the environment:
 
    - If the configured server is wrong or stale, re-point the node at a DNS server that
-     resolves the AD domain, normally a domain controller (Step 2).
+     resolves the AD domain, normally a domain controller (Step 3).
    - If the configured server is correct but does not host the AD domain zone, add a
      conditional forwarder for the AD domain on that server, pointing at a domain
      controller (or otherwise enable AD domain resolution on it). This change is made on
