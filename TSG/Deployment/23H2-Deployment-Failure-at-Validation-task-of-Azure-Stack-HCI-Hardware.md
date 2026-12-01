@@ -329,11 +329,15 @@ If the Environment Checker module is on the machine (it ships with Azure Local),
 ```Powershell
 if (Get-Command Invoke-AzStackHciHardwareValidation -ErrorAction SilentlyContinue) {
     $results = @(Invoke-AzStackHciHardwareValidation -Include Test-Processor, Test-SecureBoot -PassThru)
-    if ($results.Count -eq 0) {
-        Write-Output "HARDWARE_TESTS_NO_RESULT: The Environment Checker returned no result for these tests."
-    }
-    elseif (@($results | Where-Object { $_.Status -ne 'SUCCESS' }).Count -gt 0) {
+    $processorResults = @($results | Where-Object { $_.Name -like 'AzStackHci_Hardware_*Processor*' })
+    $secureBootResults = @($results | Where-Object { $_.Name -like 'AzStackHci_Hardware_*Secure*Boot*' })
+    if ($processorResults.Count -eq 0) { Write-Output "HARDWARE_TEST_RESULT_MISSING: Test-Processor returned no result on this machine." }
+    if ($secureBootResults.Count -eq 0) { Write-Output "HARDWARE_TEST_RESULT_MISSING: Test-SecureBoot returned no result on this machine." }
+    if (@($results | Where-Object { $_.Status -ne 'SUCCESS' }).Count -gt 0) {
         Write-Output "HARDWARE_TESTS_FAILED: At least one of the tests failed on this machine."
+    }
+    elseif ($processorResults.Count -eq 0 -or $secureBootResults.Count -eq 0) {
+        Write-Output "HARDWARE_TESTS_INCOMPLETE: The tests that returned a result passed, but at least one test returned no result."
     }
     else {
         Write-Output "HARDWARE_TESTS_PASSED: The processor and Secure Boot tests passed on this machine."
@@ -346,7 +350,7 @@ if (Get-Command Invoke-AzStackHciHardwareValidation -ErrorAction SilentlyContinu
     Write-Output "ENVIRONMENT_CHECKER_NOT_FOUND: The Environment Checker module is not on this machine. Rely on the checks in Issue Validation and Step 4."
 }
 ```
-Expected result: `HARDWARE_TESTS_PASSED`. The output can list `AzStackHci_Hardware_Processor` more than once, because the test groups the processor values by severity; the result with the severity `CRITICAL` holds the three virtualization values. If the check prints `HARDWARE_TESTS_FAILED`, the lines after it name the failed test and value; run the checks in [Issue Validation](#issue-validation) on this machine again before you retry in the portal. If you need to change firmware again, start again at Step 1, because Step 5 turned BitLocker protection back on. If it prints `ENVIRONMENT_CHECKER_NOT_FOUND`, don't install the module for this step, because Microsoft asks you to [uninstall a separately installed Environment Checker](https://learn.microsoft.com/en-us/azure/azure-local/manage/use-environment-checker#uninstall-environment-checker) from the machines before deployment.
+Expected result: `HARDWARE_TESTS_PASSED`. The output can list `AzStackHci_Hardware_Processor` more than once, because the test groups the processor values by severity; the result with the severity `CRITICAL` holds the three virtualization values. If the check prints `HARDWARE_TESTS_FAILED`, the lines after it name the failed test and value; run the checks in [Issue Validation](#issue-validation) on this machine again before you retry in the portal. If you need to change firmware again, start again at Step 1, because Step 5 turned BitLocker protection back on. If it prints `HARDWARE_TESTS_INCOMPLETE`, the `HARDWARE_TEST_RESULT_MISSING` lines before it name each test that returned no result, so this run doesn't show that the setting it checks is on. Run the block again. If a test still returns no result, rely on check 2 (Secure Boot) or check 3 (processor) in [Issue Validation](#issue-validation) and on Step 4 for that setting, and include this output if you go to [Escalation](#escalation). If it prints `ENVIRONMENT_CHECKER_NOT_FOUND`, don't install the module for this step, because Microsoft asks you to [uninstall a separately installed Environment Checker](https://learn.microsoft.com/en-us/azure/azure-local/manage/use-environment-checker#uninstall-environment-checker) from the machines before deployment.
 
 ## Step 7: Retry the validation in the Azure portal
 Before you retry, record the time on the machine that ran the validation, so that the check in Step 8 counts only the results of the retry. That's the machine where the event log block in [Where this failure appears](#where-this-failure-appears) found the failed results. If you don't know which machine ran the validation, record the time on every machine, and run the check in Step 8 on every machine.
