@@ -131,9 +131,14 @@ foreach ($node in $nodes) {
     }
 }
 
-$hciOrc = Get-ClusterGroup -Name '*HCI Orchestrator*'
-if ($hciOrc.State -ne 'Online') {
-    Write-Output "HCI Orchestrator '$($hciOrc.Name)' on owner '$($hciOrc.OwnerNode)' is $($hciOrc.State); cluster could be impacted."
+$hciOrc = @(Get-ClusterGroup -Name '*HCI Orchestrator*' | Where-Object { $_ })
+if ($hciOrc.Count -eq 0) {
+    Write-Output "HCI Orchestrator cluster group not found; cluster could be impacted."
+}
+foreach ($group in $hciOrc) {
+    if ($group.State -ne 'Online') {
+        Write-Output "HCI Orchestrator '$($group.Name)' on owner '$($group.OwnerNode)' is $($group.State); cluster could be impacted."
+    }
 }
 ```
 
@@ -148,7 +153,7 @@ Issues found on node NODE02
 Review the output under each node name:
 
 - `dotnet.exe is missing` or `Required .NET 10 runtime Microsoft.AspNetCore.App is missing` (or `Microsoft.NETCore.App`): the node lost a runtime. This confirms the runtime-loss issue but does not prove which installer caused it. Services such as `ECEAgent` need two .NET 10 runtimes, `Microsoft.NETCore.App` and `Microsoft.AspNetCore.App`, so the check looks for each one and names any that is missing. If `dotnet.exe` is missing, the runtimes can't be listed on that node, so treat its .NET 10 runtimes as missing. The .NET Runtime installer in the package also installs `dotnet.exe`.
-- `ECEAgent is Stopped on NODE02; node could be impacted.`, or an HCI Orchestrator line that ends in `cluster could be impacted.`: the node or cluster could be impacted, but neither alone confirms runtime loss. The orchestrator query is cluster-wide and is not expected to show a running group on every node. If the `ECEAgent` service or orchestrator group is missing, contact Microsoft Support because this indicates a broader issue.
+- `ECEAgent is Stopped on NODE02; node could be impacted.`, or an HCI Orchestrator line that ends in `cluster could be impacted.`: the node or cluster could be impacted, but neither alone confirms runtime loss. The orchestrator query is cluster-wide and is not expected to show a running group on every node. If the `ECEAgent` service or orchestrator group is missing (`Unable to assess node` with a message that the service can't be found, or `HCI Orchestrator cluster group not found`), contact Microsoft Support because this indicates a broader issue.
 - `Unable to assess node`: the check didn't reach that node, and it isn't in `$impacted_nodes`. Resolve the error in that message before you rely on the result.
 
 A successful remote check adds the node to `$impacted_nodes` when it detects a missing `dotnet.exe`, a missing .NET 10 runtime or a stopped `ECEAgent`; treat this as a candidate list, not an installer target list. The check accepts any 10.0 version. If a `.NET Runtime` event 1023 on a node names a newer 10.0 version than `dotnet --list-runtimes` lists there, treat that runtime as missing on that node too. The script also does not check `$LASTEXITCODE` after `--list-runtimes`, so verify the inventory command succeeds before relying on its result: on the node, `& "$env:ProgramW6432\dotnet\dotnet.exe" --list-runtimes` should print one line per runtime and leave `$LASTEXITCODE` at `0`.
