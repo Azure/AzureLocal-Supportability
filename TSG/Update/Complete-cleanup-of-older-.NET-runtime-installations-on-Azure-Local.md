@@ -6,6 +6,8 @@ Older .NET runtime files can remain on Azure Local nodes when post-update cleanu
 
 The preferred resolution is to sign in interactively to each affected node using an administrator account. Remote RunOnce processing is an alternative if you have a large number of clusters or nodes. A final option of last resort is to delete the files manually, or through script.
 
+Before you use any of these options, [check for pending .NET uninstall entries](#check-for-pending-net-uninstall-entries). On some nodes, signing in or processing RunOnce removes the .NET 10 runtime that Azure Local services need.
+
 ## Symptoms
 
 - Older .NET runtime patch-version folders remain after an update and the required restart.
