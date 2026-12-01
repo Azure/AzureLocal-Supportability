@@ -244,15 +244,31 @@ Without Group Policy results, this node can't show which settings a domain Group
     $fdvNames = 'FDVRecovery', 'FDVActiveDirectoryBackup', 'FDVActiveDirectoryInfoToStore', 'FDVRecoveryPassword',
         'FDVRecoveryKey', 'FDVManageDRA', 'FDVHideRecoveryPage', 'FDVRequireActiveDirectoryBackup'
     $found = @()
+    $localRead = $true
     $pol = Join-Path -Path $env:SystemRoot -ChildPath 'System32\GroupPolicy\Machine\Registry.pol'
     if (Test-Path -LiteralPath $pol) {
+        # Registry.pol: an 8-byte header, then [key;value;type;size;data] records in UTF-16LE.
         $bytes = [IO.File]::ReadAllBytes($pol)
-        if ($bytes.Length -gt 8) {
-            $text = [Text.Encoding]::Unicode.GetString($bytes, 8, $bytes.Length - 8)
-            $found = @([regex]::Matches($text, '\[([^\x00;\]]+)\x00;([^\x00;]*)\x00;') |
-                Where-Object { $_.Groups[1].Value -like '*\Policies\Microsoft\FVE' } |
-                ForEach-Object { $_.Groups[2].Value } |
-                Where-Object { ($_ -replace '^\*\*del\.', '') -in $fdvNames -or $_ -like '`*`*delvals*' })
+        $u = [Text.Encoding]::Unicode
+        $localRead = $bytes.Length -ge 8 -and [Text.Encoding]::ASCII.GetString($bytes, 0, 4) -ceq 'PReg'
+        $i = 8
+        while ($localRead -and $i -lt $bytes.Length) {
+            if ($i + 1 -ge $bytes.Length -or $bytes[$i] -ne 0x5B -or $bytes[$i + 1] -ne 0) { $localRead = $false; break }
+            $i += 2
+            $parts = @()
+            foreach ($n in 1, 2) {
+                $end = $i
+                while ($end + 1 -lt $bytes.Length -and ($bytes[$end] -ne 0 -or $bytes[$end + 1] -ne 0)) { $end += 2 }
+                $parts += $u.GetString($bytes, $i, $end - $i)
+                $i = $end + 4
+            }
+            if ($i + 12 -gt $bytes.Length) { $localRead = $false; break }
+            $i += 12 + [BitConverter]::ToUInt32($bytes, $i + 6) + 2
+            if ($i -gt $bytes.Length) { $localRead = $false; break }
+            if ($parts[0] -like '*\Policies\Microsoft\FVE' -and
+                (($parts[1] -replace '^\*\*del\.', '') -in $fdvNames -or $parts[1] -like '`*`*delvals*')) {
+                $found += $parts[1]
+            }
         }
     }
     $list = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\State\Machine\GPO-List'
@@ -263,14 +279,17 @@ Without Group Policy results, this node can't show which settings a domain Group
     if ($found.Count -gt 0) {
         Write-Host "Local Group Policy sets fixed data drive recovery settings: $($found -join ', ')"
         'GPO_SETS_FVE'
-    } else {
+    } elseif ($localRead) {
         Write-Warning 'Local Group Policy sets no fixed data drive recovery setting. The settings of the other listed objects cannot be read on this node.'
+        'GPO_CHECK_INCOMPLETE'
+    } else {
+        Write-Warning 'The local Group Policy file could not be read completely, so Local Group Policy is not ruled out. The settings of the other listed objects cannot be read on this node.'
         'GPO_CHECK_INCOMPLETE'
     }
 }
 ```
 
-If it prints `GPO_SETS_FVE`, Local Group Policy sets the fixed data drive recovery policy; go to [Fix a Group Policy object that sets BitLocker policy](#fix-a-group-policy-object-that-sets-bitlocker-policy). If it prints `GPO_CHECK_INCOMPLETE`, the result isn't clean. Ask your Active Directory administrator to look at each listed object other than `Local Group Policy`, and at any object linked with the **Enforced** option above the organizational unit (OU) of the machines, for the policy **Choose how BitLocker-protected fixed drives can be recovered** under **Computer Configuration** > **Administrative Templates** > **Windows Components** > **BitLocker Drive Encryption** > **Fixed Data Drives**, set to **Enabled** or **Disabled**. If one sets it, go to [Fix a Group Policy object that sets BitLocker policy](#fix-a-group-policy-object-that-sets-bitlocker-policy). If none sets it, go to step 3.
+If it prints `GPO_SETS_FVE`, Local Group Policy sets the fixed data drive recovery policy; go to [Fix a Group Policy object that sets BitLocker policy](#fix-a-group-policy-object-that-sets-bitlocker-policy). If it prints `GPO_CHECK_INCOMPLETE`, the result isn't clean. Ask your Active Directory administrator to look at each listed object other than `Local Group Policy`, and at any object linked with the **Enforced** option above the organizational unit (OU) of the machines, for the policy **Choose how BitLocker-protected fixed drives can be recovered** under **Computer Configuration** > **Administrative Templates** > **Windows Components** > **BitLocker Drive Encryption** > **Fixed Data Drives**, set to **Enabled** or **Disabled**. If the warning says that the local Group Policy file could not be read completely, the administrator of this node also looks for that policy in the Local Group Policy Editor (`gpedit.msc`). If one sets it, go to [Fix a Group Policy object that sets BitLocker policy](#fix-a-group-policy-object-that-sets-bitlocker-policy). If none sets it, go to step 3.
 
 ### Fix a Group Policy object that sets BitLocker policy
 The object overrides the security baseline on this node. Changing security baseline settings through Group Policy isn't supported on Azure Local (see [Manage security defaults for Azure Local](https://learn.microsoft.com/azure/azure-local/manage/manage-secure-baseline)). [Prepare Active Directory for Azure Local deployment](https://learn.microsoft.com/azure/azure-local/deploy/deployment-prep-active-directory) blocks inheritance on the OU of the machines, but a Group Policy object linked with the **Enforced** option, or linked to that OU itself, still applies.
