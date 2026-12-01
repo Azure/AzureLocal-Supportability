@@ -196,7 +196,7 @@ Set-AzsSecurity -Type SecuritySettings -DefaultSettings $fdvSettings -Force -Con
 If the command fails, stop and contact Microsoft Support with the error.
 
 ### 3. Verify the fix
-Run the step 1 script again. It should report `All BitLocker fixed data drive recovery settings match the security baseline.` Then go to [Resume the operation](#resume-the-operation).
+Run the step 1 script again. It should report `All BitLocker fixed data drive recovery settings match the security baseline.` Then go to [Resume the operation](#resume-the-operation). If it still warns about a setting, stop and contact Microsoft Support with its output.
 
 ## Resume the operation
 Resume the deployment or scale-out process that previously failed.
