@@ -87,7 +87,7 @@ This can be a transient error so there are two steps to mitigate the issue.
 Run script on the impacted node. If it shows `Expected count and issue cannot be reproduced.`, the issue is no longer applicable and reproducible on this node.
 
 **Change the `domainJoinedCluster` value properly based on your deployment type.**
-If `Get-OSConfigDesiredConfiguration` isn't recognized, run `Import-AzsOSConfigModule` in the same window first. That command is available from Azure Local 2512.
+If `Get-OSConfigDesiredConfiguration` isn't recognized, run `Import-AzsOSConfigModule` in the same window first. That command is available from Azure Local 2511.
 
 ```powershell
 # Change this value if cluster is not domain joined
@@ -166,7 +166,15 @@ else {
 An empty value (`''`) means the setting isn't on the node. A value that is set but different may be a deliberate customization; save this output, because step 2 sets all eight back to the baseline. After the operation completes, you can set such a value again with `Set-AzsSecurity -Type SecuritySettings -SettingName <setting name> -Value <value>`, using the setting name from step 2. If every setting matches, the settings are in place now; go to [Resume the operation](#resume-the-operation). If the operation then fails again with the same message, contact Microsoft Support with the error message and the output of this script and the Validation script.
 
 ### 2. Reset the settings to the security baseline
-**Changes:** `Set-AzsSecurity` applies the security baseline again on this node only and sets these eight settings to their baseline values. Settings that you changed with `Set-AzsSecurity` stay as you set them, unless they are among these eight. It doesn't change BitLocker encryption, volumes or key protectors, and it doesn't restart the node. It can take several minutes. `-Force` skips the confirmation prompt.
+First check whether any of the eight settings below was set for the whole cluster with `Set-AzsSecurity -Cluster`. This command lists the settings set that way and changes nothing:
+
+```powershell
+(Get-AzsSecurityPolicyIntent -Type SecuritySettings).Keys
+```
+
+If it lists any of the eight names in the script below, stop and contact Microsoft Support. The reset would put that setting back to the baseline value on this node only, so the node would no longer match the cluster.
+
+**Changes:** `Set-AzsSecurity` applies the security baseline again on this node only and sets these eight settings to their baseline values. Settings that you changed with `Set-AzsSecurity` stay as you set them, unless they are among these eight. It doesn't change BitLocker encryption, volumes or key protectors, and it doesn't restart the node. It can take several minutes. `-Confirm:$false` skips the confirmation prompt.
 
 ```powershell
 $fdvSettings = @(
@@ -179,10 +187,10 @@ $fdvSettings = @(
     'BitlockerFDVHideRecoveryPage'
     'BitlockerFDVRequireADBackup'
 )
-Set-AzsSecurity -Type SecuritySettings -DefaultSettings $fdvSettings -Force
+Set-AzsSecurity -Type SecuritySettings -DefaultSettings $fdvSettings -Force -Confirm:$false
 ```
 
-If the command reports that the settings are managed by cluster security intent, they were customized for the whole cluster with `Set-AzsSecurity -Cluster`. Don't override them from this node; stop and contact Microsoft Support. If the command fails for another reason, stop and contact Microsoft Support with the error.
+If the command fails, stop and contact Microsoft Support with the error.
 
 ### 3. Verify the fix
 Run the step 1 script again. It should report `All BitLocker fixed data drive recovery settings match the security baseline.` Then go to [Resume the operation](#resume-the-operation).
