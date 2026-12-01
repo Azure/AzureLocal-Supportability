@@ -100,8 +100,8 @@ $pendingDotNetCheck = {
     $found = 0
     $removed = 0
     foreach ($key in $runOnceKeys) {
-        if (-not (Test-Path -LiteralPath $key)) { continue }
-        $item = Get-Item -LiteralPath $key -ErrorAction Stop
+        # A missing key has no entries. Any other read error stops the check on this node.
+        try { $item = Get-Item -LiteralPath $key -ErrorAction Stop } catch [System.Management.Automation.ItemNotFoundException] { continue }
         foreach ($name in @($item.GetValueNames() | Where-Object { $_ })) {
             $command = [string]$item.GetValue($name)
             if ($command -notmatch '(?i)dotnet|aspnetcore|windowsdesktop|\.NET|Package Cache') { continue }
@@ -197,7 +197,7 @@ Act on the result for each node:
 | `STOP` | The entry runs an affected .NET 10 installer, or it would remove the newest installed version of a runtime for that architecture. | Don't sign in to the node, don't process RunOnce, and don't delete folders. Remove the `STOP` entries as described next, then run the check again. If an older .NET 10 version that you want removed is still installed, contact Microsoft Support. |
 | `REVIEW` | The check can't show that the entry is safe. For example: the command doesn't run a .NET installer with `/uninstall`; no newer version of that runtime and architecture is installed; the installer is for .NET 11 or later, or for an architecture the check doesn't cover, such as Arm64; it's a .NET SDK installer; or it's an ASP.NET Core Hosting Bundle, which also installs the ASP.NET Core Module for Internet Information Services (IIS). | Don't process RunOnce on this node until you confirm that the entry is safe to run, for example that a newer version of what it removes is installed. If you can't confirm it, contact Microsoft Support. |
 
-If the check can't reach a node, the result says nothing about that node. Resolve the error and run the check again.
+If the check can't reach a node, or can't read a RunOnce key on it, it prints an error for that node instead of a result, and that node is not checked. Resolve the error and run the check again.
 
 ### Remove pending STOP entries
 
