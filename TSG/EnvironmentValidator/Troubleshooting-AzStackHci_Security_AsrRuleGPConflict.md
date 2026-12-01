@@ -31,7 +31,7 @@ Azure Local applies its Microsoft Defender Antivirus configuration (including At
 
 The check inspects the node's **Resultant Set of Policy (RSoP)** for any of the known ASR rule GUIDs applied under the ASR policy registry key, and reports each rule it finds together with the **scope** that applied it (the Group Policy scope of management, such as an Active Directory organizational unit, or `Local` for a local group policy).
 
-- **Severity:** Informational status. The check does not fail with an error status; it reports posture. A node needs attention when the severity is **WARNING**. See the detection note.
+- **Severity:** Informational status. The check does not fail with an error status; it reports posture. A node with Group Policy-managed ASR settings reports severity **WARNING**. Decide from the Detail, as the detection note says.
 - **When it runs:** the Environment Checker runs this check as part of the **Security** readiness checks, during **pre-deployment readiness** and during the **pre-update health check**. Because the conflict specifically risks a Solution Update failure, you will most often see it surface in a pre-update readiness run.
 - **Read the Detail and Severity, not the Status (IMPORTANT).** This validator always reports a SUCCESS status, so a filter that looks for a non-success status finds nothing. A node needs attention when its **Detail** reads `Group Policy-managed ASR settings were found` (severity WARNING), or reports that the check or its RSoP query failed. Only the exact Detail `No Group Policy-managed ASR settings were found.` means the node is clean. That healthy Detail contains the words of the warning, so don't search the Detail for them. The steps below read the Detail.
 - **Who owns the fix.** Whoever manages the Group Policy that configures ASR (a domain administrator for a domain GPO, or the node's local administrator for a local group policy). The operator's role is to remove the ASR configuration from Group Policy so the OSConfig-managed Defender baseline applies, then re-run the readiness check.
@@ -105,7 +105,7 @@ try {
 > Retrieving the class and matching `RegistryKey` in PowerShell avoids the escaping problem,
 > and `-ErrorAction Stop` makes a genuine RSoP failure visible instead of silent.
 
-Each `ValueName` is an ASR rule GUID and each `SOMID` is the Group Policy scope that applied it (an Active Directory distinguished name for a domain GPO, or `Local` for a local group policy). The last line gives the result:
+Each `ValueName` is an ASR rule GUID and each `SOMID` is the Group Policy scope that applied it (an Active Directory distinguished name for a domain GPO, or `Local` for a local group policy). A row with an empty `ValueName` can appear next to the rules from the same scope; it is not a rule. The last line gives the result:
 
 - `ASR_GP_RULES_FOUND`: the node has Group Policy-managed ASR rules (listed above it). Continue with step 3.
 - `ASR_GP_RULES_NONE`: the node has no Group Policy-managed ASR rules.
@@ -192,7 +192,7 @@ Let the Azure Local security baseline (OSConfig) manage Defender ASR rather than
 
 > **Note:** the Remediation link that this check prints (`aka.ms/azurelocalsecuritydefenderpolicyTSG`) does not currently resolve to a document. Use the guidance in this TSG and the security-baseline links above.
 
-Removing an ASR rule from Group Policy so the OSConfig-managed Defender baseline applies is a [LOW RISK] change. Coordinate with whoever owns the reported GPO, and confirm the OSConfig security baseline is the intended source of the Defender configuration for these nodes.
+**Changes:** for a domain scope, editing the GPO changes the ASR setting on every computer the GPO applies to, not only these nodes, and unlinking the GPO removes all of its settings from that scope. For a `Local` scope, it changes only that node. `gpupdate /force /target:computer` re-applies all computer policy on the node where you run it, not only ASR. Nodes don't restart and running VMs are not affected. Coordinate with whoever owns the reported GPO, and confirm the OSConfig security baseline is the intended source of the Defender configuration for these nodes.
 
 ### 6. Verification: prove the failure cleared
 
