@@ -238,12 +238,14 @@ Run these steps on the node that your result names, after you set the variables 
    ```
 
    Expected result: one row whose `DisplayName` is `VLAN ID`. If nothing is listed, the driver doesn't expose the property.
-2. Use another adapter that supports VLAN IDs for the storage intent, or update the adapter's driver to the version that your hardware vendor supports for Azure Local, following the vendor's procedure. Use the same driver on every adapter of the intent on every machine, including a machine that you add to an existing cluster: the validator's driver consistency test (`AzureLocal_Network_Test_NetworkAdapter_DriverConsistency`) checks that for each intent. Then run step 1 again.
+2. Use another adapter that supports VLAN IDs, or update the adapter's driver to the version that your hardware vendor supports for Azure Local, following the vendor's procedure. Then run step 1 again.
+   - To use another adapter, rename this adapter, and then give the other adapter this adapter's old name, with `Rename-NetAdapter` as in the steps for the `Expected [ 1 ] adapter` failure, below. On Add Node, do it this way and don't change the storage intent, which belongs to the running cluster. In a deployment that hasn't started, you can instead change the adapter names in the storage intent of the deployment, which applies to every machine.
+   - Use the same driver on every adapter of the intent on every machine: the validator's driver consistency test (`AzureLocal_Network_Test_NetworkAdapter_DriverConsistency`) checks that for each intent. On Add Node, that's the driver that the machines of the cluster already use. Updating the driver on those machines changes the running cluster, so plan it separately, one machine at a time, following the vendor's procedure.
 
    > [!WARNING]
    > A driver update isn't limited to the adapter that your result names. It can restart every port that uses the same driver, including the management adapters, so this machine can lose its network connection, and it can need a reboot.
 
-   **Changes:** replaces the driver for every adapter that uses it.
+   **Changes:** replaces the driver for every adapter on this machine that uses it. Other machines aren't affected.
 
    **Plan for:** console or out-of-band access to the machine, such as its baseboard management controller (BMC), in case the network connection drops; a time when a restart of the machine is acceptable; and the vendor's rollback procedure, such as keeping the current driver package so that you can reinstall it.
 
