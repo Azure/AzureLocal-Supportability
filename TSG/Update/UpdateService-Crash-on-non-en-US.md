@@ -198,7 +198,7 @@ $settingsMitigation = {
     }
 
     # Keep a copy of the original file for rollback, then save the updated XML
-    $backupPath = "$settingsFilePath.$((Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')).bak"
+    $backupPath = "$settingsFilePath.$((Get-Date).ToUniversalTime().ToString("yyyyMMdd'T'HHmmss'Z'", [Globalization.CultureInfo]::InvariantCulture)).bak"
     Copy-Item -LiteralPath $settingsFilePath -Destination $backupPath
     Write-Host "[$($env:ComputerName)] Saved a copy of the original file as $backupPath"
     Write-Host "[$($env:ComputerName)] Saving modified Settings.xml to $settingsFilePath"
