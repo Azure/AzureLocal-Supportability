@@ -85,11 +85,13 @@ Boot Manager Update Status: BootManagerUpdatedAndInUse. Windows UEFI CA cert Ins
 ```
 
 ```
-Boot Manager Update Status: BootManagerNotUpdated. Windows UEFI CA cert Installed: Unknown. Microsoft UEFI CA cert Installed: Unknown. Microsoft Option ROM UEFI CA cert Installed: Unknown. KEK cert Installed: Unknown.
+Boot Manager Update Status: BootManagerNotUpdated. Windows UEFI CA cert Installed: False. Microsoft UEFI CA cert Installed: False. Microsoft Option ROM UEFI CA cert Installed: False. KEK cert Installed: False.
 ```
 
+When the check hits an error, it appends the error to the same line. Values it didn't get to read show `Unknown`:
+
 ```
-An error occurred while checking Secure Boot status: Access denied while querying UEFI variables
+Boot Manager Update Status: Unknown. Windows UEFI CA cert Installed: Unknown. Microsoft UEFI CA cert Installed: Unknown. Microsoft Option ROM UEFI CA cert Installed: Unknown. KEK cert Installed: Unknown. An error occurred while checking Secure Boot status: <error text>
 ```
 
 What each state means:
@@ -97,7 +99,7 @@ What each state means:
 - **A certificate `Installed: False`**: that 2023 certificate has not yet been added to the node's UEFI database. The rollout has not completed on this node (most commonly because the node has not yet gone through the 2603+ Solution Update, or its firmware has not applied the update, see remediation Case A).
 - **`BootManagerNotUpdated`**: the updated (Windows UEFI CA 2023 signed) boot manager has not been applied yet.
 - **`BootManagerUpdatedButUnableToDetermineInUseStatus`**: the updated boot manager is present but not yet confirmed in use; this usually clears after a reboot.
-- **Certificates `Unknown` with an error line**: the check could not read the UEFI variables (for example access-denied); resolve the read error, then re-evaluate.
+- **`Unknown` values followed by `An error occurred while checking Secure Boot status`**: the check could not finish reading the node (for example, it could not read the UEFI variables). Resolve the error, then re-evaluate.
 
 A healthy node reads: `Boot Manager Update Status: BootManagerUpdatedAndInUse` with all four certificates `Installed: True`.
 
@@ -135,14 +137,19 @@ On Azure Local the 2023 Secure Boot certificates are installed by the **platform
 
    Apply Secure Boot updates and BIOS/UEFI firmware updates in separate maintenance steps, not on the same reboot. See the canonical Secure Boot TSG (linked below) for the per-OEM minimum-BIOS table and the firmware-update prerequisites.
 
-3. **If a node stays incomplete because it needs another reboot (Case B):** the number of reboots required is not deterministic. Reboot the node (drained) and re-check, or wait for the next Solution Update to continue.
+3. **If a node stays incomplete because it needs another reboot (Case B):** the number of reboots required is not deterministic. Drain the node, reboot it, then resume it with `Resume-ClusterNode` (a drained node comes back `Paused` after the reboot), and re-check. Or wait for the next Solution Update to continue.
 
 **Background and step-by-step remediation (read these):**
 
 - [Troubleshooting guide: Azure Local UEFI 2023 Secure Boot Update](https://github.com/Azure/AzureLocal-Supportability/blob/main/TSG/Security/TSG-Azure-Local-UEFI-2023-Secure-Boot-Update.md): the step-by-step completion checks, the per-OEM minimum-BIOS table, and the reboot/BIOS cases.
 - [Manage Secure Boot updates (Microsoft Learn)](https://learn.microsoft.com/azure/azure-local/manage/manage-secure-boot-updates): how Azure Local orchestrates the rollout, monitoring, and the recommended before/during/after workflow.
 
-This is a [MEDIUM RISK] change: the rollout is a measured-boot change with reboots and a BitLocker-recovery risk if the recovery key is not backed up; the DBX revocation stage is irreversible while Secure Boot stays enabled, so let the platform orchestration sequence it and follow the canonical TSG rather than forcing it by hand.
+**Changes:** the rollout writes the 2023 certificates into each node's UEFI Secure Boot databases and replaces its boot manager, and it reboots the nodes one at a time. An OEM firmware update changes the node's BIOS/UEFI firmware.
+
+**Plan for:** a maintenance window, and every node's BitLocker recovery key backed up first. Secure Boot changes are measured-boot changes and can trigger BitLocker recovery.
+
+> [!WARNING]
+> The DBX revocation stage can't be undone while Secure Boot stays enabled. Let the platform orchestration sequence it and follow the canonical TSG rather than forcing it by hand.
 
 ### 6. Verification: prove the failure cleared
 
