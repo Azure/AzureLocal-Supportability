@@ -177,7 +177,7 @@ Remove the Attack Surface Reduction configuration from **every Group Policy scop
 
    `Computer Configuration > Policies > Administrative Templates > Windows Components > Microsoft Defender Antivirus > Microsoft Defender Exploit Guard > Attack Surface Reduction > Configure Attack Surface Reduction rules`
 
-   Set it to **Not Configured** (or remove the specific rule entries). If the GPO exists only to set ASR on these nodes, unlinking it from the scope has the same effect. Before you change it, back up the GPO in the Group Policy Management Console (right-click the GPO, then **Back Up**), so its owner can restore it if the change has to be undone.
+   Set it to **Not Configured** (or remove the specific rule entries). If the GPO exists only to set ASR on these nodes, unlinking it from the scope has the same effect. Before you change it, back up the GPO in the Group Policy Management Console (right-click the GPO, then **Back Up**), so its owner can restore it if the change has to be undone. Restoring a backup doesn't re-create the GPO's links, so if you unlink the GPO instead, record each scope it was linked to so the links can be re-created.
 
 2. **For a local scope (`SOMID` is `Local`):** on the affected node, open `gpedit.msc` and set the same policy to **Not Configured**:
 
