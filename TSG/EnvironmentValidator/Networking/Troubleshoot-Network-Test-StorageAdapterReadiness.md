@@ -118,6 +118,8 @@ Use a result from the deployment or add-node validation that you're running now.
        Format-Table TimeCreated, TargetResourceID, @{ Label = "Detail"; Expression = { $_.AdditionalData.Detail } } -Wrap
    ```
 
+   If the command lists nothing, no adapter's newest result of this test failed on this machine. If it returns `No events were found that match the specified selection criteria` or `There is not an event log on the localhost computer that matches "AzStackHciEnvironmentChecker"`, the validator didn't run on this machine: run the command on the machine where it ran, or take the result from the output of the operation.
+
 2. Sign in to that node and open a PowerShell window. Run all the remediation steps for this result on that node and in that same window, because they use the variables that the next step sets.
 3. Set the node and the adapter name from the result, and check them. Replace `<TargetResourceID>` with the value of `TargetResourceID` from your result, exactly as it appears, for example `AZLOC-NODE1, ethernet 3`. If the node is `localhost`, replace `localhost` with the name of this machine. This step changes nothing.
    ```powershell
@@ -185,7 +187,7 @@ Run these steps on the node that your result names, after you set the variables 
 
    **Changes:** removes the manual and DHCP IPv4 addresses from the Storage Adapter that your result names. Other adapters aren't affected.
 
-   **Plan for:** removing an address ends any connection that uses it. Before you run this step, make sure you have another way to reach the machine, such as its console, its BMC or the management adapter, and check that the default route doesn't use this adapter: `Get-NetAdapter -Name $adapterName | Get-NetRoute -DestinationPrefix 0.0.0.0/0 -AddressFamily IPv4` should return `No matching MSFT_NetRoute objects found`. If it returns a route, follow the steps for the default route failure, below, first. Note each address and its `PrefixLength` from step 3's command before you remove them. To put an address back, run `Get-NetAdapter -Name $adapterName | New-NetIPAddress -IPAddress <Address> -PrefixLength <PrefixLength>`.
+   **Plan for:** removing an address ends any connection that uses it. Before you run this step, make sure you have another way to reach the machine, such as its console, its BMC or the management adapter, and check that the default route doesn't use this adapter: `Get-NetAdapter -Name $adapterName | Get-NetRoute -DestinationPrefix 0.0.0.0/0 -AddressFamily IPv4` should return `No matching MSFT_NetRoute objects found`. If it returns a route, follow the steps for the default route failure, below, first. Before you remove the addresses, run the command in step 3 of this section, which lists them, and note each `IPAddress` and its `PrefixLength`. To put an address back, run `Get-NetAdapter -Name $adapterName | New-NetIPAddress -IPAddress <Address> -PrefixLength <PrefixLength>`.
 2. Disable DHCP on the Storage Adapter.
    ```powershell
    Get-NetAdapter -Name $adapterName | Set-NetIPInterface -Dhcp Disabled
