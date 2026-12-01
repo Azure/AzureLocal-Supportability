@@ -141,11 +141,9 @@ catch {
 }
 if ($secureBootEnabled -eq $true) {
     Write-Output "SECURE_BOOT_ON: Secure Boot is enabled. No issue found in Secure Boot setting."
-}
-elseif ($secureBootEnabled -eq $false) {
+} elseif ($secureBootEnabled -eq $false) {
     Write-Output "SECURE_BOOT_OFF: Secure Boot is turned off. Follow the Mitigation Details section."
-}
-else {
+} else {
     Write-Output "SECURE_BOOT_UNKNOWN: The Secure Boot status could not be read. See the error above."
 }
 ```
@@ -247,8 +245,7 @@ if (Get-Command Get-BitLockerVolume -ErrorAction SilentlyContinue) {
     else {
         Write-Output "BITLOCKER_UNKNOWN: The protection status of $env:SystemDrive is '$protection' and its volume status is '$volumeStatus'. Do not change firmware until you know whether BitLocker protects the drive."
     }
-}
-else {
+} else {
     Write-Output "BITLOCKER_TOOLS_MISSING: The BitLocker cmdlets are not on this machine, so this check can't tell whether BitLocker protects $env:SystemDrive. Do not change firmware until you know."
 }
 ```
@@ -345,8 +342,7 @@ if (Get-Command Invoke-AzStackHciHardwareValidation -ErrorAction SilentlyContinu
         Write-Output "$($result.Name): $($result.Status) ($($result.Severity))"
         Write-Output $result.AdditionalData.Detail
     }
-}
-else {
+} else {
     Write-Output "ENVIRONMENT_CHECKER_NOT_FOUND: The Environment Checker module is not on this machine. Rely on the checks in Issue Validation and Step 4."
 }
 ```
