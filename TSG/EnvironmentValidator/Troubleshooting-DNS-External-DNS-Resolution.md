@@ -175,40 +175,46 @@ cluster member. The supported fix differs:
 
 **Deployment-time only:** set the cloud-specific target, identify the management adapter by the node's known management
 IPv4 address, capture its current DNS values, apply the documented DNS servers, and verify
-each configured server directly:
+each configured server directly. Paste or run the whole block at once: it is wrapped in
+`& { }` so that a failed management-IP check stops it before `Set-DnsClientServerAddress`
+runs.
 
 ```powershell
-$externalName = '<source-defined-name-from-the-cloud-table>'
-$ManagementIp = '<node-management-ipv4>'
-$mgmt = @(Get-NetIPConfiguration | Where-Object {
-    $_.NetAdapter.Status -eq 'Up' -and ($_.IPv4Address.IPAddress -contains $ManagementIp)
-})
-if ($mgmt.Count -ne 1) {
-    throw "Expected exactly one up adapter owning $ManagementIp; found $($mgmt.Count). Confirm the management IP and adapter before proceeding."
-}
-$mgmtAlias = $mgmt[0].InterfaceAlias
-"Management adapter: $mgmtAlias"
-
-$dnsSnapshot = @(Get-DnsClientServerAddress -InterfaceAlias $mgmtAlias -AddressFamily IPv4 |
-    Select-Object InterfaceAlias, @{ n = 'ServerAddresses'; e = { @($_.ServerAddresses) } })
-$dnsSnapshot | ConvertTo-Json -Depth 3
-
-Set-DnsClientServerAddress -InterfaceAlias $mgmtAlias -ServerAddresses '<dns1>','<dns2>'
-
-foreach ($dns in ((Get-DnsClientServerAddress -InterfaceAlias $mgmtAlias -AddressFamily IPv4).ServerAddresses | Sort-Object -Unique)) {
-    try {
-        $records = @(Resolve-DnsName -Name $externalName -Server $dns -Type A -DnsOnly -ErrorAction Stop)
-        '{0}: {1} A record(s)' -f $dns, $records.Count
+& {
+    $externalName = '<source-defined-name-from-the-cloud-table>'
+    $ManagementIp = '<node-management-ipv4>'
+    $mgmt = @(Get-NetIPConfiguration | Where-Object {
+        $_.NetAdapter.Status -eq 'Up' -and ($_.IPv4Address.IPAddress -contains $ManagementIp)
+    })
+    if ($mgmt.Count -ne 1) {
+        throw "Expected exactly one up adapter owning $ManagementIp; found $($mgmt.Count). Confirm the management IP and adapter before proceeding."
     }
-    catch {
-        '{0}: query failed: {1}' -f $dns, $_.Exception.Message
+    $mgmtAlias = $mgmt[0].InterfaceAlias
+    "Management adapter: $mgmtAlias"
+
+    $dnsSnapshot = @(Get-DnsClientServerAddress -InterfaceAlias $mgmtAlias -AddressFamily IPv4 |
+        Select-Object InterfaceAlias, @{ n = 'ServerAddresses'; e = { @($_.ServerAddresses) } })
+    $dnsSnapshot | ConvertTo-Json -Depth 3
+
+    Set-DnsClientServerAddress -InterfaceAlias $mgmtAlias -ServerAddresses '<dns1>','<dns2>'
+
+    foreach ($dns in ((Get-DnsClientServerAddress -InterfaceAlias $mgmtAlias -AddressFamily IPv4).ServerAddresses | Sort-Object -Unique)) {
+        try {
+            $records = @(Resolve-DnsName -Name $externalName -Server $dns -Type A -DnsOnly -ErrorAction Stop |
+                Where-Object { $_.Type -eq 'A' })
+            '{0}: {1} A record(s)' -f $dns, $records.Count
+        }
+        catch {
+            '{0}: query failed: {1}' -f $dns, $_.Exception.Message
+        }
     }
 }
 ```
 
 If this does not resolve the issue, or the node is already a deployed cluster member,
 follow the upstream-server decision tree in [Remediation](#remediation). To restore the
-live node configuration, use the recorded `$dnsSnapshot` values, not a blind reset.
+live node configuration, use the `ServerAddresses` values the block printed from
+`$dnsSnapshot`, not a blind reset.
 
 ### Fast read-only check
 
@@ -233,7 +239,8 @@ $dnsServers = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Sile
     Sort-Object -Unique)
 foreach ($dns in $dnsServers) {
     try {
-        $records = @(Resolve-DnsName -Name $externalName -Server $dns -Type A -DnsOnly -ErrorAction Stop)
+        $records = @(Resolve-DnsName -Name $externalName -Server $dns -Type A -DnsOnly -ErrorAction Stop |
+            Where-Object { $_.Type -eq 'A' })
         [pscustomobject]@{
             DnsServer = $dns
             Status    = if ($records.Count -gt 0) { 'PASS: A records returned' } else { 'FAILURE: no A records' }
@@ -278,8 +285,8 @@ are covered right after it.
 
 Read the newest health-check result file on the cluster's infrastructure share and
 filter to this check. The on-box result stores the human-readable status and message
-under `AdditionalData`, so project those (the top-level `Status` is a numeric enum and
-the top-level `Description` is generic):
+under `AdditionalData`, so project those (in this file the top-level `Status` is a string
+such as `SUCCESS`, and the top-level `Description` is generic):
 
 ```powershell
 $base = 'C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\Updates\HealthCheck\System'
@@ -298,10 +305,9 @@ if ($base) {
 
 if (-not $latest) {
     Write-Warning "No HealthCheck result file found on this node (the folder is missing or no health check has run yet). Read the AzStackHciEnvironmentChecker event log (Event ID 17205) instead, or run this on a different node."
-}
-else {
+} else {
     Write-Host "Reading: $($latest.FullName)"
-    Get-Content $latest.FullName -Raw | ConvertFrom-Json |
+    (Get-Content $latest.FullName -Raw | ConvertFrom-Json) |
         Where-Object { $_.Name -like '*ExternalDnsResolution*' -or $_.Name -like '*Test_External_Hostname_Resolution*' } |
         Where-Object { $_.AdditionalData.Status -eq 'FAILURE' } |
         Select-Object Name, Severity,
@@ -315,8 +321,10 @@ Each row is one currently-failing DNS server on one node. The dedicated validato
 appear as either `AzStackHci_DNS_ExternalDnsResolution` or
 `AzStackHci_DNS_Test_External_Hostname_Resolution`, depending on the build and health-check
 path, so keep both filters. The human-readable status and message are under
-`AdditionalData.Status` and `AdditionalData.Detail`; the top-level `Status` is a numeric
-enum and the top-level `Description` is generic.
+`AdditionalData.Status` and `AdditionalData.Detail`; the top-level `Description` is
+generic. The top-level `Status` differs by source: the result file holds a string such as
+`SUCCESS`, and the Event ID 17205 message holds a number such as `0`. Filter on
+`AdditionalData.Status` (`SUCCESS` or `FAILURE`), as the queries in this guide do.
 
 When the shared result file is unavailable, use the runnable Event ID 17205 path on the
 affected node. The event message is JSON, so parse it before filtering and project the
@@ -506,8 +514,7 @@ place to look for this validator.
           Status = 'NO FILES'
           Detail = "No Environment Checker component files found under: $($componentLogRoots -join ', ')"
       }
-  }
-  else {
+  } else {
       $componentFiles | Select-Object FullName, LastWriteTime, Length
       Select-String -Path $componentFiles.FullName `
           -Pattern 'ExternalDnsResolution|Test_External_Hostname_Resolution'
@@ -581,14 +588,13 @@ the [Glossary](#glossary) at the end of this guide._
 
    if (-not $dnsServers) {
        'NO DNS SERVER CONFIGURED on an up adapter'
-   }
-   else {
+   } else {
        foreach ($dns in $dnsServers) {
            $tcp53Reachability = Test-NetConnection -ComputerName $dns -Port 53 `
                -InformationLevel Quiet -WarningAction SilentlyContinue
            try {
                $records = @(Resolve-DnsName -Name $externalName -Server $dns `
-                   -Type A -DnsOnly -ErrorAction Stop)
+                   -Type A -DnsOnly -ErrorAction Stop | Where-Object { $_.Type -eq 'A' })
                $resolution = if ($records.Count -gt 0) { 'A records returned' } else { 'No A records' }
                $detail = if ($records.Count -gt 0) {
                    ($records | ForEach-Object IPAddress) -join ', '
@@ -598,8 +604,13 @@ the [Glossary](#glossary) at the end of this guide._
                }
            }
            catch {
-               $resolution = 'Query failed'
-               $detail = $_.Exception.Message
+               if ($_.FullyQualifiedErrorId -like 'DNS_ERROR_RCODE_NAME_ERROR*') {
+                   $resolution = 'Name does not exist'
+                   $detail = "The server answered that $externalName does not exist (NXDOMAIN)."
+               } else {
+                   $resolution = 'Query failed'
+                   $detail = $_.Exception.Message
+               }
            }
 
            [pscustomobject]@{
@@ -612,12 +623,13 @@ the [Glossary](#glossary) at the end of this guide._
    }
    ```
 
-   Interpret the lanes independently. `Reachable` plus `No A records` means the server
-   answered but cannot resolve the required public name, so investigate forwarders,
-   conditional forwarders, or split-horizon zones. `Unreachable` or `Query failed`
-   points first to routing, firewall, service availability, or a timeout. A server can
-   answer DNS over UDP while TCP/53 is blocked, so `Tcp53Reachability` is a secondary
-   reachability clue, not proof by itself; do not change DNS based on that field alone.
+   Interpret the lanes independently. `Reachable` plus `No A records` or
+   `Name does not exist` means the server answered but cannot resolve the required public
+   name, so investigate forwarders, conditional forwarders, or split-horizon zones.
+   `Unreachable` or `Query failed` points first to routing, firewall, service
+   availability, or a timeout. A server can answer DNS over UDP while TCP/53 is blocked,
+   so `Tcp53Reachability` is a secondary reachability clue, not proof by itself; do not
+   change DNS based on that field alone.
 
    A correct result is `Reachable` with `A records returned` for each configured server.
    `Unreachable` or `Query failed` means the server path needs investigation first; it
@@ -772,7 +784,7 @@ $dnsServers = @(Get-DnsClientServerAddress -AddressFamily IPv4 |
 foreach ($dns in $dnsServers) {
     try {
         $records = @(Resolve-DnsName -Name $externalName -Server $dns `
-            -Type A -DnsOnly -ErrorAction Stop)
+            -Type A -DnsOnly -ErrorAction Stop | Where-Object { $_.Type -eq 'A' })
         [pscustomobject]@{
             DnsServer = $dns
             Status    = if ($records.Count -gt 0) { 'PASS' } else { 'FAILURE: no A records' }
