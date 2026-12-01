@@ -185,7 +185,7 @@ Run these steps on the node that your result names, after you set the variables 
 
    **Changes:** removes the manual and DHCP IPv4 addresses from the Storage Adapter that your result names. Other adapters aren't affected.
 
-   **Plan for:** removing an address ends any connection that uses it. Before you run this step, make sure you have another way to reach the machine, such as its console, its BMC or the management adapter, and check that the default route doesn't use this adapter: `Get-NetAdapter -Name $adapterName | Get-NetRoute -DestinationPrefix 0.0.0.0/0 -AddressFamily IPv4` should return `No matching MSFT_NetRoute objects found`. If it returns a route, follow the steps for the default route failure, below, first.
+   **Plan for:** removing an address ends any connection that uses it. Before you run this step, make sure you have another way to reach the machine, such as its console, its BMC or the management adapter, and check that the default route doesn't use this adapter: `Get-NetAdapter -Name $adapterName | Get-NetRoute -DestinationPrefix 0.0.0.0/0 -AddressFamily IPv4` should return `No matching MSFT_NetRoute objects found`. If it returns a route, follow the steps for the default route failure, below, first. Note each address and its `PrefixLength` from step 3's command before you remove them. To put an address back, run `Get-NetAdapter -Name $adapterName | New-NetIPAddress -IPAddress <Address> -PrefixLength <PrefixLength>`.
 2. Disable DHCP on the Storage Adapter.
    ```powershell
    Get-NetAdapter -Name $adapterName | Set-NetIPInterface -Dhcp Disabled
