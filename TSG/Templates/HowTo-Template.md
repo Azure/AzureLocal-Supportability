@@ -155,7 +155,7 @@ Describe the impact of each action in plain words before it appears in this guid
 - Disruptive steps: steps that can affect management operations, a single node, or workload placement, or that need a restart, drain, or maintenance window. Also add a `**Plan for:**` line, for example "**Plan for:** drain the machine and schedule a maintenance window."
 - Steps that can't be undone, can interrupt running workloads, alter security posture, modify firmware, delete resources, or lose data: also add a `> [!WARNING]` callout that states the consequence, for example "This can't be undone." or "Running VMs stop if the machine is not drained first." You can also label these steps `[HIGH RISK]`.
 - Do not add `[LOW RISK]`, `[MEDIUM RISK]`, or `[READ-ONLY]` labels.
-- Steps that need a person, such as a physical or off-machine action or an owner's decision: start the paragraph with `**Operator action.**` or `**Stop here and confirm.**` and follow it with a read-only check. See [Step that needs a person](Markdown-Snippets.md#step-that-needs-a-person).
+- Steps that need a person, such as a physical or off-machine action or an owner's decision: start the paragraph with `**Operator action.**` or `**Stop here and confirm.**` and follow it with a read-only check, or end it with a "Done when" sentence if no check can run on the machine. See [Step that needs a person](Markdown-Snippets.md#step-that-needs-a-person).
 
 Document the maintenance impact before any action that changes state:
 
