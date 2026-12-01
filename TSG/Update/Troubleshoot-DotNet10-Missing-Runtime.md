@@ -51,16 +51,26 @@ We have not validated that .NET 8 has the bug, but just in case, the steps inclu
 | Windows Admin Center (standalone host) | absent | Not characterized. |
 | Windows Admin Center in the Azure portal | absent | Not characterized. |
 
-To list these events for the last 30 days, run this on each node:
+To list these events for the last 30 days, run this block on each node:
 
 ```powershell
-Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = '.NET Runtime'; Id = 1023; StartTime = (Get-Date).AddDays(-30) } -ErrorAction SilentlyContinue |
-    Where-Object { $_.Message -like '*You must install*' } |
-    Select-Object -First 10 -Property TimeCreated, MachineName, Message |
-    Format-List
+& {
+    try {
+        $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = '.NET Runtime'; Id = 1023; StartTime = (Get-Date).AddDays(-30) } -ErrorAction Stop |
+            Where-Object { $_.Message -like '*You must install*' })
+    } catch {
+        if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw }
+        $events = @()
+    }
+    if ($events.Count -eq 0) {
+        "No .NET Runtime event 1023 for a missing runtime on $env:COMPUTERNAME in the last 30 days."
+    } else {
+        $events | Select-Object -First 10 -Property TimeCreated, MachineName, Message | Format-List
+    }
+}
 ```
 
-Each event shows when it was written, the node and the full message. No output means no such event on that node in that period.
+Each event shows when it was written, the node and the full message. If the node has no such event in that period, the block says so in one line. If it prints an error instead, it couldn't read the log, so the result says nothing about the events: resolve the error before you rely on this check.
 
 ## Diagnosis
 
@@ -208,7 +218,7 @@ If `ECEAgent` is stopped on a node or the orchestrator group is offline, start o
 - `ECEAgent`: on the node where it's stopped, run `Start-Service -Name ECEAgent`.
 - HCI Orchestrator: run `Get-ClusterGroup "*HCI Orchestrator*" | Start-ClusterGroup`.
 
-Then rerun the Diagnosis. If you used the event check in [Where this failure appears](#where-this-failure-appears), run it again on each node where you started a service: no event should be newer than the start. If a component still does not start, stop and contact Microsoft Support.
+Then rerun the Diagnosis. If you used the event check in [Where this failure appears](#where-this-failure-appears), run it again on each node where you started a service: it should list no event newer than the start. If it prints an error, it couldn't read the log, and the start isn't confirmed. If a component still does not start, stop and contact Microsoft Support.
 
 ## Escalation
 
