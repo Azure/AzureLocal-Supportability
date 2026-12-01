@@ -19,7 +19,7 @@
   </tr>
   <tr>
     <th style="text-align:left;">Impact</th>
-    <td>Deployment or Add Node stops at validation until every failing Storage Adapter is fixed. The fix changes only the Storage Adapter that each result names, before Network ATC configures it, so running workloads aren't affected. A driver update, for an adapter that doesn't support VLANID, is the exception: it can affect every port that uses that driver. The customer's IT team or the partner that deploys the system usually runs it, in a few minutes per adapter.</td>
+    <td>Deployment or Add Node stops at validation until every failing Storage Adapter is fixed. The fix changes only the Storage Adapter that each result names, before Network ATC configures it, so running workloads aren't affected. There are two exceptions: a driver update, for an adapter that doesn't support VLANID, can affect every port that uses that driver, and a change to the adapter names in the storage intent of a deployment that hasn't started applies to every machine. The customer's IT team or the partner that deploys the system usually runs it, in a few minutes per adapter.</td>
   </tr>
   <tr>
     <th style="text-align:left;">Applicable Scenarios</th>
@@ -44,7 +44,7 @@ All Storage Adapters on every node in the cluster must:
 
 - Not have any IP addresses configured manually or via DHCP
 - Support VLANID (the adapter must expose the VLANID property)
-- Not have a VLANID configured (the value should be blank or zero). On current releases, a VLANID that equals the storage VLAN ID set for that adapter in the deployment also passes.
+- Not have a VLANID configured (the value should be blank or zero)
 - Have a unique name per node (no duplicate adapter names on the same node)
 - On current releases, also be Up and have no default route
 
@@ -203,8 +203,6 @@ Run these steps on the node that your result names, after you set the variables 
 
 The Storage Adapter should support VLANID, but not have a value configured. Network ATC will configure the VLANID as part of the deployment process. To remediate this issue, follow these steps for each node and Storage Adapter that is listed.
 
-On current releases, this failure reads `Adapter has the following VLANID configured: [ y ]. The Storage adapter should support VLANID and have VLANID [ 0 ] or the expected VLANID [ z ].`, where `z` is the storage VLAN ID set for that adapter in the deployment. Setting the VLANID to 0, as the steps below do, passes in both cases.
-
 #### Remediation Steps
 
 Run these steps on the node that your result names, after you set the variables in [Before you start the remediation steps](#before-you-start-the-remediation-steps).
@@ -302,10 +300,17 @@ Run these steps on the node that your result names, after you set the variables 
 
 ### Failure: Expected [ 1 ] adapter with name [ x ]. But found [ n ].
 
-The adapter name in the storage intent of your deployment must match exactly one physical adapter on each machine. With `n` = `0`, the machine has no physical adapter with that name, and step 3 of [Before you start the remediation steps](#before-you-start-the-remediation-steps) returns an error from `Get-NetAdapter`.
+The adapter name in the storage intent of your deployment must match exactly one physical adapter on each machine. With `n` = `0`, the machine has no physical adapter with that name, and step 3 of [Before you start the remediation steps](#before-you-start-the-remediation-steps) prints `This machine doesn't have exactly one physical adapter named <adapter> (found 0). Don't run the remediation steps.`
 
 1. List the physical adapters on the machine. This step changes nothing.
    ```powershell
    Get-NetAdapter -Physical | Format-Table Name, InterfaceDescription, Status
    ```
-2. Use the same adapter names on every machine. Either change the adapter names in the storage intent of your deployment to the names in this list, or rename the adapter on this machine with `Rename-NetAdapter` so that its name matches the storage intent. Then run the validation again.
+2. Make the adapter names match, then run the validation again:
+   - Add Node: don't change the storage intent, which belongs to the running cluster. Run `Get-NetIntent` on an existing machine of the cluster to see the adapter names in the storage intent, and rename the adapter on the new machine to that name.
+   - A deployment that hasn't started: rename the adapter on this machine the same way, or change the adapter names in the storage intent of the deployment to the names in this list. The intent applies to every machine, so the names must then be the same on all of them.
+   ```powershell
+   Rename-NetAdapter -Name "<CurrentName>" -NewName "<NameInStorageIntent>"
+   ```
+
+   **Changes:** renames that adapter on this machine only. Other adapters and machines aren't affected.
