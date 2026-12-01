@@ -67,7 +67,7 @@ The validator runs only during deployment validation, before the cluster is crea
 $result = $null
 $readError = $null
 try {
-    $result = Get-WinEvent -FilterHashtable @{ LogName = 'AzStackHciEnvironmentChecker'; Id = 17205 } -ErrorAction Stop |
+    $result = Get-WinEvent -LogName 'AzStackHciEnvironmentChecker' -FilterXPath '*[System[EventID=17205]]' -ErrorAction Stop |
         Where-Object { $_.Message -match 'AzStackHci_Network_Test_Network_StorageVlanFor2NodeSwitchLess' } |
         Select-Object -First 1
 } catch {
@@ -90,7 +90,7 @@ The output is one line with the time in UTC, the status, and the detail, for exa
 <date> <time>Z FAILURE Found [ 1 ] storage VLANID in the configuration: 711
 ```
 
-If it prints `READ_ERROR:` followed by an error message, the event log couldn't be read, so the command can't tell whether a result exists. Run it again in a PowerShell session opened as an administrator. If it still fails, use the log file in the last row of this table.
+If it prints `READ_ERROR:` followed by an error message, the event log couldn't be read, so the command can't tell whether a result exists. This happens, for example, in a session that isn't running as an administrator. Run it again in a PowerShell session opened as an administrator. If it still fails, use the log file in the last row of this table, which also needs an administrator to read it, and don't treat the check as skipped.
 
 If it prints `NO_RESULT_FOUND`, run it on the other node. If neither node has a result, the check was skipped because the deployment isn't a 2-node switchless deployment, or the entry is no longer in the event log. In that case, look in the log file in the last row of this table:
 
