@@ -70,7 +70,7 @@ Invoke-Command -ComputerName $servers -ScriptBlock {
 
 When removal of a previous .NET version is deferred until the next administrator sign-in, the .NET installer writes an uninstall command to the RunOnce registry key. For more information, see [Choose when previous versions are removed](https://learn.microsoft.com/dotnet/core/install/windows#choose-when-previous-versions-are-removed). The command runs the cached installer of the version it removes with `/uninstall`, so the installer's file name shows which product, version and architecture that is.
 
-The check compares that version with the runtime inventory for the same architecture: `%ProgramFiles%\dotnet` for x64 installers and `%ProgramFiles(x86)%\dotnet` for x86 installers. It labels an entry `OK` only when the command uninstalls a runtime of .NET 10 or earlier and the check finds a strictly newer installed version of every runtime that the installer removes. Anything it can't prove is labeled `REVIEW`.
+The check compares that version with the runtime inventory for the same architecture: `%ProgramFiles%\dotnet` for x64 installers and `%ProgramFiles(x86)%\dotnet` for x86 installers. It labels an entry `OK` only when the command uninstalls a runtime of .NET 10 or earlier and the check finds a strictly newer installed version of every runtime that the installer removes. A version counts as installed only when its folder holds the runtime's `.deps.json` file, so an empty or partial folder left behind by an earlier removal doesn't count. Anything it can't prove is labeled `REVIEW`.
 
 Run this check from elevated Windows PowerShell. Replace the example names with your nodes. It reads the registry and changes nothing.
 
@@ -127,7 +127,9 @@ $pendingDotNetCheck = {
                             $path = Join-Path $roots[$a] "shared\$fw"
                             $installed = @()
                             if (Test-Path -LiteralPath $path) {
+                                # A version folder without the framework's .deps.json file is a remnant, not an installed runtime.
                                 $installed = @(Get-ChildItem -LiteralPath $path -Directory |
+                                    Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName "$fw.deps.json") } |
                                     ForEach-Object { $v = $null; if ([version]::TryParse($_.Name, [ref]$v)) { $v } } |
                                     Where-Object { $_ -and $_.Major -eq $version.Major -and $_.Minor -eq $version.Minor })
                             }
