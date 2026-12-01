@@ -162,7 +162,7 @@ For the full background on the update-time failure this prevents (including the 
 - [ARB upgrade fails with ApplianceResourceScopeLocked (appliance scope lock)](../Update/UpgradeArbAndExtensions_fails_ApplianceResourceScopeLocked.md)
 - [Known issue: ScopeLockedError during ARB Upgrade](../Upgrade/Known-issue-ScopeLockedError-ARB-Upgrade.md)
 
-Removing an Azure resource lock is a [LOW RISK] metadata change that does not affect the running ARB. Confirm with the lock's owner first, since the lock may have been applied deliberately to protect the resource.
+**Changes:** deletes one Azure resource lock at the scope where it is defined. A lock on the appliance protects only the ARB appliance resource. A lock on the resource group or subscription also protects every other resource in that scope, so deleting it removes that protection from all of them, not only from the ARB. Nothing changes on the cluster machines, the ARB VM, or running VMs and AKS workloads. Confirm with the lock's owner first, since the lock may have been applied deliberately, and ask them whether to re-create it after the update finishes.
 
 ### 6. Verification: prove the failure cleared
 
