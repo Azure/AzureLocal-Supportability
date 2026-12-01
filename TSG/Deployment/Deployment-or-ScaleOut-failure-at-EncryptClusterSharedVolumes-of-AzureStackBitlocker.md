@@ -175,7 +175,7 @@ First check whether any of the eight settings below was set for the whole cluste
 (Get-AzsSecurityPolicyIntent -Type SecuritySettings).Keys
 ```
 
-If it lists any of the eight names in the script below, stop and contact Microsoft Support. The reset would put that setting back to the baseline value on this node only, so the node would no longer match the cluster.
+If it lists any of the eight names in the script below, stop and contact Microsoft Support. The reset would put that setting back to the baseline value on this node only, so the node would no longer match the cluster. If the command fails, stop and contact Microsoft Support with the error; don't run the reset.
 
 **Changes:** `Set-AzsSecurity` applies the security baseline again on this node only and sets these eight settings to their baseline values. Settings that you changed with `Set-AzsSecurity` stay as you set them, unless they are among these eight. It doesn't change BitLocker encryption, volumes or key protectors, and it doesn't restart the node. It can take several minutes. `-Confirm:$false` skips the confirmation prompt.
 
@@ -205,7 +205,7 @@ Once deployment or scale-out operation has completed, **please reboot your impac
 
 **Changes:** The drain moves the clustered roles, such as VMs, from the impacted machine to the other machines, and the restart takes only the impacted machine offline. `Resume-ClusterNode -Failback Immediate` moves the roles back. The other machines keep running.
 
-**Plan for:** live migration of the roles on the impacted machine and the time it takes to restart.
+**Plan for:** live migration of the roles on the impacted machine and the time it takes to restart. If the system has only one machine, the roles can't move: schedule a maintenance window and shut down the VMs before the restart.
 
 If workloads already run on the impacted machine, drain it before the restart with `Suspend-ClusterNode -Name <node name> -Drain -Wait`, which returns when the drain has finished. Then run `(Get-ClusterNode -Name <node name>).DrainStatus` and restart only if it shows `Completed`; otherwise resolve the roles that didn't move first. After the machine is back up, run `Resume-ClusterNode -Name <node name> -Failback Immediate`.
 
