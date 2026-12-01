@@ -236,7 +236,7 @@ Run these steps on the node that your result names, after you set the variables 
    ```
 
    Expected result: one row whose `DisplayName` is `VLAN ID`. If nothing is listed, the driver doesn't expose the property.
-2. Use another adapter that supports VLAN IDs for the storage intent, or update the adapter's driver to the version that your hardware vendor supports for Azure Local, following the vendor's procedure. Then run step 1 again.
+2. Use another adapter that supports VLAN IDs for the storage intent, or update the adapter's driver to the version that your hardware vendor supports for Azure Local, following the vendor's procedure. Use the same driver on every adapter of the intent on every machine, including a machine that you add to an existing cluster: the validator's driver consistency test (`AzureLocal_Network_Test_NetworkAdapter_DriverConsistency`) checks that for each intent. Then run step 1 again.
 
    > [!WARNING]
    > A driver update isn't limited to the adapter that your result names. It can restart every port that uses the same driver, including the management adapters, so this machine can lose its network connection, and it can need a reboot.
