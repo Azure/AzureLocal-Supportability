@@ -115,8 +115,8 @@ RESULT: AFFECTED - Az CLI 2.71.0 cannot run customlocation 0.1.3. Follow Mitigat
 
 Example output on a node of a release that ships customlocation 0.1.4:
 ```text
-Installed Az CLI: 2.90.0. customlocation extension: 0.1.4 in C:\CloudContent\AzCliExtensions. Az CLI packages in C:\NugetStore: 2.90.0.1.
-RESULT: NOT AFFECTED - Az CLI 2.90.0 with customlocation 0.1.4 is not the version combination that causes this error.
+Installed Az CLI: 2.88.0. customlocation extension: 0.1.4 in C:\CloudContent\AzCliExtensions. Az CLI packages in C:\NugetStore: 2.88.0.1.
+RESULT: NOT AFFECTED - Az CLI 2.88.0 with customlocation 0.1.4 is not the version combination that causes this error.
 ```
 
 | Result | Meaning | Next step |
