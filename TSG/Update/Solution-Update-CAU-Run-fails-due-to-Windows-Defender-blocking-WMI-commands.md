@@ -97,6 +97,7 @@ To decide, run this script on the same node. It only reads. It finds the newest 
     $records = @(); $ruleEvents = @(); $unread = 0; $during = @(); $before = @(); $after = @(); $oldest = $null
     $ruleId = 'D1E49AAC-8F56-4280-B9BA-993A6D77406C'
     $logName = 'Microsoft-Windows-Windows Defender/Operational'
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
     function ConvertTo-UtcTime($time) {
         if ($null -eq $time) { return $null }
         if ($time.Kind -eq [DateTimeKind]::Local) { return $time.ToUniversalTime() }
@@ -136,7 +137,7 @@ To decide, run this script on the same node. It only reads. It finds the newest 
     }
     $from = $startUtc.AddMinutes(-5)
     $to = $endUtc.AddMinutes(5)
-    Write-Output ('Failed update run, UTC: {0:yyyy-MM-dd HH:mm:ss} to {1:yyyy-MM-dd HH:mm:ss}' -f $startUtc, $endUtc)
+    Write-Output ([string]::Format($inv, 'Failed update run, UTC: {0:yyyy-MM-dd HH:mm:ss} to {1:yyyy-MM-dd HH:mm:ss}', $startUtc, $endUtc))
     $named = @(Get-StepMessage $run.Progress | ForEach-Object { [regex]::Matches([string]$_, "The node '([^']+)' failed to update") } |
         ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
     if ($named.Count -eq 0) {
@@ -179,7 +180,7 @@ To decide, run this script on the same node. It only reads. It finds the newest 
     $after = @($ruleEvents | Where-Object { $_.When -eq 'after the run' })
     Write-Output ('Events for this rule: {0} during the run, {1} before it, {2} after it.' -f $during.Count, $before.Count, $after.Count)
     foreach ($entry in @($ruleEvents | Sort-Object -Property TimeUtc)) {
-        Write-Output ('Blocked at {0:yyyy-MM-dd HH:mm:ss} UTC, {1}: {2}' -f $entry.TimeUtc, $entry.When, $entry.TargetCommandline)
+        Write-Output ([string]::Format($inv, 'Blocked at {0:yyyy-MM-dd HH:mm:ss} UTC, {1}: {2}', $entry.TimeUtc, $entry.When, $entry.TargetCommandline))
     }
     if (@($during | Where-Object { $_.TargetCommandline -like '*InstallMsuFiles.ps1*' }).Count -gt 0) {
         Write-Output 'BLOCKED-DURING-FAILED-RUN'
@@ -204,7 +205,7 @@ To decide, run this script on the same node. It only reads. It finds the newest 
         Write-Output "CHECK-INCOMPLETE: the oldest event in the log could not be read: $($_.Exception.Message)"
         return
     }
-    Write-Output ('Oldest event in the log, UTC: {0:yyyy-MM-dd HH:mm:ss}' -f $oldest)
+    Write-Output ([string]::Format($inv, 'Oldest event in the log, UTC: {0:yyyy-MM-dd HH:mm:ss}', $oldest))
     if ($oldest -gt $from) {
         Write-Output 'LOG-DOES-NOT-COVER-RUN'
         return
