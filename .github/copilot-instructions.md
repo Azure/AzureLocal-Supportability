@@ -209,7 +209,7 @@ Example:
 resynchronizes its drives. No other machine changes.
 
 **Operator action.** On the machine's BMC, power the machine on. Then run the check below on a
-running machine in the cluster; it prints `ALL-NODES-UP` when every machine is back in the cluster.
+running machine in the cluster; it prints `ALL-NODES-UP` when every machine is `Up`.
 
 ```powershell
 try {
@@ -222,6 +222,9 @@ if ($nodes.Count -eq 0) { 'NODE-STATE-UNKNOWN' } elseif (@($nodes | Where-Object
 
 Continue only when the check prints `ALL-NODES-UP`. `NODE-STATE-UNKNOWN` means the check couldn't
 read the cluster, which isn't evidence that the machines are up.
+
+A machine that was suspended before it was turned off comes back `Paused`, so the check prints
+`NODE-NOT-UP` until you resume it with `Resume-ClusterNode -Name <machine-name>`.
 ````
 
 ## Link Guidelines
