@@ -86,11 +86,9 @@ $regValue = Get-ItemProperty -Path $regPath -Name "NetworkControllerNodeNames" -
 
 if ($null -eq $regValue) {
     Write-Host "NetworkControllerNodeNames registry key is MISSING." -ForegroundColor Red
-}
-elseif ([string]::IsNullOrWhiteSpace($regValue.NetworkControllerNodeNames)) {
+} elseif ([string]::IsNullOrWhiteSpace($regValue.NetworkControllerNodeNames)) {
     Write-Host "NetworkControllerNodeNames registry key EXISTS but is EMPTY." -ForegroundColor Yellow
-}
-else {
+} else {
     Write-Host "NetworkControllerNodeNames: $($regValue.NetworkControllerNodeNames)" -ForegroundColor Green
 }
 ```
@@ -105,7 +103,7 @@ $ncNodeNames = "<NC-VM1>,<NC-VM2>,<NC-VM3>"
 Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\NcHostAgent\Parameters" -Name "NetworkControllerNodeNames" -Value $ncNodeNames
 
 # create key if missing
-New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\NcHostAgent\Parameters' -Name 'NetworkControllerNodeNames' -Value $nodeNames -PropertyType "MultiString" -Force
+New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\NcHostAgent\Parameters' -Name 'NetworkControllerNodeNames' -Value $ncNodeNames -PropertyType "MultiString" -Force
 ```
 
 > **Important:** Repeat this step on every Hyper-V host in the cluster.
@@ -139,8 +137,7 @@ Connect to a Hyper-V host and copy the .cer file to each NC node.
   $currentVersion = (Get-SolutionUpdateEnvironment -ErrorAction Stop).CurrentVersion
   if ($($currentVersion.Minor) -ge 2604) {
     $rootDir = 'C:\ProgramData\AzureEdge\CertificateStore\LocalMachine\Root'
-  }
-  else {
+  } else {
     $rootDir = 'C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\AzureStackCertificateAuthority'
   }
   Copy-SdnFileToComputer -Path (Join-Path -Path $rootDir -ChildPath "AzureStackCertificationAuthority.cer") -Destination (Get-SdnWorkingDirectory) -ComputerName 'NC1','NC2','NC3'
