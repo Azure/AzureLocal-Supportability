@@ -47,9 +47,8 @@ if ($base) {
 }
 if (-not $latest) {
     Write-Warning "No HealthCheck result on this node; use the on-node check below or read the AzStackHciEnvironmentChecker event log (Event ID 17205)."
-}
-else {
-    Get-Content $latest.FullName -Raw | ConvertFrom-Json |
+} else {
+    (Get-Content $latest.FullName -Raw | ConvertFrom-Json) | ForEach-Object { $_ } |
         Where-Object { $_.Name -eq 'AzStackHci_Security_SecureBootStatus' } |
         ForEach-Object {
             $d = $_.AdditionalData.Detail
@@ -75,7 +74,7 @@ Test-AzSSecureBootUpdateCompleted -Verbose
 Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\Servicing\' -Name UEFICA2023Status
 ```
 
-`Updated` means complete; `InProgress` or `NotStarted` means at least one item is outstanding.
+`InProgress` or `NotStarted` means at least one item is outstanding. `Updated` alone doesn't prove the update is complete: a node can report `Updated` while a certificate still reads `Installed: False`, so confirm with the Detail from the first block.
 
 ### 2. What it looks like: example failure signatures
 
@@ -116,7 +115,7 @@ Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
 } | Sort-Object PSComputerName | Select-Object PSComputerName, Completed
 ```
 
-Nodes that return `False` (or a `UEFICA2023Status` other than `Updated`) are the ones to remediate.
+Nodes that return `False` (or a `UEFICA2023Status` other than `Updated`) are the ones to remediate. A node that returns `UEFICA2023Status=Updated` can still be incomplete, so check its Detail in step 1 as well.
 
 ### 4. Consequences if you do not fix this
 
