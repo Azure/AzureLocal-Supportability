@@ -15,7 +15,7 @@
 <table border="1" cellpadding="6" cellspacing="0" style="border-collapse:collapse; margin-bottom:1em;">
   <tr>
     <th style="text-align:left; width: 180px;">Name</th>
-    <td><strong>AzureLocal_Network_Test_StorageConnections_VMSwitch_Configuration</strong><br>Before release 2509, it's reported as <strong>AzStackHci_Network_Test_StorageConnections_VMSwitch_Configuration</strong>.</td>
+    <td><strong>AzureLocal_Network_Test_StorageConnections_VMSwitch_Configuration</strong><br>Environment Checker versions earlier than 10.2509 can report it as <strong>AzStackHci_Network_Test_StorageConnections_VMSwitch_Configuration</strong>.</td>
   </tr>
   <tr>
     <th style="text-align:left; width: 180px;">Severity</th>
@@ -27,7 +27,7 @@
   </tr>
   <tr>
     <th style="text-align:left;">Validator</th>
-    <td><code>Invoke-AzStackHciNetworkStorageConnectionValidation</code> in the AzStackHci.EnvironmentChecker module (releases 2601 to 2603: <code>Invoke-AzureLocalNetworkStorageConnectionValidation</code>; earlier releases run this check in the network validator, <code>Invoke-AzStackHciNetworkValidation</code>). From release 2601, deployment validation runs it as the <strong>Azure Local Network Storage Connection</strong> step.</td>
+    <td><code>Invoke-AzStackHciNetworkStorageConnectionValidation</code> in the AzStackHci.EnvironmentChecker module, versions 10.2605 to 10.2610. In version 10.2601 it's <code>Invoke-AzureLocalNetworkStorageConnectionValidation</code>. In version 10.2510 and earlier, the network validator, <code>Invoke-AzStackHciNetworkValidation</code>, runs this check. From version 10.2601, deployment validation runs it as the <strong>Azure Local Network Storage Connection</strong> step.</td>
   </tr>
   <tr>
     <th style="text-align:left;">Impact</th>
@@ -68,9 +68,9 @@ All Storage Adapters on every node in the cluster must meet one of these criteri
 | Surface | Status | Evidence |
 | --- | --- | --- |
 | PowerShell on an Azure Local node | shown | The validator output JSON in [Review Environment Validator Output](#review-environment-validator-output) names each node, its Storage Adapters, and its VMSwitch. [Check each node](#check-each-node) shows the switch state that the check reads on a node. |
-| Azure portal | shown | In a deployment from the Azure portal, the **Validation** tab lists **Azure Local Network Storage Connection** as failed. Before release 2601, the check is part of the **Azure Stack HCI Network** step. |
+| Azure portal | shown | In a deployment from the Azure portal, the **Validation** tab lists **Azure Local Network Storage Connection** as failed. With Environment Checker 10.2510 and earlier, the check is part of the **Azure Stack HCI Network** step. |
 | Windows event logs | shown | On the node that ran the validation: **Applications and Services Logs** > **AzStackHciEnvironmentChecker**, source `AzStackHciEnvironmentChecker/Telemetry`, Event ID 17205, level Warning. The event message is the result JSON, with the check name and `Detail`. |
-| Component / tool log files (on disk) | shown | On the node that ran the validation: `AzStackHciEnvironmentChecker.log` and `AzStackHciEnvironmentReport.json`. During deployment they're in the `MASLogs` folder under `$env:LocalRootFolderPath`, for example `C:\CloudContent\MASLogs`. When you run the Environment Checker yourself, they're in `$HOME\.AzStackHci`. The log has a warning line with the text `Storage Adapter VMSwitch configurations differ between nodes`. |
+| Component / tool log files (on disk) | shown | On the node that ran the validation: `AzStackHciEnvironmentChecker.log` and `AzStackHciEnvironmentReport.json`. During deployment they're in the `MASLogs` folder under `$env:LocalRootFolderPath`, for example `C:\CloudContent\MASLogs`, and a later validation run renames them with a date and time, for example `AzStackHciEnvironmentChecker_20261130-235716.log`. When you run the Environment Checker yourself, they're in `$HOME\.AzStackHci`. The log has a warning line with the text `Storage Adapter VMSwitch configurations differ between nodes`. |
 | Cluster logs (Get-ClusterLog) | not-evident | Scope checked: the check runs only during deployment validation, before the failover cluster exists, so no cluster log records it. |
 | Windows Failover Cluster Manager | not-evident | Scope checked: during deployment validation there's no failover cluster to show in Failover Cluster Manager. |
 | Windows Admin Center (standalone host) | absent | Not characterized. |
@@ -83,36 +83,39 @@ To find the event and the log or report entry, run this on the node that ran the
     $since = (Get-Date).AddDays(-1)   # a time before the validation run to check
     $check = 'StorageConnections_VMSwitch_Configuration'
     $detail = 'Storage Adapter VMSwitch configurations differ between nodes'
+    $sinceUtc = $since.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'")
     try {
-        $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'AzStackHciEnvironmentChecker'; Id = 17205; StartTime = $since } -ErrorAction Stop)
+        $events = @(Get-WinEvent -LogName 'AzStackHciEnvironmentChecker' -FilterXPath "*[System[EventID=17205 and TimeCreated[@SystemTime>='$sinceUtc']]]" -ErrorAction Stop)
     } catch {
-        if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw }
+        if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw "EVENT_LOG_READ_ERROR: $($_.Exception.Message)" }
         $events = @()
     }
     $found = @($events | Where-Object { $_.Message -like "*$check*" })
     "Event ID 17205 since ${since}: $($events.Count) for all checks, $($found.Count) for this check."
     $found | Select-Object -First 1 -Property TimeCreated, LevelDisplayName, Message | Format-List
-    $files = @("$HOME\.AzStackHci\AzStackHciEnvironmentChecker.log", "$HOME\.AzStackHci\AzStackHciEnvironmentReport.json")
-    if ($env:LocalRootFolderPath) {
-        $files += "$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentChecker.log", "$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentReport.json"
-    }
-    foreach ($file in $files) {
-        if (-not (Test-Path -LiteralPath $file)) { "Not found: $file"; continue }
-        $match = Select-String -LiteralPath $file -SimpleMatch -Pattern $check, $detail -ErrorAction Stop | Select-Object -Last 1
-        "$file (last written $((Get-Item -LiteralPath $file).LastWriteTime)): $(if ($match) { 'match' } else { 'no match' })"
-        if ($match) { $match.Line }
+    $folders = @("$HOME\.AzStackHci")
+    if ($env:LocalRootFolderPath) { $folders += "$env:LocalRootFolderPath\MASLogs" }
+    foreach ($folder in $folders) {
+        if (-not (Test-Path -LiteralPath $folder)) { "Not found: $folder"; continue }
+        $files = @(Get-ChildItem -LiteralPath $folder -File -ErrorAction Stop | Where-Object { $_.Name -match '^AzStackHciEnvironment(Checker|Report)(_\d{8}-\d{6})?\.(log|json)$' } | Sort-Object LastWriteTime -Descending)
+        if ($files.Count -eq 0) { "No log or report file in $folder"; continue }
+        foreach ($file in $files) {
+            $match = Select-String -LiteralPath $file.FullName -SimpleMatch -Pattern $check, $detail -ErrorAction Stop | Select-Object -Last 1
+            "$($file.FullName) (last written $($file.LastWriteTime)): $(if ($match) { 'match' } else { 'no match' })"
+            if ($match) { $match.Line.Trim() }
+        }
     }
 }
 ```
 
-Expected result: the number of Event ID 17205 events since `$since`, for all checks and for this check, the newest event for this check, and for each log and report file whether it contains the check. The block reads every event in that time window. If it can't read the event log or a file, for example because access is denied or the log doesn't exist, it stops with that error instead of reporting nothing.
+Expected result: the number of Event ID 17205 events since `$since`, for all checks and for this check, the newest event for this check, and for each log and report file, newest first in each folder, whether it contains the check. The files include the copies that a later validation run renamed with a date and time, such as `AzStackHciEnvironmentChecker_20261130-235716.log`. The block reads every event in that time window. If it can't read the event log, for example because access is denied or the log doesn't exist, it stops with an error that starts with `EVENT_LOG_READ_ERROR`. If it can't read a folder or a file, it stops with that error. It never reports an unreadable log or file as empty.
 
-An empty result, `0 for this check` with `Not found` or `no match` for every file, means only that this node recorded no failure of this check after `$since`. It doesn't show that the check passed. Before you rule out a failure, confirm all of these:
+An empty result, `0 for this check` with `Not found`, `No log or report file`, or `no match` for every folder and file, means only that this node recorded no failure of this check after `$since`. It doesn't show that the check passed. Before you rule out a failure, confirm all of these:
 
 - You ran the block on the node that ran the validation.
 - `$since` is earlier than the validation run. The event log overwrites its oldest events when it's full, so the events of an older run can be gone.
 - The block printed no error.
-- A report file exists and was last written at the time of the validation run. Each run overwrites it.
+- A log or report file was last written at the time of the validation run. A later run replaces or renames these files, so check the time of each one.
 
 If any of these isn't true, run the block on the node that ran the validation, set `$since` earlier, or run the validation again.
 
@@ -146,7 +149,7 @@ Review the Environment Validator output JSON. Check the `AdditionalData.Detail` 
 }
 ```
 
-This sample is from a release before 2509, which reports `Name` as `AzStackHci_Network_Test_StorageConnections_VMSwitch_Configuration`. Release 2509 and later report `AzureLocal_Network_Test_StorageConnections_VMSwitch_Configuration`, with the same `Detail` format.
+This sample comes from an Environment Checker version earlier than 10.2509, which reports `Name` as `AzStackHci_Network_Test_StorageConnections_VMSwitch_Configuration`. Versions 10.2509 and later report `AzureLocal_Network_Test_StorageConnections_VMSwitch_Configuration`, with the same `Detail` format.
 
 ### Failure: `VMSwitch Configuration Mismatch Between Nodes`
 
@@ -209,7 +212,7 @@ You have two options to resolve this failure. Both can remove a VMSwitch. Before
 
 Run this on the node before each removal in this article. Set `$switchName` to the switch that you're about to remove, then paste and run the whole block at once.
 
-**Changes:** Writes the file `vmswitch-capture-<switch name>.xml` to your home folder. Network settings don't change.
+**Changes:** Writes the file `vmswitch-capture-<switch name>.xml` to your home folder on this node. Network settings don't change, on this node or on the other nodes.
 
 ```powershell
 & {
@@ -230,9 +233,10 @@ Run this on the node before each removal in this article. Set `$switchName` to t
     if ($members.Count -eq 0 -or $members.Count -ne $descriptions.Count) { throw "Couldn't match every member adapter of '$switchName'. Don't remove the switch." }
     $onSwitch = @(Get-VMNetworkAdapter -All | Where-Object { $_.SwitchName -eq $switchName })
     $hostAdapters = @(foreach ($vnic in @($onSwitch | Where-Object { $_.IsManagementOs })) {
-        $alias = @(Get-NetAdapter | Where-Object { $_.DeviceID -eq $vnic.DeviceId } | ForEach-Object { $_.Name })
-        if ($alias.Count -ne 1) { throw "Couldn't find the network adapter of host adapter '$($vnic.Name)'. Don't remove the switch." }
-        $alias = $alias[0]
+        $netAdapter = @(Get-NetAdapter | Where-Object { $_.DeviceID -eq $vnic.DeviceId })
+        if ($netAdapter.Count -ne 1) { throw "Couldn't find the network adapter of host adapter '$($vnic.Name)'. Don't remove the switch." }
+        $alias = $netAdapter[0].Name
+        $tcpip = Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$($netAdapter[0].InterfaceGuid)"
         $vlan = Get-VMNetworkAdapterVlan -ManagementOS -VMNetworkAdapterName $vnic.Name
         $isolation = Get-VMNetworkAdapterIsolation -ManagementOS -VMNetworkAdapterName $vnic.Name
         if ("$($vlan.OperationMode)" -notin 'Untagged', 'Access' -or "$($isolation.IsolationMode)" -notin 'None', 'Vlan') {
@@ -253,6 +257,7 @@ Run this on the node before each removal in this article. Set `$switchName` to t
             IPv4                 = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -eq $alias -and "$($_.PrefixOrigin)" -in 'Manual', 'Dhcp' } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" } | Sort-Object)
             Gateway              = @(Get-NetRoute -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -eq $alias -and $_.DestinationPrefix -eq '0.0.0.0/0' } | ForEach-Object { $_.NextHop } | Sort-Object -Unique)
             DnsServers           = @(Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -eq $alias } | ForEach-Object { $_.ServerAddresses })
+            StaticDnsServers     = @("$($tcpip.NameServer)" -split '[,\s]+' | Where-Object { $_ })
         }
     })
     $capture = [pscustomobject]@{
@@ -263,13 +268,13 @@ Run this on the node before each removal in this article. Set `$switchName` to t
     }
     $capture | Export-Clixml -Path $captureFile -Depth 5
     $capture.Switch | Format-List
-    $capture.HostAdapters | Format-List Name, InterfaceAlias, MacAddress, VlanMode, AccessVlanId, IsolationMode, DefaultIsolationID, Dhcp, IPv4, Gateway, DnsServers
+    $capture.HostAdapters | Format-List Name, InterfaceAlias, MacAddress, VlanMode, AccessVlanId, IsolationMode, DefaultIsolationID, Dhcp, IPv4, Gateway, DnsServers, StaticDnsServers
     "Virtual machine network adapters on the switch: $($capture.VMAdapters.Count) $($capture.VMAdapters -join ', ')"
     "Saved: $captureFile"
 }
 ```
 
-Expected result: the switch's name, member adapters and settings; each host adapter with its name, MAC address, VLAN, IPv4 addresses, gateway and DNS servers; the number of virtual machine network adapters on the switch; and the path of the saved file.
+Expected result: the switch's name, member adapters and settings; each host adapter with its name, MAC address, VLAN, IPv4 addresses, gateway, the DNS servers that it uses, and the DNS servers that are set on it statically (`StaticDnsServers`, empty when DHCP provides them); the number of virtual machine network adapters on the switch; and the path of the saved file.
 
 Stop, and don't remove the switch, if either of these happens:
 
@@ -433,7 +438,7 @@ Use these steps for a switch that [Check each node](#check-each-node) lists on a
 
 Run this only when a removal in this article cut connectivity that the node needs, for example when you can no longer reach it over its management network, or when you removed the wrong switch. Don't run it after a removal that worked: it puts the switch back, and the check can fail again. Run it from the node's console, with the capture file from [Before you remove a VMSwitch](#before-you-remove-a-vmswitch). Set `$switchName` to the switch that you removed, then paste and run the whole block at once.
 
-**Changes:** Creates the switch again over the captured member adapters, and each captured host adapter with its name, MAC address, VLAN, and IPv4 settings. Other adapters and the other nodes don't change.
+**Changes:** Creates the switch again on this node over the captured member adapters, and each captured host adapter with its name, MAC address, VLAN, IPv4 settings, and static DNS servers. Other adapters and the other nodes don't change.
 
 **Plan for:** the node's console. Network connectivity on the member adapters can drop while the switch is created.
 
@@ -472,8 +477,9 @@ Run this only when a removal in this article cut connectivity that the node need
                 $null = New-NetIPAddress -InterfaceAlias $a.InterfaceAlias -IPAddress $parts[0] -PrefixLength $parts[1]
             }
             foreach ($gateway in @($a.Gateway)) { $null = New-NetRoute -InterfaceAlias $a.InterfaceAlias -DestinationPrefix '0.0.0.0/0' -NextHop $gateway }
-            if (@($a.DnsServers).Count -gt 0) { Set-DnsClientServerAddress -InterfaceAlias $a.InterfaceAlias -ServerAddresses ([string[]]$a.DnsServers) }
         }
+        $staticDns = @($a.StaticDnsServers | Where-Object { $_ })
+        if ($staticDns.Count -gt 0) { Set-DnsClientServerAddress -InterfaceAlias $a.InterfaceAlias -ServerAddresses ([string[]]$staticDns) }
         "Restored host adapter $($a.InterfaceAlias)"
     }
     "Recreated $($s.Name) over $(@($s.MemberAdapters) -join ', ')"
@@ -507,7 +513,7 @@ Then check the restored settings and connectivity. This step changes nothing.
 }
 ```
 
-Expected result: `MatchesCapture` is `True` for every host adapter, `TcpTestSucceeded` is `True` for TCP port 53 on the first captured DNS server, and you can reach the node over its management network again. If no captured host adapter has a DNS server, the block doesn't run the connection test. A host adapter that uses DHCP gets its address from the DHCP server, so it matches only if the server gives it the same address.
+Expected result: `MatchesCapture` is `True` for every host adapter, `TcpTestSucceeded` is `True` for TCP port 53 on the first captured DNS server, and you can reach the node over its management network again. If no captured host adapter has a DNS server, the block doesn't run the connection test. A host adapter that uses DHCP gets its address from the DHCP server, so it matches only if the server gives it the same address. The rollback sets the DNS servers that were set statically, also on a host adapter that uses DHCP, and leaves the others to DHCP.
 
 If `MatchesCapture` or `TcpTestSucceeded` is `False`, or you still can't reach the node, open a support case. Include the capture file, the output of the rollback and of this check, and the validator output.
 
