@@ -148,9 +148,8 @@ if ($base) {
 }
 if (-not $latest) {
     Write-Warning "No HealthCheck result on this node; use Invoke-AzStackHciConnectivityValidation above, or read the AzStackHciEnvironmentChecker event log (Event ID 17205)."
-}
-else {
-    Get-Content $latest.FullName -Raw | ConvertFrom-Json |
+} else {
+    (Get-Content $latest.FullName -Raw | ConvertFrom-Json) |
         Where-Object {
             ($_.Name -like '*Azure_Kubernetes_Service_Azure_Arc*' -or
              $_.Name -like '*Azure_Kubernetes_Service_Cluster_connect*') -and
@@ -201,41 +200,46 @@ Get-ChildItem C:\Users\*\.AzStackHci\AzStackHciEnvironmentChecker.log -ErrorActi
 **Resolve the exact relay hostname before any network test.** Do not construct a
 hostname from a region. Public Azure and Azure Government use different naming
 families. The following reads the newest local Event ID 17205 result and extracts
-the source-emitted Service Bus hostname from `TargetResourceID` or `Detail`:
+the source-emitted Service Bus hostname from `TargetResourceID` or `Detail`. Paste the
+whole block at once: when no result or hostname is found, it stops with an error and
+leaves `$relayHost` empty.
 
 ```powershell
-$clusterConnectResult = Get-WinEvent -LogName AzStackHciEnvironmentChecker `
-    -FilterXPath "*[System[(EventID=17205)]]" -MaxEvents 2000 |
-    ForEach-Object {
-        try { $_.Message | ConvertFrom-Json }
-        catch { $null }
-    } |
-    Where-Object {
-        ($_.Name -like '*Azure_Kubernetes_Service_Azure_Arc*' -or
-         $_.Name -like '*Azure_Kubernetes_Service_Cluster_connect*') -and
-        ("$($_.TargetResourceID) $($_.AdditionalData.Detail)" -match
-            '\.servicebus\.(windows\.net|usgovcloudapi\.net)')
-    } |
-    Sort-Object { $_.Timestamp } -Descending |
-    Select-Object -First 1
+$relayHost = $null
+. {
+    $clusterConnectResult = Get-WinEvent -LogName AzStackHciEnvironmentChecker `
+        -FilterXPath "*[System[(EventID=17205)]]" -MaxEvents 2000 |
+        ForEach-Object {
+            try { $_.Message | ConvertFrom-Json }
+            catch { $null }
+        } |
+        Where-Object {
+            ($_.Name -like '*Azure_Kubernetes_Service_Azure_Arc*' -or
+             $_.Name -like '*Azure_Kubernetes_Service_Cluster_connect*') -and
+            ("$($_.TargetResourceID) $($_.AdditionalData.Detail)" -match
+                '\.servicebus\.(windows\.net|usgovcloudapi\.net)')
+        } |
+        Sort-Object { $_.Timestamp } -Descending |
+        Select-Object -First 1
 
-if (-not $clusterConnectResult) {
-    throw 'No Azure Arc or Cluster connect Event ID 17205 result was found. Run the precheck, then retry.'
-}
+    if (-not $clusterConnectResult) {
+        throw 'No Azure Arc or Cluster connect Event ID 17205 result was found. Run the precheck, then retry.'
+    }
 
-$targetText = @(
-    [string]$clusterConnectResult.TargetResourceID
-    [string]$clusterConnectResult.AdditionalData.Detail
-) -join ' '
-$hostMatch = [regex]::Match(
-    $targetText,
-    '(?i)(?<host>[a-z0-9][a-z0-9.-]*\.servicebus\.(?:windows\.net|usgovcloudapi\.net))'
-)
-if (-not $hostMatch.Success) {
-    throw 'The emitted result did not contain a Service Bus hostname. Preserve the result and escalate.'
+    $targetText = @(
+        [string]$clusterConnectResult.TargetResourceID
+        [string]$clusterConnectResult.AdditionalData.Detail
+    ) -join ' '
+    $hostMatch = [regex]::Match(
+        $targetText,
+        '(?i)(?<host>[a-z0-9][a-z0-9.-]*\.servicebus\.(?:windows\.net|usgovcloudapi\.net))'
+    )
+    if (-not $hostMatch.Success) {
+        throw 'The emitted result did not contain a Service Bus hostname. Preserve the result and escalate.'
+    }
+    $relayHost = $hostMatch.Groups['host'].Value
+    "Exact emitted relay host: $relayHost"
 }
-$relayHost = $hostMatch.Groups['host'].Value
-"Exact emitted relay host: $relayHost"
 ```
 
 If the customer noticed this because a pending update will not start, confirm whether this Critical result is the blocker:
