@@ -204,7 +204,7 @@ If the check can't reach a node, or can't read a RunOnce key on it, it prints an
 **Changes:** deletes the RunOnce values that the check labels `STOP` on each node in `$servers`. No .NET version is installed or removed. `OK` and `REVIEW` entries and other RunOnce values are not changed.
 
 > [!WARNING]
-> A deleted RunOnce value can't be recovered from the system. The block prints each value that it deletes, with its key, name, and command. Save that output. To restore a value, add it back on that node as a string value (`New-ItemProperty -PropertyType String`) with the same key, name, and command.
+> A deleted RunOnce value can't be recovered from the system. Before you run this block, save the output of the check: it lists each `STOP` entry with its key, name, and command, so you have a record even if this block is interrupted. The block also prints each value that it deletes. To restore a value, add it back on that node as a string value (`New-ItemProperty -PropertyType String`) with the same key, name, and command.
 
 Run this block in the same PowerShell window as the check, because it uses the check's `$pendingDotNetCheck` script block. Set `$servers` to the nodes where the check reported `STOP`:
 
