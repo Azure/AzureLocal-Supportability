@@ -1,3 +1,15 @@
+<!-- tsg-metadata
+{
+  "schema": "azure-local-supportability/tsg-metadata/v2",
+  "document_type": "troubleshoot",
+  "products": ["Azure Local"],
+  "detector": {
+    "type": "envchecker",
+    "signal": "AzureLocal_Network_Test_StorageAdapterReadiness"
+  }
+}
+-->
+
 # AzStackHci_Network_Test_StorageAdapterReadiness
 
 <table border="1" cellpadding="6" cellspacing="0" style="border-collapse:collapse; margin-bottom:1em;">
@@ -38,15 +50,39 @@ This environment validator checks that the Storage Adapters are properly configu
 
 _This validator only applies to Azure Local deployments with a separate Storage Network Intent._
 
+> [!IMPORTANT]
+> First confirm whether the storage network uses automatic or customized IP addresses. With customized addressing, a new node needs its manually configured storage IP addresses. Don't follow the automatic-IP cleanup steps to remove those required addresses, and don't change the storage adapters on existing cluster members to prepare a new node.
+
+## Table of contents
+
+- [Requirements](#requirements)
+- [Where this failure appears](#where-this-failure-appears)
+- [Review Environment Validator output](#review-environment-validator-output)
+- [Before you start the remediation steps](#before-you-start-the-remediation-steps)
+- [Customized storage IP: Add Node](#customized-storage-ip-add-node)
+- [Customized storage IP: missing deployment configuration](#customized-storage-ip-missing-deployment-configuration)
+- [Add Node stops with a null IPAddress exception](#add-node-stops-with-a-null-ipaddress-exception)
+- [2610 workaround: exclude this check and retry Add-Server](#2610-workaround-exclude-this-check-and-retry-add-server)
+- [Automatic storage IP: remove unexpected IP addresses](#automatic-storage-ip)
+
 ### Requirements
 
 All Storage Adapters on every node in the cluster must:
 
-- Not have any IP addresses configured manually or via DHCP
 - Support VLANID (the adapter must expose the VLANID property)
-- Not have a VLANID configured (the value should be 0; a blank value fails the test as an adapter that doesn't support VLANID)
+- Have VLANID 0 or the expected storage VLAN ID when validation supplies one (a blank value fails the test as an adapter that doesn't support VLANID)
 - Have a unique name per node (no duplicate adapter names on the same node)
 - On current releases, also be Up and have no default route
+
+The IP requirements depend on the storage addressing mode:
+
+| Addressing mode and operation | IP requirement |
+| --- | --- |
+| Automatic storage IP | Before Network ATC configures the adapter, it must have no Manual or DHCP IPv4 addresses. DHCP must be disabled. |
+| Customized storage IP, deployment | The deployment storage IP configuration must include the node and adapter. Verify the configured node name, IPv4 address and subnet mask in the deployment inputs. |
+| Customized storage IP, Add Node, new node not listed in the existing storage IP configuration | Each storage adapter on the new node must have exactly one Manual IPv4 address, in an existing storage subnet for that adapter, without duplicating an existing node's storage IP. Zero IPs, DHCP, multiple IPs, an address outside those subnets or a duplicate address fail validation. |
+
+Use the approved storage network plan to identify the addressing mode, adapter names, IP addresses, subnet masks and VLAN IDs. A switchless layout can have more than one subnet for the same adapter name across existing nodes. Match the planned link and VLAN; don't choose an arbitrary address just because it falls within one of those subnets.
 
 ## Where this failure appears
 
@@ -105,6 +141,8 @@ These steps are for results whose `Name` is `AzureLocal_Network_Test_StorageAdap
 Each failing result names one Storage Adapter on one node. The remediation steps change only that adapter, so take the node and the adapter name from your own failing result, not from this example.
 
 Use a result from the deployment or add-node validation that you're running now. This test checks the Storage Adapters before Network ATC configures them. After Network ATC configures the storage intent on a node, the Storage Adapters there need the IP addresses and VLAN IDs that Network ATC set, so don't run these steps on that node. Step 3 checks this.
+
+For customized storage IPs, use [Customized storage IP: Add Node](#customized-storage-ip-add-node) or [Customized storage IP: missing deployment configuration](#customized-storage-ip-missing-deployment-configuration), depending on the operation. The IP removal steps below apply only to automatic storage IPs. If the operation stops with an exception instead of a per-adapter result, use [Add Node stops with a null IPAddress exception](#add-node-stops-with-a-null-ipaddress-exception).
 
 1. In your failing result, find the `TargetResourceID` field. Its value has the form `<node>, <adapter>`: the node, a comma and a space, then the adapter name. The node is shown as the name or IP address that the validator used to connect to it. If the node is `localhost`, the result is for the machine where the validator ran.
 
@@ -170,9 +208,165 @@ When you have fixed every failing result, run the validation again from where yo
 
 ---
 
+### Customized storage IP: Add Node
+
+Use this section when validation reports a failure like:
+
+```text
+Node [<node>] adapter [<adapter>] has no StorageAdapterIPInfo entry. AddNode with customized storage IPs requires exactly one Manual IPv4 address in an existing storage subnet for this adapter, without duplicating an existing node's IP.
+```
+
+The existing storage IP configuration doesn't need to list the new node for this check to validate its preconfigured address. Don't add a node entry to internal configuration files just to bypass this message.
+
+#### Diagnose the new node's adapter
+
+Run the identity and adapter checks in [Before you start the remediation steps](#before-you-start-the-remediation-steps) on the **new node** first. Stop if they clear `$adapterName` or show that Network ATC already manages the adapter. Use an elevated PowerShell window; these diagnostic commands change nothing.
+
+```powershell
+Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
+    Where-Object { $_.InterfaceAlias -eq $adapterName -and $_.PrefixOrigin -in @("Manual", "Dhcp") } |
+    Format-Table InterfaceAlias, IPAddress, PrefixLength, PrefixOrigin, AddressState
+Get-NetIPInterface -InterfaceAlias $adapterName -AddressFamily IPv4 -ErrorAction Stop |
+    Format-Table InterfaceAlias, Dhcp
+```
+
+Expected result: exactly one IPv4 address with `PrefixOrigin` = `Manual`, the prefix length from the approved storage network plan, and DHCP disabled. No rows from the first command mean no Manual or DHCP IPv4 address is configured; that doesn't satisfy the customized-IP requirement.
+
+Compare the IP address with `existing subnets` in the failure's `AdditionalData.Detail` and the approved storage network plan. If necessary, inspect the corresponding adapter on **each existing node**, without changing it:
+
+```powershell
+Get-NetIPAddress -InterfaceAlias "<storage-adapter>" -AddressFamily IPv4 -ErrorAction Stop |
+    Format-Table InterfaceAlias, IPAddress, PrefixLength, PrefixOrigin
+```
+
+Replace `<storage-adapter>` with the adapter name in the storage intent. Use each address together with its prefix length to identify its subnet. The new address must be in a subnet for that same adapter and must not be assigned to an existing node. A missing ping response is not proof that an address is unused. Confirm availability with the network administrator or the authoritative IP allocation records.
+
+If a command fails, or the addressing mode, subnet or address ownership is uncertain, stop and involve the network administrator or Microsoft Support before changing anything.
+
+#### Correct the new node's IP configuration
+
+| Observation | Action on the new node only |
+| --- | --- |
+| No Manual IPv4 address | Configure one unused static IPv4 address and its prefix length from the approved storage network plan. |
+| A DHCP address | Disable IPv4 DHCP and configure the approved static address. |
+| More than one Manual or DHCP IPv4 address | Keep the one approved static address, remove only the extra IPv4 addresses, and disable IPv4 DHCP. |
+| An address outside the adapter's existing storage subnets | Replace it with an unused address in the planned subnet for that adapter and link. |
+| An address already assigned to an existing node | Allocate a different unused address to the new node. Don't change the existing node's address. |
+
+**Changes:** adjusts IPv4 addressing only on the new node's unprovisioned storage adapter. Don't set a default gateway on it, change a management adapter, or change any existing cluster member.
+
+**Plan for:** have console or out-of-band access, confirm that no active connection or workload depends on this adapter, and record its current addresses, prefix lengths and DHCP setting before making a change. Use your approved network provisioning procedure with administrator privileges.
+
+> [!WARNING]
+> Removing or replacing an IP address interrupts connections that use it. If this adapter already carries storage traffic, is in a Network ATC intent, or is your only connection to the node, stop instead of applying these changes.
+
+If connectivity is unexpectedly affected, use console access to restore only the settings changed on the new node, using the recorded values and the same provisioning procedure. Don't retry Add Node until the network administrator has confirmed that the restored or corrected address won't conflict with the running cluster.
+
+Run the diagnostic commands again for every storage adapter on the new node. Expected result: one approved Manual IPv4 address on each adapter, no DHCP address or extra Manual address, and no existing-node IP conflict. Resume the failed Add Node operation using the workflow in [Add a node to Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/manage/add-server). Confirm that this test passes in the new validation output. If it still fails, collect the current result and the IP configuration and contact Microsoft Support; don't remove the required static IP as a workaround.
+
+### Customized storage IP: missing deployment configuration
+
+Use this section when a **Deployment** result reports:
+
+```text
+No StorageAdapterIPInfo entry for node [<node>] on adapter [<adapter>] during [Deployment].
+```
+
+Review the customized storage network inputs in the deployment tool or template you used. Confirm that the reported node is included, its name matches the intended machine, and its storage adapter has the planned IPv4 address and subnet mask. Correct missing or mismatched inputs using that supported deployment workflow, then rerun validation.
+
+**Changes:** correcting the deployment inputs changes the intended configuration for the pending deployment. Record the original inputs first; don't change a running cluster's storage configuration or edit internal configuration files to manufacture an entry.
+
+Expected result: validation no longer reports a missing node/adapter entry. If the inputs are already correct, or the deployment workflow doesn't expose a way to correct them, stop and contact Microsoft Support with the failing result and the storage network plan. Restore the original inputs through the same deployment tool if you need to undo an edit; don't continue deployment with an unapproved IP plan.
+
+### Add Node stops with a null IPAddress exception
+
+Some validation failures stop the Add Node operation before it returns a per-adapter result. The visible error can include:
+
+```text
+Cannot validate argument on parameter 'IPAddress'. The argument is null.
+```
+
+If the cluster uses customized storage IPs, keep the required Manual IP addresses on the new node and run the read-only checks in [Customized storage IP: Add Node](#customized-storage-ip-add-node). If no per-adapter result is available, use the new node's hostname and each storage adapter name from the approved network plan to form the `<node>, <adapter>` value for the identity checks. This exception alone doesn't prove that the adapter is missing an IP address.
+
+For **2610**, if the planned addresses are correct, use the temporary workaround below and retry the Add-Server operation. For other releases, or if the exception persists after applying the workaround, contact Microsoft Support with the error, the operation logs and the new node's adapter/IP configuration. Don't remove static storage IPs, enable automatic addressing, or edit internal configuration files to bypass the exception.
+
+#### 2610 workaround: exclude this check and retry Add-Server
+
+Use this workaround only for **2610 Add Node with customized storage adapter IPs** when the operation fails with the null `IPAddress` exception above. Don't use it for initial deployment, automatic storage IP addressing, or an actionable configuration failure.
+
+> [!WARNING]
+> This temporarily skips the entire storage adapter readiness check, not just the missing-IP lookup. Before proceeding, manually confirm the new node's storage adapter names, Up status, exactly one approved Manual IPv4 per adapter, subnet membership, unique IPs, expected VLAN IDs and absence of a default gateway. Keep the existing nodes' storage configuration unchanged.
+
+1. On the node running Environment Validator for the failed Add-Server operation, open an elevated PowerShell window. Don't apply the exclusion only on the new node unless validation runs there. Confirm that the operation uses the installed Environment Checker modules on this node. If you can't identify the validation node or module, stop and contact Microsoft Support.
+
+   **Changes:** searches all installed Environment Checker module directories and updates the most recently modified `ExcludeTests.txt`, or creates it under the newest module if no file exists. Before updating an existing file, it creates a uniquely named `.bak` copy. This doesn't change adapter settings or directly interrupt workloads. The exclusion remains effective for subsequent validator runs that use this file until you remove it.
+
+   **Plan for:** keep this PowerShell window open for cleanup and record the printed exclusion and backup paths. If the operation uses a different module location, stop and coordinate with Microsoft Support before proceeding.
+
+   Run the following commands. They preserve the existing exclusion entries, avoid duplicates, and read and rewrite the complete file as UTF-8 rather than mixing UTF-8 bytes with an existing UTF-16 file. Don't add a leading blank line: a blank exclusion pattern can skip every test.
+
+   ```powershell
+   $ErrorActionPreference = 'Stop'
+   $Modules = @(Get-Module AzStackHci.EnvironmentChecker -ListAvailable | Sort-Object Version -Descending)
+   if ($Modules.Count -eq 0) { throw 'AzStackHci.EnvironmentChecker module not found.' }
+   $Existing = $Modules.ModuleBase | Sort-Object -Unique |
+       ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File -Filter ExcludeTests.txt } |
+       Sort-Object LastWriteTime -Descending | Select-Object -First 1
+   $Path = if ($Existing) { $Existing.FullName } else { Join-Path $Modules[0].ModuleBase 'ExcludeTests.txt' }
+   $testName = "Test-NwkValidator_StorageAdapterReadiness"
+   $hadExclusionFile = Test-Path -LiteralPath $Path
+   $Backup = $null
+   if ($hadExclusionFile) {
+       $Backup = "$Path.$([guid]::NewGuid().ToString('N')).bak"
+       Copy-Item -LiteralPath $Path -Destination $Backup
+       Write-Output "Original file backup: $Backup"
+   } else { Write-Output "No original file; remove after recovery: $Path" }
+   $existingExclusions = @(if ($hadExclusionFile) {
+       Get-Content -LiteralPath $Path
+   })
+   if (@($existingExclusions | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -gt 0) {
+       throw 'Existing exclusions contain a blank line. Stop and contact Microsoft Support before retrying.'
+   }
+   $addedExclusion = $existingExclusions -notcontains $testName
+   if ($addedExclusion) {
+       @($existingExclusions + $testName) | Out-File -LiteralPath $Path -Encoding utf8
+   }
+   Write-Output "Exclusion file: $Path"
+   Get-Content -LiteralPath $Path
+   ```
+
+   Expected result: the output shows the selected file path, a backup path if the file existed, and the test name assigned to `$testName`; all pre-existing exclusions remain. If the script stops because it finds a blank line, it hasn't rewritten the file: don't retry until Microsoft Support has reviewed those existing exclusions. If the file can't be read, backed up or written, stop rather than changing file permissions or proceeding without a confirmed exclusion.
+
+2. Retry the failed **Add-Server** operation using the same workflow and inputs, as described in [Add a node to Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/manage/add-server). Confirm that the validator logs show the file exclusion being applied and that the operation passes the point that previously raised the null `IPAddress` exception. Other validation checks remain enabled unless separately excluded. If the same exception persists or a different check fails, stop and address that failure with Microsoft Support; don't exclude more tests.
+
+3. After the Add-Server operation completes, remove the temporary exclusion in the same PowerShell window. Don't leave this check disabled for future operations. If a fixed validator is installed before retrying, remove the temporary exclusion before using the fix as well.
+
+   **Changes:** removes only the entry added by this workaround, preserving any other exclusions currently in the file. If the workaround created the file and no entries remain, it removes that file. If the test was already excluded before step 1, the commands leave that pre-existing setting unchanged; ask its owner or Microsoft Support before removing it.
+
+   ```powershell
+   if ($addedExclusion) {
+       $remainingExclusions = @(Get-Content -LiteralPath $Path -ErrorAction Stop |
+           Where-Object { $_ -ne $testName })
+       if ($hadExclusionFile -or $remainingExclusions.Count -gt 0) {
+           $remainingExclusions | Out-File -LiteralPath $Path -Encoding utf8 -ErrorAction Stop
+       } else {
+           Remove-Item -LiteralPath $Path -ErrorAction Stop
+       }
+   }
+   if (Test-Path -LiteralPath $Path -ErrorAction Stop) {
+       Get-Content -LiteralPath $Path -ErrorAction Stop
+   }
+   ```
+
+   Expected result: an entry added by step 1 is no longer present, and other exclusions remain unchanged; a newly created file with no remaining entries is gone. This is also the rollback procedure if you decide not to retry. Keep the `.bak` file until recovery is complete. If an exact restore is needed, restore that backup only after confirming nobody added other exclusions since step 1; otherwise restoring it would discard those later entries. If the PowerShell window was closed, or the file changed unexpectedly, contact Microsoft Support to remove only this temporary entry rather than deleting an existing exclusion file.
+
+---
+
+<a id="automatic-storage-ip"></a>
+
 ### Failure: Adapter has the following IP address(es) configured: [ x.x.x.x ]. The Storage adapter should not have any Manual/DHCP IP addresses configured and DHCP should be disabled.
 
-NetworkATC will configure the Storage Adapter IP addresses as part of the deployment process. The Storage Adapters should not have any IP addresses configured and DHCP should be disabled. To remediate this issue, follow these steps for each node and Storage Adapter that is listed.
+These steps apply only to **automatic storage IP addressing**. NetworkATC will configure the Storage Adapter IP addresses as part of the deployment process. The Storage Adapters should not have any IP addresses configured and DHCP should be disabled. For customized storage IPs, stop and use the customized-IP sections above instead.
 
 #### Remediation Steps
 
@@ -287,7 +481,7 @@ Run these steps on the node that your result names, after you set the variables 
 
    Expected result: no routes. On an adapter that has none, PowerShell returns the error `No matching MSFT_NetRoute objects found`, which means the same thing.
 
-If the result also lists IP addresses, follow the remediation steps for that failure too.
+If the result also lists IP addresses, follow the appropriate automatic-IP or customized-IP section above; don't remove required customized storage addresses.
 
 ### Failure: Adapter [ x ] exists but is not Up (current status: y). The Storage adapter must be in the Up state.
 
