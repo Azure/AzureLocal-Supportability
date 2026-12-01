@@ -132,7 +132,10 @@ If the group was already on this node, the move changes nothing and shows the sa
 
 Update Credential: This is the command to update the credential and then move the cluster to refresh the credential from store:
 
-**Changes:** writes the user name and password that you enter to the `DomainAdmin` container of the ECE service secret store. The block then moves the orchestrator cluster group to another node, so that the service reads the credential from the store again. No virtual machine moves or stops. The block first checks that the group runs on this node, and changes nothing if it doesn't. When `Get-Credential` prompts, enter the local administrator credential described above. To check that an account is in the `Administrators` group on a node, run `net localgroup Administrators` on that node: the account must be listed.
+**Changes:** writes the user name and password that you enter to the `DomainAdmin` container of the ECE service secret store. The orchestrator uses this store for the whole cluster, not only for this node. The block then moves the orchestrator cluster group to another node, so that the service reads the credential from the store again. No virtual machine moves or stops. The block first checks that the group runs on this node, and changes nothing if it doesn't. When `Get-Credential` prompts, enter the local administrator credential described above. To check that an account is in the `Administrators` group on a node, run `net localgroup Administrators` on that node: the account must be listed.
+
+> [!WARNING]
+> This article has no step that removes the credential from the store again. It stays in the `DomainAdmin` container until a later update replaces it with the placeholder in its **Refresh orchestrator credentials** step. If the block prints `RESULT: NOT REFRESHED`, or the update still fails after the retry described at the end of this article, don't remove or change the stored credential yourself: contact Microsoft Support.
 
 Paste or run the whole block at once.
 
@@ -173,7 +176,7 @@ Resume Solution Update: Once the credential update completed, the update 
 
 Resume only after the Update Credential block printed `RESULT: REFRESHED`. Then run the **Before you start** block again to confirm that the update can be resumed: it must end with its `Checked:` line, the 2601 update must show `InstallationFailed`, and no action plan can be running.
 
-**Changes:** resumes the failed update, which continues the installation.
+**Changes:** resumes the failed update, which continues the installation on every machine in the cluster.
 
 **Plan for:** the rest of the update. Machines might restart during the installation, as in any solution update.
 
@@ -184,6 +187,6 @@ Resume only after the Update Credential block printed `RESULT: REFRESHED`. Then 
 Get-SolutionUpdate | where State -eq InstallationFailed | Start-SolutionUpdate
 ```
 
-After you run it, the update state changes from `InstallationFailed` to `Installing`. To verify the fix, track the update in the Azure portal, or run `Get-SolutionUpdate | Format-Table DisplayName, Version, State -AutoSize` until the update shows `Installed`. Then `Get-SolutionUpdateEnvironment | Format-Table State, CurrentVersion -AutoSize` shows `AppliedSuccessfully` and the new version. For details, see [Update Azure Local by using PowerShell](https://learn.microsoft.com/azure/azure-local/update/update-via-powershell-23h2).
+`Start-SolutionUpdate` asks you to confirm before it starts: enter `Y`. After that, the update state changes from `InstallationFailed` to `Installing`. To verify the fix, track the update in the Azure portal, or run `Get-SolutionUpdate | Format-Table DisplayName, Version, State -AutoSize` until the update shows `Installed`. Then `Get-SolutionUpdateEnvironment | Format-Table State, CurrentVersion -AutoSize` shows `AppliedSuccessfully` and the new version. For details, see [Update Azure Local by using PowerShell](https://learn.microsoft.com/azure/azure-local/update/update-via-powershell-23h2).
 
 If the update fails again with the same error, run [Issue Validation](#issue-validation) again and confirm that the account you entered is an active local administrator with the same password on every node. Then run **Before you start**, the Prerequisite block, and the Update Credential block again, in that order: the credential refresh moved the orchestrator cluster group away from the node you're signed in to, and the Prerequisite block moves it back. If it still fails, [collect diagnostic logs](https://learn.microsoft.com/azure/azure-local/manage/collect-logs) and contact Microsoft Support. Include the `RESULT` line that Issue Validation check 2 prints.
