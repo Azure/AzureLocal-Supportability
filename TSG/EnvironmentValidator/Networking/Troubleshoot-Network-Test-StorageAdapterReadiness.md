@@ -44,7 +44,7 @@ All Storage Adapters on every node in the cluster must:
 
 - Not have any IP addresses configured manually or via DHCP
 - Support VLANID (the adapter must expose the VLANID property)
-- Not have a VLANID configured (the value should be blank or zero)
+- Not have a VLANID configured (the value should be 0; a blank value fails the test as an adapter that doesn't support VLANID)
 - Have a unique name per node (no duplicate adapter names on the same node)
 - On current releases, also be Up and have no default route
 
