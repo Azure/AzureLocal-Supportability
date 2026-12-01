@@ -239,7 +239,7 @@ Run these steps on the node that your result names, after you set the variables 
 
    Expected result: one row whose `DisplayName` is `VLAN ID`. If nothing is listed, the driver doesn't expose the property.
 2. Use another adapter that supports VLAN IDs, or update the adapter's driver to the version that your hardware vendor supports for Azure Local, following the vendor's procedure. Then run step 1 again.
-   - To use another adapter, rename this adapter, and then give the other adapter this adapter's old name, with `Rename-NetAdapter` as in the steps for the `Expected [ 1 ] adapter` failure, below. On Add Node, do it this way and don't change the storage intent, which belongs to the running cluster. In a deployment that hasn't started, you can instead change the adapter names in the storage intent of the deployment, which applies to every machine.
+   - To use another adapter, choose a physical adapter that isn't the management adapter and that no Network ATC intent includes. Rename this adapter, and then give the other adapter this adapter's old name, with `Rename-NetAdapter` as in the steps for the `Expected [ 1 ] adapter` failure, below. Then run step 3 of [Before you start the remediation steps](#before-you-start-the-remediation-steps) again, so that it checks the other adapter, before you run any other remediation step. On Add Node, do it this way and don't change the storage intent, which belongs to the running cluster. In a deployment that hasn't started, you can instead change the adapter names in the storage intent of the deployment, which applies to every machine.
    - Use the same driver on every adapter of the intent on every machine. The validator's driver consistency test (`AzureLocal_Network_Test_NetworkAdapter_DriverConsistency`) checks this for each intent, but only among the machines that the validation runs on. Add Node validation runs only on the machines being added, so it doesn't compare them with the existing machines: a different driver on a new machine is reported only by a later check, such as the update readiness check, when fixing it means changing a driver on a cluster member. On Add Node, install on the new machine the driver that the existing machines use. To compare them, run this command on an existing machine of the cluster and on the new machine, with the adapter name from the storage intent. It changes nothing.
      ```powershell
      Get-NetAdapter -Name "<adapter>" | Format-List Name, DriverInformation
@@ -317,7 +317,7 @@ The adapter name in the storage intent of your deployment must match exactly one
    ```powershell
    Get-NetAdapter -Physical | Format-Table Name, InterfaceDescription, Status
    ```
-2. Make the adapter names match, then run the validation again:
+2. Make the adapter names match, then run the validation again. If you rename an adapter, choose a physical adapter that isn't the management adapter and that no Network ATC intent includes:
    - Add Node: don't change the storage intent, which belongs to the running cluster. Run `Get-NetIntent` on an existing machine of the cluster to see the adapter names in the storage intent, and rename the adapter on the new machine to that name.
    - A deployment that hasn't started: rename the adapter on this machine the same way, or change the adapter names in the storage intent of the deployment to the names in this list. The intent applies to every machine, so the names must then be the same on all of them.
    ```powershell
