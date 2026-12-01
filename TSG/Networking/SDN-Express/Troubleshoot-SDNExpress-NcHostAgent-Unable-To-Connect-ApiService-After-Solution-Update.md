@@ -93,18 +93,19 @@ if ($null -eq $regValue) {
 }
 ```
 
-If the key is missing or empty, populate it with the Network Controller VM names (comma-separated):
+If the key is missing or empty, populate it with the Network Controller VM names. The value is a multi-string value with one VM name per entry, the format SDN Express writes. The certificate rotation connects to each entry as a separate computer name, so don't put several names in one entry separated by commas.
+
+**Changes:** creates the `NetworkControllerNodeNames` value on this host, or replaces it if it exists. Nothing else changes: the NcHostAgent service is not restarted, and running VMs are not affected. The check above shows the value before the change.
 
 ```powershell
-# Replace <NC-VM1>,<NC-VM2>,<NC-VM3> with your actual NC VM names
-$ncNodeNames = "<NC-VM1>,<NC-VM2>,<NC-VM3>"
+# Replace <NC-VM1>, <NC-VM2>, <NC-VM3> with your actual NC VM names, one per entry
+$ncNodeNames = @('<NC-VM1>', '<NC-VM2>', '<NC-VM3>')
 
-# update existing key if present
-Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\NcHostAgent\Parameters" -Name "NetworkControllerNodeNames" -Value $ncNodeNames
-
-# create key if missing
+# create the value, or replace it if it exists
 New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\NcHostAgent\Parameters' -Name 'NetworkControllerNodeNames' -Value $ncNodeNames -PropertyType "MultiString" -Force
 ```
+
+Run the check above again. It should print the VM names.
 
 > **Important:** Repeat this step on every Hyper-V host in the cluster.
 
@@ -122,6 +123,8 @@ Invoke-Command -ComputerName 'NC1','NC2','NC3' -ScriptBlock {
 
 If the deployment user is not listed as local administrators, add them:
 
+**Changes:** adds the deployment user to the local Administrators group on each NC VM you name. Nothing else changes. To undo it, run `Remove-LocalGroupMember` with the same group and member.
+
 ```powershell
 # Replace <DOMAIN\DEPLOY_USER> with your deployment user account identified
 Invoke-Command -ComputerName 'NC1','NC2','NC3' -ScriptBlock {
@@ -133,6 +136,9 @@ Invoke-Command -ComputerName 'NC1','NC2','NC3' -ScriptBlock {
 This is a short term mitigation that you should perform as part of your post solution update steps until a code fix is released. This only needs to be executed from one of the Hyper-V hosts.This requires [SdnDiagnostics](https://learn.microsoft.com/en-us/azure/azure-local/manage/sdn-log-collection#install-the-sdn-diagnostics-powershell-module-on-the-client-computer) to be installed on the Network Controller VMs as well as the Hyper-V hosts. By default for Azure Local, SdnDiagnostics is included for the Hyper-V hosts.
 
 Connect to a Hyper-V host and copy the .cer file to each NC node.
+
+**Changes:** copies one certificate file into the SdnDiagnostics working directory on each NC VM you name. Nothing is installed yet.
+
   ```powershell
   $currentVersion = (Get-SolutionUpdateEnvironment -ErrorAction Stop).CurrentVersion
   if ($($currentVersion.Minor) -ge 2604) {
@@ -144,6 +150,12 @@ Connect to a Hyper-V host and copy the .cer file to each NC node.
   ```
 
 Install the certificate into trusted root store.
+
+**Changes:** adds the AzureStackCertificationAuthority certificate to the Trusted Root Certification Authorities store (`Cert:\LocalMachine\Root`) on each NC VM you name. Nothing else changes.
+
+> [!WARNING]
+> This step changes which certificates each NC VM trusts. Install only the `AzureStackCertificationAuthority.cer` file you copied from the Hyper-V host in the previous step.
+
   ```powershell
   Invoke-SdnCommand -ComputerName 'NC1','NC2','NC3' -ScriptBlock {
     $cert = Get-ChildItem -Path "$(Get-SdnWorkingDirectory)\AzureStackCertificationAuthority.cer"
