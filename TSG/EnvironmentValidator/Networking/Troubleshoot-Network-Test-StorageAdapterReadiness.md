@@ -240,7 +240,12 @@ Run these steps on the node that your result names, after you set the variables 
    Expected result: one row whose `DisplayName` is `VLAN ID`. If nothing is listed, the driver doesn't expose the property.
 2. Use another adapter that supports VLAN IDs, or update the adapter's driver to the version that your hardware vendor supports for Azure Local, following the vendor's procedure. Then run step 1 again.
    - To use another adapter, rename this adapter, and then give the other adapter this adapter's old name, with `Rename-NetAdapter` as in the steps for the `Expected [ 1 ] adapter` failure, below. On Add Node, do it this way and don't change the storage intent, which belongs to the running cluster. In a deployment that hasn't started, you can instead change the adapter names in the storage intent of the deployment, which applies to every machine.
-   - Use the same driver on every adapter of the intent on every machine: the validator's driver consistency test (`AzureLocal_Network_Test_NetworkAdapter_DriverConsistency`) checks that for each intent. On Add Node, that's the driver that the machines of the cluster already use. Updating the driver on those machines changes the running cluster, so plan it separately, one machine at a time, following the vendor's procedure.
+   - Use the same driver on every adapter of the intent on every machine. The validator's driver consistency test (`AzureLocal_Network_Test_NetworkAdapter_DriverConsistency`) checks this for each intent, but only among the machines that the validation runs on. Add Node validation runs only on the machines being added, so it doesn't compare them with the existing machines: a different driver on a new machine is reported only by a later check, such as the update readiness check, when fixing it means changing a driver on a cluster member. On Add Node, install on the new machine the driver that the existing machines use. To compare them, run this command on an existing machine of the cluster and on the new machine, with the adapter name from the storage intent. It changes nothing.
+     ```powershell
+     Get-NetAdapter -Name "<adapter>" | Format-List Name, DriverInformation
+     ```
+
+     Expected result: the same `DriverInformation`, for example `Driver Date <date> Version <version> NDIS <version>`, on both machines.
 
    > [!WARNING]
    > A driver update isn't limited to the adapter that your result names. It can restart every port that uses the same driver, including the management adapters, so this machine can lose its network connection, and it can need a reboot.
