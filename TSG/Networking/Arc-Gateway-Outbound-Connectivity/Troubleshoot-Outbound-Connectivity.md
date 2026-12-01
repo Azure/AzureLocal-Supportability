@@ -82,17 +82,23 @@ Get-Module -ListAvailable -Name AzStackHci.DiagnosticSettings, AzStackHci.Enviro
     Select-Object Name, Version, Path
 ```
 
-2. **[LOW RISK] Install the diagnostic module if required.** The features in this article require version 0.7.3 or later; skip installation if an approved version meeting that requirement is already installed. The command installs the current PowerShell Gallery release for all users and requires administrator rights and software-installation approval. Stop on installation errors rather than bypassing security controls.
+2. **[LOW RISK] Install or update the diagnostic module if required.** The features in this article require version 0.7.3 or later; skip this step if an approved version meeting that requirement is already installed. For a new installation, the command below requests the current PowerShell Gallery release for all users, with 0.7.3 as the minimum, not an exact version pin. Installation and updates change local module software and require administrator rights and software-installation approval. Stop on installation or update errors rather than bypassing security controls.
 
 ```PowerShell
 Install-Module -Name AzStackHci.DiagnosticSettings `
-    -Repository PSGallery -Scope AllUsers -ErrorAction Stop
+    -MinimumVersion 0.7.3 -Repository PSGallery -Scope AllUsers -ErrorAction Stop
 ```
 
-In a fresh Windows PowerShell session, import the module and verify the loaded version:
+For an older copy installed using `Install-Module`, use [Update-Module](https://learn.microsoft.com/powershell/module/powershellget/update-module) instead to request the latest release from its registered repository. Do not rely on an unconstrained `Install-Module` command to upgrade an existing installation:
 
 ```PowerShell
-Import-Module -Name AzStackHci.DiagnosticSettings -ErrorAction Stop
+Update-Module -Name AzStackHci.DiagnosticSettings -ErrorAction Stop
+```
+
+For manually deployed or offline copies, use your approved module-deployment process instead. In a fresh Windows PowerShell session, import the module and verify that the loaded version is 0.7.3 or later. Stop if import fails or an older version is shown:
+
+```PowerShell
+Import-Module -Name AzStackHci.DiagnosticSettings -MinimumVersion 0.7.3 -ErrorAction Stop
 Get-Module -Name AzStackHci.DiagnosticSettings | Select-Object Name, Version, Path
 ```
 
