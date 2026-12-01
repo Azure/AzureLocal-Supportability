@@ -58,13 +58,13 @@ The upgrade readiness validation fails with an error similar to:
 
 The affected validator checks only the first GUID-named `.cip` file that `Get-ChildItem` returns from the Code Integrity active policies folder. When that file is a supplemental policy, the validator finds no Code Integrity policy event (ID 3099 or 3096) for it and fails with the null-valued expression error. On affected nodes, that file is `{E060CBBE-A530-479A-BFA5-AD9C2BA94150}.cip`. A platform telemetry component places this supplemental policy in the folder even when the base policy that it extends, the Azure Local App Control for Business (WDAC) base policy (file `{A6368F66-E2C9-4AA2-AB79-8743F6597683}.cip`), isn't deployed. Without its base policy, the supplemental policy has no effect.
 
-This issue affects Environment Checker versions 10.2509.0.2010 through 2606. To see the versions installed on a node, run the following command. It changes nothing.
+This issue affects Environment Checker versions 10.2509.0.2010 through 2606. The first line of the validation output shows the version that ran, for example `Invoke-AzStackHciUpgradeValidation v10.2605.0.2006 started.` To see which version and folder a PowerShell session uses, run the following command in that session. It changes nothing.
 
 ```powershell
-Get-Module -Name AzStackHci.EnvironmentChecker -ListAvailable | Select-Object Name, Version
+Get-Command -Name Invoke-AzStackHciUpgradeValidation | Select-Object -ExpandProperty Module | Select-Object Name, Version, ModuleBase
 ```
 
-`Invoke-AzStackHciUpgradeValidation` loads the highest version listed. If that version is 10.2607 or later, this known issue doesn't explain the error, so don't continue with these steps.
+If the validation that failed ran version 10.2607 or later, this known issue doesn't explain the error, so don't continue with these steps.
 
 Don't use the Code Integrity event log (`Microsoft-Windows-CodeIntegrity/Operational`) to check for this issue. The validator refreshes the policies first and reads the events from that refresh, and the log keeps only the most recent events, so older 3099 or 3096 events are often already gone on a healthy node.
 
