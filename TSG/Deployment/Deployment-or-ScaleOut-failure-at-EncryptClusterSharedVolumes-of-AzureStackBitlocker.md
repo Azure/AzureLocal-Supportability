@@ -112,6 +112,9 @@ else {
 
 ### 2. Set the policy manually
 Please run the following script to apply settings manually. Please run it using the same PowerShell context (i.e., Same window or same remote session). 
+
+**Changes:** On this node only, the script applies the security baseline default values again (action type 1), or imports the OSConfig registry settings that ship with Azure Local and applies the security baseline document again (action type 2). It doesn't restart the node.
+
 ```powershell
 if ($actionType -eq 1) {
     $scenario = if ($domainJoinedCluster) { "SecurityBaseline/AL/MemberServer" } else { "SecurityBaseline/AL/WorkgroupMember" }
@@ -199,6 +202,10 @@ Run the step 1 script again. It should report `All BitLocker fixed data drive re
 Resume the deployment or scale-out process that previously failed.
 
 Once deployment or scale-out operation has completed, **please reboot your impacted machine** to make sure all updated settings are in effect.
+
+**Changes:** The drain moves the clustered roles, such as VMs, from the impacted machine to the other machines, and the restart takes only the impacted machine offline. `Resume-ClusterNode -Failback Immediate` moves the roles back. The other machines keep running.
+
+**Plan for:** live migration of the roles on the impacted machine and the time it takes to restart.
 
 If workloads already run on the impacted machine, drain it before the restart with `Suspend-ClusterNode -Name <node name> -Drain -Wait`, which returns when the drain has finished. Then run `(Get-ClusterNode -Name <node name>).DrainStatus` and restart only if it shows `Completed`; otherwise resolve the roles that didn't move first. After the machine is back up, run `Resume-ClusterNode -Name <node name> -Failback Immediate`.
 
