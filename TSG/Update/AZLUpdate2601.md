@@ -9,9 +9,9 @@ Connecting to remote server Node01 failed with the following error message : Acc
 at New-AgentUpdateTriggerOnNode, C:\NugetStore\Microsoft.AzureStack.Infrastructure.Orchestration.AgentLifecycleManagerRole.1.25.0.2114\content\Powershell\Roles\AgentLifecycleManager\AgentLifecycleManagerUtils.psm1: line 345  
 at Update, C:\NugetStore\Microsoft.AzureStack.Infrastructure.Orchestration.AgentLifecycleManagerRole.1.25.0.2114\content\Powershell\Classes\AgentLifecycleManager\AgentLifecycleManager.psm1: line 505  
 at UpdateRuntimeAgents, C:\NugetStore\Microsoft.AzureStack.Infrastructure.Orchestration.AgentLifecycleManagerRole.1.25.0.2114\content\Powershell\Classes\AgentLifecycleManager\AgentLifecycleManager.psm1: line 158  
-at , C:\Agents\Microsoft.AzureStack.Solution.ECEWinService.10.2510.0.1134\content\ECEWinService\InvokeInterfaceInternal.psm1: line 165  
+at , C:\Agents\Microsoft.AzureStack.Solution.ECEWinService.10.2510.0.1134\content\ECEWinService\InvokeInterfaceInternal.psm1: line 165  
 at Invoke-EceInterfaceInternal, C:\Agents\Microsoft.AzureStack.Solution.ECEWinService.10.2510.0.1134\content\ECEWinService\InvokeInterfaceInternal.psm1: line 160  
-at , : line 50
+at , : line 50
 ```
 
 # Issue Validation
@@ -32,10 +32,34 @@ Object       Name    Value Type
 Cluster Name ADAware 2     UInt32
 ```
 
-**Check 2: the update failed with this error.** An action plan is a workflow that the orchestrator runs, such as the update. The command lists each failed action plan in which the `UpdateRuntimeAgents` step of `AgentLifecycleManager` failed with `Access is denied`, and it can take several seconds to finish. If it lists nothing, this article doesn't apply.
+**Check 2: the latest attempt of the 2601 update failed with this error.** An action plan is a workflow that the orchestrator runs, such as the update. Each attempt to install an update, including each resume, is an update run with its own action plan. The block finds the 2601 update in the `InstallationFailed` state, takes its latest update run, and checks the `UpdateRuntimeAgents` step of `AgentLifecycleManager` in that run's action plan. It can take several seconds to finish. Paste or run the whole block at once. It prints one `RESULT` line:
+
+- `RESULT: THIS ISSUE`: the latest attempt failed in that step with `Access is denied`.
+- `RESULT: NOT THIS ISSUE`: no 2601 update is in the `InstallationFailed` state, or its latest attempt failed for another reason. This article doesn't apply, even if an earlier attempt failed with this error.
+- An error instead of a `RESULT` line: a command failed, so the result is unknown. Run the block again in a few minutes, and don't continue until it prints a `RESULT` line.
 
 ```powershell
-Get-ActionPlanInstances | Where-Object { $_.Status -eq 'Failed' -and $_.ProgressAsXml -match "Type 'UpdateRuntimeAgents' of Role 'AgentLifecycleManager' raised an exception:\s+Connecting to remote server \S+ failed with the following error message : Access is denied" } | Format-Table InstanceID, ActionPlanName, Status, EndDateTime -AutoSize
+& {
+    $ErrorActionPreference = 'Stop'
+    $failed = @(Get-SolutionUpdate | Where-Object { $_.State -eq 'InstallationFailed' -and "$($_.Version)" -like '12.2601.*' })
+    if (-not $failed.Count) {
+        Write-Output 'RESULT: NOT THIS ISSUE - no 2601 update is in the InstallationFailed state.'
+        return
+    }
+    $run = $failed | Get-SolutionUpdateRun | Sort-Object TimeStarted | Select-Object -Last 1
+    if (-not $run) { throw 'The failed 2601 update has no update run.' }
+    $id = ($run.ResourceId -split '/')[-1]
+    $plan = Get-ActionPlanInstance -actionPlanInstanceID $id -ErrorAction Stop
+    if (-not $plan) { throw "Action plan $id of the latest update run wasn't found." }
+    [xml]$progress = $plan.ProgressAsXml
+    $pattern = "Type 'UpdateRuntimeAgents' of Role 'AgentLifecycleManager' raised an exception:\s+Connecting to remote server \S+ failed with the following error message : Access is denied"
+    $tasks = @($progress.SelectNodes("//Task[@InterfaceType='UpdateRuntimeAgents' and @Status='Error']") | Where-Object { $_.InnerText -match $pattern })
+    if ($plan.Status -eq 'Failed' -and $tasks.Count) {
+        Write-Output "RESULT: THIS ISSUE - the latest attempt, action plan $id, failed in UpdateRuntimeAgents with Access is denied."
+    } else {
+        Write-Output "RESULT: NOT THIS ISSUE - the latest attempt, action plan $id, is $($plan.Status), and its UpdateRuntimeAgents step didn't fail with Access is denied."
+    }
+}
 ```
 
 If either check doesn't match, see [Troubleshoot solution updates for Azure Local](https://learn.microsoft.com/azure/azure-local/update/update-troubleshooting-23h2).
@@ -44,7 +68,7 @@ If either check doesn't match, see [Troubleshoot solution updates for Azure Loca
 
 | Surface | Status | Evidence |
 | --- | --- | --- |
-| PowerShell on an Azure Local node | shown | [Issue Validation](#issue-validation) lists the failed update action plan, and `Get-SolutionUpdate` shows the 2601 update in the `InstallationFailed` state. |
+| PowerShell on an Azure Local node | shown | [Issue Validation](#issue-validation) check 2 prints `RESULT: THIS ISSUE` with the action plan of the latest attempt, and `Get-SolutionUpdate` shows the 2601 update in the `InstallationFailed` state. |
 | Azure portal | shown | The failed update appears in the update history of your Azure Local instance and in Azure Update Manager. **View details** shows the error in [Symptoms](#symptoms). After the mitigation, **Try again** resumes the update, as described in [Troubleshoot solution updates for Azure Local](https://learn.microsoft.com/azure/azure-local/update/update-troubleshooting-23h2#resume-an-update). |
 | Windows event logs | absent | Not characterized. |
 | Cluster logs (`Get-ClusterLog`) | absent | Not characterized. |
@@ -66,11 +90,19 @@ If customer already started the update to 2601 and would like to complete the up
 **Before you start:**
 
 - Run the commands in an elevated Windows PowerShell session (**Run as administrator**) on a cluster node.
-- Confirm that the update has stopped. In the output of the first command below, the 2601 update shows `InstallationFailed`. The second command lists the action plans that are still running, and it must list nothing. Moving the orchestrator cluster group, the clustered role that runs the orchestrator service, restarts that service, so if an action plan is listed, wait until it finishes and run the commands again.
+- On a single-machine system, don't continue: contact Microsoft Support. The credential refresh below moves the orchestrator cluster group to another node, and a single-machine system has none. The block below shows how many nodes the cluster has.
+- Confirm that the update has stopped. Moving the orchestrator cluster group, the clustered role that runs the orchestrator service, restarts that service, so no action plan can be running. Paste or run the whole block below at once. It lists the updates and the action plans that are still running, and it ends with a `Checked:` line only when every command in it finished without an error. Continue only when the block ends with that line, the 2601 update shows `InstallationFailed`, no action plan is listed, and the cluster has more than one node. If an action plan is listed, wait until it finishes and run the block again. If the block shows an error instead of the `Checked:` line, the result is unknown: don't continue, and run the block again in a few minutes.
 
 ```powershell
-Get-SolutionUpdate | Format-Table DisplayName, Version, State -AutoSize
-Get-ActionPlanInstances | Where-Object { $_.Status -notin 'Completed', 'Failed', 'Cancelled' } | Format-Table InstanceID, ActionPlanName, Status, StartDateTime -AutoSize
+& {
+    $ErrorActionPreference = 'Stop'
+    $updates = @(Get-SolutionUpdate)
+    $running = @(Get-ActionPlanInstances -ErrorAction Stop | Where-Object { $_.Status -notin 'Completed', 'Failed', 'Cancelled' })
+    $nodes = @(Get-ClusterNode)
+    $updates | Format-Table DisplayName, Version, State -AutoSize
+    $running | Format-Table InstanceID, ActionPlanName, Status, StartDateTime -AutoSize
+    Write-Output "Checked: $($running.Count) action plan(s) still running, $($nodes.Count) node(s) in the cluster."
+}
 ```
 
 Prerequisite: First check where the Orchestrator Service is and move it to the node you currently login. If you are already on the same node running the service, skip this step.
@@ -100,18 +132,46 @@ If the group was already on this node, the move changes nothing and shows the sa
 
 Update Credential: This is the command to update the credential and then move the cluster to refresh the credential from store:
 
-**Changes:** writes the user name and password that you enter to the `DomainAdmin` container of the ECE service secret store. The second command moves the orchestrator cluster group to another node, so that the service reads the credential from the store again. No virtual machine moves or stops. When `Get-Credential` prompts, enter the local administrator credential described above. To check that an account is in the `Administrators` group on a node, run `net localgroup Administrators` on that node: the account must be listed.
+**Changes:** writes the user name and password that you enter to the `DomainAdmin` container of the ECE service secret store. The block then moves the orchestrator cluster group to another node, so that the service reads the credential from the store again. No virtual machine moves or stops. The block first checks that the group runs on this node, and changes nothing if it doesn't. When `Get-Credential` prompts, enter the local administrator credential described above. To check that an account is in the `Administrators` group on a node, run `net localgroup Administrators` on that node: the account must be listed.
+
+Paste or run the whole block at once.
 
 ```powershell
-Set-ECEServiceSecret -ContainerName DomainAdmin -Credential (get-Credential)
-Get-ClusterGroup -Name "Azure Stack HCI Orchestrator Service Cluster Group" | Move-ClusterGroup
+& {
+    $ErrorActionPreference = 'Stop'
+    $ownerBefore = (Get-ClusterGroup -Name "Azure Stack HCI Orchestrator Service Cluster Group").OwnerNode.Name
+    if ($ownerBefore -ne (Hostname)) {
+        Write-Output "RESULT: STOPPED - the orchestrator cluster group runs on $ownerBefore, not on this node. Nothing was changed."
+        return
+    }
+    Set-ECEServiceSecret -ContainerName DomainAdmin -Credential (get-Credential) -ErrorAction Stop
+    try {
+        $null = Get-ClusterGroup -Name "Azure Stack HCI Orchestrator Service Cluster Group" | Move-ClusterGroup
+        $group = Get-ClusterGroup -Name "Azure Stack HCI Orchestrator Service Cluster Group"
+        $state = "the orchestrator cluster group is $($group.State) on $($group.OwnerNode.Name)"
+    } catch {
+        $group = $null
+        $state = "the move failed: $($_.Exception.Message)"
+    }
+    if ($group -and $group.OwnerNode.Name -ne $ownerBefore -and "$($group.State)" -eq 'Online') {
+        Write-Output "RESULT: REFRESHED - the orchestrator cluster group moved from $ownerBefore to $($group.OwnerNode.Name) and is Online."
+    } else {
+        Write-Output "RESULT: NOT REFRESHED - the credential was written, but $state (before the move: $ownerBefore). Don't resume the update. Contact Microsoft Support."
+    }
+}
 ```
 
-`Set-ECEServiceSecret` prints nothing when it succeeds, and `Move-ClusterGroup` then shows the group `Online` on another node. If you cancel the prompt, nothing is stored. If `Set-ECEServiceSecret` shows an error, don't resume the update: run this block again. On a single-machine system, there's no other node to move the group to: contact Microsoft Support before you resume the update.
+The block prints one `RESULT` line:
+
+- `RESULT: REFRESHED`: the credential was written, and the group moved to another node and is `Online`, so the service reads the new credential. Continue with Resume Solution Update.
+- `RESULT: NOT REFRESHED`: the credential was written, but the move failed, or the group didn't move to another node or isn't `Online` there. The service might still use the old credential. Don't resume the update. Contact Microsoft Support.
+- `RESULT: STOPPED`: the group doesn't run on this node, so nothing was changed. Run **Before you start** and the Prerequisite block, then this block again.
+
+If the block shows an error instead of a `RESULT` line, the group wasn't moved. For example, if you cancel the prompt, nothing is stored. Don't resume the update: run **Before you start**, the Prerequisite block, and this block again.
 
 Resume Solution Update: Once the credential update completed, the update can be resumed from Azure portal (or manually on the node with the following command).
 
-Before you resume, confirm that the update can be resumed: run the commands in **Before you start** again. The 2601 update must show `InstallationFailed`, and no action plan can be running. Also confirm that `Get-ClusterGroup -Name "Azure Stack HCI Orchestrator Service Cluster Group"` shows the group `Online`.
+Resume only after the Update Credential block printed `RESULT: REFRESHED`. Then run the **Before you start** block again to confirm that the update can be resumed: it must end with its `Checked:` line, the 2601 update must show `InstallationFailed`, and no action plan can be running.
 
 **Changes:** resumes the failed update, which continues the installation.
 
@@ -126,4 +186,4 @@ Get-SolutionUpdate | where State -eq InstallationFailed | Start-SolutionUpdate
 
 After you run it, the update state changes from `InstallationFailed` to `Installing`. To verify the fix, track the update in the Azure portal, or run `Get-SolutionUpdate | Format-Table DisplayName, Version, State -AutoSize` until the update shows `Installed`. Then `Get-SolutionUpdateEnvironment | Format-Table State, CurrentVersion -AutoSize` shows `AppliedSuccessfully` and the new version. For details, see [Update Azure Local by using PowerShell](https://learn.microsoft.com/azure/azure-local/update/update-via-powershell-23h2).
 
-If the update fails again with the same error, run [Issue Validation](#issue-validation) again, confirm that the account you entered is an active local administrator with the same password on every node, and run the Update Credential block again. If it still fails, [collect diagnostic logs](https://learn.microsoft.com/azure/azure-local/manage/collect-logs) and contact Microsoft Support. Include the `InstanceID` that Issue Validation lists.
+If the update fails again with the same error, run [Issue Validation](#issue-validation) again and confirm that the account you entered is an active local administrator with the same password on every node. Then run **Before you start**, the Prerequisite block, and the Update Credential block again, in that order: the credential refresh moved the orchestrator cluster group away from the node you're signed in to, and the Prerequisite block moves it back. If it still fails, [collect diagnostic logs](https://learn.microsoft.com/azure/azure-local/manage/collect-logs) and contact Microsoft Support. Include the `RESULT` line that Issue Validation check 2 prints.
