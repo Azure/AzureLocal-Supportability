@@ -321,14 +321,18 @@ The TCP connection worked, then the TLS session was torn down mid-handshake. A T
 The check runs per node, so confirm which nodes fail and re-test the endpoint directly from each:
 
 ```powershell
-Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
-    param($ExactRelayHost)
-    $tnc = Test-NetConnection -ComputerName $ExactRelayHost -Port 443 `
-        -InformationLevel Quiet -WarningAction SilentlyContinue
-    [pscustomobject]@{ TcpTo443 = $tnc }
-} -ArgumentList $relayHost |
-    Sort-Object PSComputerName |
-    Select-Object PSComputerName, TcpTo443
+if (-not $relayHost) {
+    Write-Warning 'No relay host in this session. Run the relay-host extraction block in step 1 first; nothing was tested.'
+} else {
+    Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
+        param($ExactRelayHost)
+        $tnc = Test-NetConnection -ComputerName $ExactRelayHost -Port 443 `
+            -InformationLevel Quiet -WarningAction SilentlyContinue
+        [pscustomobject]@{ TcpTo443 = $tnc }
+    } -ArgumentList $relayHost |
+        Sort-Object PSComputerName |
+        Select-Object PSComputerName, TcpTo443
+}
 ```
 
 Nodes returning `True` reach the exact emitted endpoint at the TCP layer (any
@@ -336,6 +340,8 @@ remaining failure is proxy or TLS inspection); nodes returning `False` are
 blocked on the direct path. If an approved WinHTTP proxy is configured, a direct
 `False` routes to the proxy sub-mode rather than proving a firewall or DNS defect.
 Run the relay-host extraction block above in the same session before this test.
+Without it, the block prints a warning and tests nothing, because a test with no
+host name returns `False` on every node and would look like a firewall block.
 
 ### 4. Consequences if you do not fix this
 
@@ -460,15 +466,20 @@ Confirm `HealthState` is `Success` with a current `HealthCheckDate`.
 **Quick lower-layer check (DNS and firewall/TCP sub-modes only).** For sub-modes 1 and 2, `Test-NetConnection` confirms the DNS/TCP layer is now open:
 
 ```powershell
-Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
-    param($ExactRelayHost)
-    Test-NetConnection -ComputerName $ExactRelayHost -Port 443 `
-        -InformationLevel Quiet -WarningAction SilentlyContinue
-} -ArgumentList $relayHost | Sort-Object PSComputerName
+if (-not $relayHost) {
+    Write-Warning 'No relay host in this session. Run the relay-host extraction block in step 1 first; nothing was tested.'
+} else {
+    Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
+        param($ExactRelayHost)
+        Test-NetConnection -ComputerName $ExactRelayHost -Port 443 `
+            -InformationLevel Quiet -WarningAction SilentlyContinue
+    } -ArgumentList $relayHost | Sort-Object PSComputerName
+}
 ```
 
 Every node should return `True` for the exact emitted host. Run the relay-host
-extraction block from step 1 in the same session first. `True` only proves the TCP
+extraction block from step 1 in the same session first; without it, the block prints a
+warning and tests nothing. `True` only proves the TCP
 connection succeeds; for the **proxy** and **TLS-inspection** sub-modes it does
 **not** prove the fix, so confirm those with the refreshed per-target result above.
 
