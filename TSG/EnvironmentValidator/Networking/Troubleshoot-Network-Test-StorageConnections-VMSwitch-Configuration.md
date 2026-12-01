@@ -31,7 +31,7 @@
   </tr>
   <tr>
     <th style="text-align:left;">Impact</th>
-    <td>Deployment can't continue until the check passes. The check runs before the cluster is deployed, so no cluster workloads are affected. Each fix below is one command on each affected node, followed by a new validation run, which takes about 15 minutes for one or two machines and longer for more (<a href="https://learn.microsoft.com/azure/azure-local/deploy/deploy-via-portal">Deploy Azure Local using the Azure portal</a>). It changes host networking on the node, and its <strong>Changes</strong> and <strong>Plan for</strong> lines say what to arrange first.</td>
+    <td>Deployment can't continue until the check passes. The check runs before the cluster is deployed, so no cluster workloads are affected. Each fix below is a few commands on each affected node, followed by a new validation run, which takes about 15 minutes for one or two machines and longer for more (<a href="https://learn.microsoft.com/azure/azure-local/deploy/deploy-via-portal">Deploy Azure Local using the Azure portal</a>). It changes host networking on the node, and its <strong>Changes</strong> and <strong>Plan for</strong> lines say what to arrange first.</td>
   </tr>
   <tr>
     <th style="text-align:left;">Who acts</th>
@@ -45,7 +45,7 @@ This environment validator failure occurs when the Storage Adapters are associat
 
 The check runs during deployment validation when the system has more than one node and its storage intent also carries management or compute traffic (a converged intent). On each node, it looks for an external switch embedded teaming (SET) VMSwitch whose team members are exactly the Storage Adapters. It fails when some nodes have such a switch and others don't, or when the switch names differ between nodes. This is a host switch configuration issue. Adapter hardware, drivers, and firmware don't cause it.
 
-**Fastest fix:** unless your design needs a virtual switch before deployment, remove the pre-created VMSwitch from every node that has one ([Option 1](#option-1-remove-the-vmswitches-recommended)) and run the validation again.
+**Fastest fix:** unless your design needs a virtual switch before deployment, remove the pre-created VMSwitch from every node that has one ([Option 1](#option-1-remove-the-vmswitches-recommended)), after you capture its settings, and run the validation again.
 
 > **Note:** Storage Adapters refer to the network adapters that are used in the Storage Network Intent.
 
@@ -76,17 +76,45 @@ All Storage Adapters on every node in the cluster must meet one of these criteri
 | Windows Admin Center (standalone host) | absent | Not characterized. |
 | Windows Admin Center in the Azure portal | absent | Not characterized. |
 
-To find the event and the log line, run this on the node that ran the validation. This step changes nothing.
+To find the event and the log or report entry, run this on the node that ran the validation. Set `$since` to a time before the validation run that you're checking, then paste and run the whole block at once. This step changes nothing.
 
 ```powershell
-Get-WinEvent -FilterHashtable @{ LogName = 'AzStackHciEnvironmentChecker'; Id = 17205 } -MaxEvents 500 -ErrorAction SilentlyContinue |
-    Where-Object { $_.Message -like '*StorageConnections_VMSwitch_Configuration*' } |
-    Select-Object -First 1 -Property TimeCreated, LevelDisplayName, Message | Format-List
-Get-Item -Path "$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentChecker.log", "$HOME\.AzStackHci\AzStackHciEnvironmentChecker.log" -ErrorAction SilentlyContinue |
-    Select-String -SimpleMatch -Pattern 'Storage Adapter VMSwitch configurations differ' | Select-Object -Last 1
+& {
+    $since = (Get-Date).AddDays(-1)   # a time before the validation run to check
+    $check = 'StorageConnections_VMSwitch_Configuration'
+    $detail = 'Storage Adapter VMSwitch configurations differ between nodes'
+    try {
+        $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'AzStackHciEnvironmentChecker'; Id = 17205; StartTime = $since } -ErrorAction Stop)
+    } catch {
+        if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw }
+        $events = @()
+    }
+    $found = @($events | Where-Object { $_.Message -like "*$check*" })
+    "Event ID 17205 since ${since}: $($events.Count) for all checks, $($found.Count) for this check."
+    $found | Select-Object -First 1 -Property TimeCreated, LevelDisplayName, Message | Format-List
+    $files = @("$HOME\.AzStackHci\AzStackHciEnvironmentChecker.log", "$HOME\.AzStackHci\AzStackHciEnvironmentReport.json")
+    if ($env:LocalRootFolderPath) {
+        $files += "$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentChecker.log", "$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentReport.json"
+    }
+    foreach ($file in $files) {
+        if (-not (Test-Path -LiteralPath $file)) { "Not found: $file"; continue }
+        $match = Select-String -LiteralPath $file -SimpleMatch -Pattern $check, $detail -ErrorAction Stop | Select-Object -Last 1
+        "$file (last written $((Get-Item -LiteralPath $file).LastWriteTime)): $(if ($match) { 'match' } else { 'no match' })"
+        if ($match) { $match.Line }
+    }
+}
 ```
 
-Expected result: the newest matching event and log line. No output means that this node didn't run the validation, or that the check didn't fail on it.
+Expected result: the number of Event ID 17205 events since `$since`, for all checks and for this check, the newest event for this check, and for each log and report file whether it contains the check. The block reads every event in that time window. If it can't read the event log or a file, for example because access is denied or the log doesn't exist, it stops with that error instead of reporting nothing.
+
+An empty result, `0 for this check` with `Not found` or `no match` for every file, means only that this node recorded no failure of this check after `$since`. It doesn't show that the check passed. Before you rule out a failure, confirm all of these:
+
+- You ran the block on the node that ran the validation.
+- `$since` is earlier than the validation run. The event log overwrites its oldest events when it's full, so the events of an older run can be gone.
+- The block printed no error.
+- A report file exists and was last written at the time of the validation run. Each run overwrites it.
+
+If any of these isn't true, run the block on the node that ran the validation, set `$since` earlier, or run the validation again.
 
 ## Troubleshooting Steps
 
@@ -162,7 +190,7 @@ Expected result:
 - A node that the validator output reports as `has VMSwitch [testSwitch]` shows `testSwitch` with `CheckAccepts` set to `True`.
 - A node that the validator output reports as `has no VMSwitch assigned` shows no switch with `CheckAccepts` set to `True`. A switch with `EmbeddedTeaming` set to `False`, or with other members, is a switch that the check doesn't accept.
 
-The check passes when every node gives the same answer: every node shows a switch with `CheckAccepts` set to `True` and the same name, or no node does. Don't leave a switch that the check doesn't accept on the Storage Adapters: Network ATC reports [AdapterBindingConflict](https://learn.microsoft.com/windows-server/networking/network-atc/network-atc#error-adapterbindingconflict) when an adapter is bound to an existing switch that conflicts with the switch it deploys. Remove such a switch with Option 1.
+The check passes when every node gives the same answer: every node shows a switch with `CheckAccepts` set to `True` and the same name, or no node does. Don't leave a switch that the check doesn't accept on the Storage Adapters: Network ATC reports [AdapterBindingConflict](https://learn.microsoft.com/windows-server/networking/network-atc/network-atc#error-adapterbindingconflict) when an adapter is bound to an existing switch that conflicts with the switch it deploys. Remove such a switch with [Remove a switch that the check doesn't accept](#remove-a-switch-that-the-check-doesnt-accept).
 
 Stop and check the adapter names if `Get-NetAdapter` reports that an adapter isn't found.
 
@@ -172,7 +200,83 @@ If the validator output reports every node as `has no VMSwitch assigned`, the ch
 
 The commands use the names from the sample output. Replace `testSwitch` and `ethernet 2` with the switch and adapter names from your validator output.
 
-You have two options to resolve this failure:
+You have two options to resolve this failure. Both can remove a VMSwitch. Before every removal, capture the switch's settings with [Before you remove a VMSwitch](#before-you-remove-a-vmswitch), so that [Roll back a switch removal](#roll-back-a-switch-removal) can restore them.
+
+##### Before you remove a VMSwitch
+
+> [!WARNING]
+> Removing a VMSwitch also removes its host virtual network adapters, with their VLAN and IP settings. If one of them carries management traffic, the node can lose that connectivity at once. Capture the settings first, and run the removal from the node's console. If you can't capture them, don't remove the switch: open a support case first.
+
+Run this on the node before each removal in this article. Set `$switchName` to the switch that you're about to remove, then paste and run the whole block at once.
+
+**Changes:** Writes the file `vmswitch-capture-<switch name>.xml` to your home folder. Network settings don't change.
+
+```powershell
+& {
+    $switchName = "testSwitch"   # the switch to remove
+    $captureFile = "$HOME\vmswitch-capture-$switchName.xml"
+    $ErrorActionPreference = 'Stop'
+    $switch = Get-VMSwitch -Name $switchName
+    if ("$($switch.SwitchType)" -ne 'External') { throw "'$switchName' isn't an external switch. Don't remove it with this article." }
+    if ($switch.EmbeddedTeamingEnabled) {
+        $team = Get-VMSwitchTeam -Name $switchName
+        $descriptions = @($team.NetAdapterInterfaceDescription | Where-Object { $_ })
+        $algorithm = "$($team.LoadBalancingAlgorithm)"
+    } else {
+        $descriptions = @($switch.NetAdapterInterfaceDescriptions | Where-Object { $_ })
+        $algorithm = ''
+    }
+    $members = @(Get-NetAdapter -Physical | Where-Object { $descriptions -contains $_.InterfaceDescription } | ForEach-Object { $_.Name })
+    if ($members.Count -eq 0 -or $members.Count -ne $descriptions.Count) { throw "Couldn't match every member adapter of '$switchName'. Don't remove the switch." }
+    $onSwitch = @(Get-VMNetworkAdapter -All | Where-Object { $_.SwitchName -eq $switchName })
+    $hostAdapters = @(foreach ($vnic in @($onSwitch | Where-Object { $_.IsManagementOs })) {
+        $alias = @(Get-NetAdapter | Where-Object { $_.DeviceID -eq $vnic.DeviceId } | ForEach-Object { $_.Name })
+        if ($alias.Count -ne 1) { throw "Couldn't find the network adapter of host adapter '$($vnic.Name)'. Don't remove the switch." }
+        $alias = $alias[0]
+        $vlan = Get-VMNetworkAdapterVlan -ManagementOS -VMNetworkAdapterName $vnic.Name
+        $isolation = Get-VMNetworkAdapterIsolation -ManagementOS -VMNetworkAdapterName $vnic.Name
+        if ("$($vlan.OperationMode)" -notin 'Untagged', 'Access' -or "$($isolation.IsolationMode)" -notin 'None', 'Vlan') {
+            throw "Host adapter '$($vnic.Name)' uses a VLAN mode that the rollback doesn't restore. Don't remove the switch."
+        }
+        $ipInterface = @(Get-NetIPInterface -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -eq $alias })
+        if ($ipInterface.Count -ne 1) { throw "Couldn't read the IPv4 settings of host adapter '$($vnic.Name)'. Don't remove the switch." }
+        [pscustomobject]@{
+            Name                 = $vnic.Name
+            InterfaceAlias       = $alias
+            MacAddress           = $vnic.MacAddress
+            VlanMode             = "$($vlan.OperationMode)"
+            AccessVlanId         = $vlan.AccessVlanId
+            IsolationMode        = "$($isolation.IsolationMode)"
+            DefaultIsolationID   = $isolation.DefaultIsolationID
+            AllowUntaggedTraffic = $isolation.AllowUntaggedTraffic
+            Dhcp                 = "$($ipInterface[0].Dhcp)"
+            IPv4                 = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -eq $alias -and "$($_.PrefixOrigin)" -in 'Manual', 'Dhcp' } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" } | Sort-Object)
+            Gateway              = @(Get-NetRoute -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -eq $alias -and $_.DestinationPrefix -eq '0.0.0.0/0' } | ForEach-Object { $_.NextHop } | Sort-Object -Unique)
+            DnsServers           = @(Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -eq $alias } | ForEach-Object { $_.ServerAddresses })
+        }
+    })
+    $capture = [pscustomobject]@{
+        Computer     = $env:COMPUTERNAME
+        Switch       = [pscustomobject]@{ Name = $switch.Name; EmbeddedTeaming = [bool]$switch.EmbeddedTeamingEnabled; MemberAdapters = $members; LoadBalancingAlgorithm = $algorithm; BandwidthMode = "$($switch.BandwidthReservationMode)"; IovEnabled = [bool]$switch.IovEnabled }
+        HostAdapters = $hostAdapters
+        VMAdapters   = @($onSwitch | Where-Object { -not $_.IsManagementOs } | ForEach-Object { "$($_.VMName): $($_.Name)" })
+    }
+    $capture | Export-Clixml -Path $captureFile -Depth 5
+    $capture.Switch | Format-List
+    $capture.HostAdapters | Format-List Name, InterfaceAlias, MacAddress, VlanMode, AccessVlanId, IsolationMode, DefaultIsolationID, Dhcp, IPv4, Gateway, DnsServers
+    "Virtual machine network adapters on the switch: $($capture.VMAdapters.Count) $($capture.VMAdapters -join ', ')"
+    "Saved: $captureFile"
+}
+```
+
+Expected result: the switch's name, member adapters and settings; each host adapter with its name, MAC address, VLAN, IPv4 addresses, gateway and DNS servers; the number of virtual machine network adapters on the switch; and the path of the saved file.
+
+Stop, and don't remove the switch, if either of these happens:
+
+- The block reports an error. It refuses a switch whose settings it can't capture completely, such as an internal switch, a switch without a member adapter, or a host adapter in trunk mode or without IPv4.
+- It lists virtual machine network adapters. Removing the switch disconnects those virtual machines.
+
+Keep the file until deployment completes. The capture doesn't record other host adapter settings, such as RDMA, team mapping, or bandwidth weights. If the switch has settings like these that you need, open a support case before you remove it.
 
 ##### Option 1: Remove the VMSwitches (Recommended)
 
@@ -188,9 +292,9 @@ The deployment process will automatically create the VMSwitch. It is not require
 
    **Changes:** Removes the VMSwitch and its host virtual network adapters from this node. The physical adapters, other switches, and the other nodes don't change.
 
-   **Plan for:** a connection to the node that doesn't go through this switch, such as the node's console. If management traffic uses the switch, it stops when the switch is removed.
+   **Plan for:** a connection to the node that doesn't go through this switch, such as the node's console. If management traffic uses the switch, it stops when the switch is removed. Capture the switch's settings first with [Before you remove a VMSwitch](#before-you-remove-a-vmswitch).
 
-   Run the three steps one at a time. Stop before Step 2 if Step 1 doesn't show the switch that the validator output names, and check the switch name with `Get-VMSwitch`.
+   Run the three steps one at a time. Stop before Step 2 if Step 1 doesn't show the switch that the validator output names, and check the switch name with `Get-VMSwitch`. For a switch that the validator output doesn't name, use [Remove a switch that the check doesn't accept](#remove-a-switch-that-the-check-doesnt-accept) instead.
 
    ```powershell
    # Step 1: Identify VMSwitches on affected adapters
@@ -205,7 +309,7 @@ The deployment process will automatically create the VMSwitch. It is not require
    # Should return no results
    ```
 
-   Expected result: Step 1 shows the switch that the validator output names, and Step 3 returns nothing.
+   Expected result: Step 1 shows the switch that the validator output names, and Step 3 returns nothing. If the node loses connectivity that it needs, see [Roll back a switch removal](#roll-back-a-switch-removal).
 
 ##### Option 2: Modify the Existing VMSwitch Configuration
 
@@ -273,13 +377,13 @@ Compare the VMSwitch configuration across all nodes and ensure they are consiste
 
    Expected result: `NetAdapterInterfaceDescription` lists the interface description of each listed adapter, the same values that the last command prints, and no other adapter.
 
-   Stop if `New-VMSwitch` fails. If `Get-VMSwitchTeam` returns an error or lists different adapters, remove the switch that you created on this node with `Remove-VMSwitch -Name "testSwitch" -Force`, and use Option B instead.
+   Stop if `New-VMSwitch` fails. If `Get-VMSwitchTeam` returns an error or lists different adapters, capture the switch's settings with [Before you remove a VMSwitch](#before-you-remove-a-vmswitch), remove it with `Remove-VMSwitch -Name "testSwitch" -Force`, and use Option B instead.
 
 4. Option B, Remove Existing VMSwitch
 
    **Changes:** Removes the VMSwitch and its host virtual network adapters from this node. The physical adapters, other switches, and the other nodes don't change.
 
-   **Plan for:** a connection to the node that doesn't go through this switch, such as the node's console. If management traffic uses the switch, it stops when the switch is removed.
+   **Plan for:** a connection to the node that doesn't go through this switch, such as the node's console. If management traffic uses the switch, it stops when the switch is removed. Capture the switch's settings first with [Before you remove a VMSwitch](#before-you-remove-a-vmswitch).
 
    ```powershell
    # Remove VMSwitch from nodes that have it
@@ -290,7 +394,122 @@ Compare the VMSwitch configuration across all nodes and ensure they are consiste
    Get-VMSwitch | Where-Object { $_.Name -eq "testSwitch" }
    ```
 
-   Expected result: the verification returns nothing. Stop if `Remove-VMSwitch` reports that it can't find the switch: check the name with `Get-VMSwitch` before you try again.
+   Expected result: the verification returns nothing. Stop if `Remove-VMSwitch` reports that it can't find the switch: check the name with `Get-VMSwitch` before you try again. If the node loses connectivity that it needs, see [Roll back a switch removal](#roll-back-a-switch-removal).
+
+##### Remove a switch that the check doesn't accept
+
+Use these steps for a switch that [Check each node](#check-each-node) lists on a node with `CheckAccepts` set to `False`. The validator output doesn't name such a switch, so Option 1 and Option B, which start from the name in the validator output, don't apply. Confirm the switch first.
+
+1. Confirm the switch's name and adapters. Set `$switchName` to the `Switch` value from Check each node, and `$storageAdapters` to the adapters listed for this node in `TargetResourceID`. This step changes nothing.
+
+   ```powershell
+   $switchName = "oldSwitch"          # the Switch value that Check each node shows with CheckAccepts False
+   $storageAdapters = "ethernet 2"    # for two adapters: "ethernet", "ethernet 2"
+   Get-VMSwitch -Name $switchName | Format-List Name, SwitchType, EmbeddedTeamingEnabled, NetAdapterInterfaceDescriptions
+   Get-NetAdapter -Physical -Name $storageAdapters | Format-Table Name, InterfaceDescription
+   ```
+
+   Expected result: `NetAdapterInterfaceDescriptions` includes the `InterfaceDescription` of at least one adapter in the second output. Stop if `Get-VMSwitch` can't find the switch, or if the switch has none of those adapters: then it doesn't cause this failure, so don't remove it.
+
+2. Capture the switch's settings with [Before you remove a VMSwitch](#before-you-remove-a-vmswitch), with `$switchName` set to the confirmed name. Its output shows what the removal affects: the host adapters that it removes, and any virtual machine adapters that it disconnects.
+
+3. Remove the switch and check that it's gone.
+
+   **Changes:** Removes the confirmed VMSwitch and its host virtual network adapters from this node. The physical adapters, other switches, and the other nodes don't change.
+
+   **Plan for:** a connection to the node that doesn't go through this switch, such as the node's console. If management traffic uses the switch, it stops when the switch is removed.
+
+   ```powershell
+   $switchName = "oldSwitch"   # the name that step 1 confirmed
+   Remove-VMSwitch -Name $switchName -Force
+   Get-VMSwitch | Where-Object { $_.Name -eq $switchName }
+   ```
+
+   Expected result: the last command returns nothing, and [Check each node](#check-each-node) no longer lists the switch. If the node loses connectivity that it needs, see [Roll back a switch removal](#roll-back-a-switch-removal).
+
+   Then use [Option 1](#option-1-remove-the-vmswitches-recommended) or [Option 2](#option-2-modify-the-existing-vmswitch-configuration) so that every node gives the same answer.
+
+##### Roll back a switch removal
+
+Run this only when a removal in this article cut connectivity that the node needs, for example when you can no longer reach it over its management network, or when you removed the wrong switch. Don't run it after a removal that worked: it puts the switch back, and the check can fail again. Run it from the node's console, with the capture file from [Before you remove a VMSwitch](#before-you-remove-a-vmswitch). Set `$switchName` to the switch that you removed, then paste and run the whole block at once.
+
+**Changes:** Creates the switch again over the captured member adapters, and each captured host adapter with its name, MAC address, VLAN, and IPv4 settings. Other adapters and the other nodes don't change.
+
+**Plan for:** the node's console. Network connectivity on the member adapters can drop while the switch is created.
+
+```powershell
+& {
+    $switchName = "testSwitch"   # the switch that you removed
+    $captureFile = "$HOME\vmswitch-capture-$switchName.xml"
+    $ErrorActionPreference = 'Stop'
+    $capture = Import-Clixml -Path $captureFile
+    $s = $capture.Switch
+    if ($capture.Computer -ne $env:COMPUTERNAME) { throw "The capture is from $($capture.Computer). Run the rollback on that node." }
+    if (Get-VMSwitch | Where-Object { $_.Name -eq $s.Name }) { throw "A switch named '$($s.Name)' exists. The rollback only recreates a removed switch." }
+    $null = Get-NetAdapter -Physical -Name ([string[]]$s.MemberAdapters)
+    $params = @{ Name = $s.Name; NetAdapterName = [string[]]$s.MemberAdapters; EnableEmbeddedTeaming = $s.EmbeddedTeaming; AllowManagementOS = $false; MinimumBandwidthMode = $s.BandwidthMode }
+    if ($s.IovEnabled) { $params.EnableIov = $true }
+    $null = New-VMSwitch @params
+    if ($s.LoadBalancingAlgorithm) { Set-VMSwitchTeam -Name $s.Name -LoadBalancingAlgorithm $s.LoadBalancingAlgorithm }
+    foreach ($a in @($capture.HostAdapters)) {
+        Add-VMNetworkAdapter -ManagementOS -Name $a.Name -SwitchName $s.Name -StaticMacAddress $a.MacAddress
+        $vEthernet = "vEthernet ($($a.Name))"
+        $deadline = (Get-Date).AddSeconds(30)
+        while (-not (Get-NetAdapter | Where-Object { $_.Name -eq $vEthernet })) {
+            if ((Get-Date) -gt $deadline) { throw "No network adapter named '$vEthernet' appeared in 30 seconds." }
+            Start-Sleep -Seconds 1
+        }
+        if ($a.InterfaceAlias -ne $vEthernet) { Rename-NetAdapter -Name $vEthernet -NewName $a.InterfaceAlias }
+        if ($a.IsolationMode -eq 'Vlan') {
+            Set-VMNetworkAdapterIsolation -ManagementOS -VMNetworkAdapterName $a.Name -IsolationMode Vlan -DefaultIsolationID $a.DefaultIsolationID -AllowUntaggedTraffic $a.AllowUntaggedTraffic
+        } elseif ($a.VlanMode -eq 'Access') {
+            Set-VMNetworkAdapterVlan -ManagementOS -VMNetworkAdapterName $a.Name -Access -VlanId $a.AccessVlanId
+        }
+        if ($a.Dhcp -eq 'Disabled') {
+            Set-NetIPInterface -InterfaceAlias $a.InterfaceAlias -AddressFamily IPv4 -Dhcp Disabled
+            foreach ($ip in @($a.IPv4)) {
+                $parts = $ip -split '/'
+                $null = New-NetIPAddress -InterfaceAlias $a.InterfaceAlias -IPAddress $parts[0] -PrefixLength $parts[1]
+            }
+            foreach ($gateway in @($a.Gateway)) { $null = New-NetRoute -InterfaceAlias $a.InterfaceAlias -DestinationPrefix '0.0.0.0/0' -NextHop $gateway }
+            if (@($a.DnsServers).Count -gt 0) { Set-DnsClientServerAddress -InterfaceAlias $a.InterfaceAlias -ServerAddresses ([string[]]$a.DnsServers) }
+        }
+        "Restored host adapter $($a.InterfaceAlias)"
+    }
+    "Recreated $($s.Name) over $(@($s.MemberAdapters) -join ', ')"
+}
+```
+
+Expected result: `Restored host adapter` with the network adapter name of each host adapter, then `Recreated` with the switch name and its adapters. Stop if the block reports an error, and don't run it again, because part of the switch might exist already. Open a support case instead.
+
+Then check the restored settings and connectivity. This step changes nothing.
+
+```powershell
+& {
+    $switchName = "testSwitch"   # the switch that you restored
+    $capture = Import-Clixml -Path "$HOME\vmswitch-capture-$switchName.xml"
+    Get-VMSwitch -Name $capture.Switch.Name | Format-List Name, EmbeddedTeamingEnabled, NetAdapterInterfaceDescriptions
+    $rows = @(foreach ($a in @($capture.HostAdapters)) {
+        $ipv4 = @(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -eq $a.InterfaceAlias -and "$($_.PrefixOrigin)" -in 'Manual', 'Dhcp' } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" } | Sort-Object)
+        $gateway = @(Get-NetRoute -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -eq $a.InterfaceAlias -and $_.DestinationPrefix -eq '0.0.0.0/0' } | ForEach-Object { $_.NextHop } | Sort-Object -Unique)
+        $dns = @(Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -eq $a.InterfaceAlias } | ForEach-Object { $_.ServerAddresses })
+        [pscustomobject]@{
+            Adapter        = $a.InterfaceAlias
+            IPv4           = $ipv4 -join ', '
+            Gateway        = $gateway -join ', '
+            DnsServers     = $dns -join ', '
+            MatchesCapture = ($ipv4 -join ',') -eq (@($a.IPv4) -join ',') -and ($gateway -join ',') -eq (@($a.Gateway) -join ',') -and ($dns -join ',') -eq (@($a.DnsServers) -join ',')
+        }
+    })
+    $rows | Format-Table -AutoSize
+    $dnsServer = @($capture.HostAdapters | ForEach-Object { $_.DnsServers }) | Select-Object -First 1
+    if ($dnsServer) { Test-NetConnection -ComputerName $dnsServer -Port 53 | Format-List ComputerName, RemotePort, TcpTestSucceeded }
+}
+```
+
+Expected result: `MatchesCapture` is `True` for every host adapter, `TcpTestSucceeded` is `True` for TCP port 53 on the first captured DNS server, and you can reach the node over its management network again. If no captured host adapter has a DNS server, the block doesn't run the connection test. A host adapter that uses DHCP gets its address from the DHCP server, so it matches only if the server gives it the same address.
+
+If `MatchesCapture` or `TcpTestSucceeded` is `False`, or you still can't reach the node, open a support case. Include the capture file, the output of the rollback and of this check, and the validator output.
 
 ### Verify the fix
 
@@ -299,4 +518,4 @@ Compare the VMSwitch configuration across all nodes and ensure they are consiste
 
    Expected result: the results no longer list this check. It reports only failures, so it has no success entry. Validation then continues with the storage connectivity check. If that check fails, see [the storage connectivity check article](Troubleshoot-Network-Test-StorageConnections-ConnectivityCheck.md).
 
-If the check still fails after every node gives the same answer, collect the validator output JSON, the output of [Check each node](#check-each-node) from every node, and the event and log line from [Where this failure appears](#where-this-failure-appears). Then open a support case.
+If the check still fails after every node gives the same answer, collect the validator output JSON, the output of [Check each node](#check-each-node) from every node, the event and log or report entry from [Where this failure appears](#where-this-failure-appears), and any capture file that you made. Then open a support case.
