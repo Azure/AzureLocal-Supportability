@@ -87,7 +87,7 @@ You can use this Powershell command to check:
 Get-WinEvent -LogName "Microsoft-Windows-Windows Defender/Operational" -FilterXPath "*[System[(EventID=1121)]]" -MaxEvents 5 | Format-List
 ```
 
-The command only reads the log. Use it to see what the events look like, not to decide: it lists only the five newest event ID 1121 entries, for every attack surface reduction rule and from any time. An event for this rule can come from an earlier update attempt, and newer events for other rules can push the one that matters out of the list.
+The command only reads the log. Use it to see what the events look like, not to decide: it lists only the five newest event ID 1121 entries, for every attack surface reduction rule and from any time. An event for this rule can come from an earlier update attempt, and newer events for other rules can push the one that matters out of the list. If it shows the error `No events were found that match the specified selection criteria.`, the log has no event ID 1121 entries now; still run the script below, because it also checks whether the log goes back far enough to cover the failed run.
 
 To decide, run this script on the same node. It only reads. It finds the newest failed update run and its start and end times, reads every event ID 1121 for this rule without a count limit, and checks that the log goes back to the start of the run. It counts an event as during the run when it's no more than five minutes outside the run, to allow for clock differences between nodes. [Understand update phases of Azure Local](https://learn.microsoft.com/azure/azure-local/update/update-phases-23h2#installation-phase) describes the update run and the times that it records.
 
