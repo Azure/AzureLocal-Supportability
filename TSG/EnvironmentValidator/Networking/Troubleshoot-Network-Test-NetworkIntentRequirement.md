@@ -287,25 +287,30 @@ For Rack Aware deployments, create a dedicated storage-only intent:
 
 3. If using deployment configuration files (JSON/YAML), add the storage intent:
 
-   **Example JSON configuration:**
+   **Example JSON configuration:** in an ARM template parameters file, the intents are the `value` of the `intentList` parameter:
+
    ```json
    {
-       "intents": [
-           {
-               "name": "ManagementComputeIntent",
-               "trafficType": ["Management", "Compute"],
-               "adapter": ["Ethernet", "Ethernet 2"]
-           },
-           {
-               "name": "StorageIntent",
-               "trafficType": ["Storage"],
-               "adapter": ["Ethernet 3", "Ethernet 4"]
+       "parameters": {
+           "intentList": {
+               "value": [
+                   {
+                       "name": "ManagementComputeIntent",
+                       "trafficType": ["Management", "Compute"],
+                       "adapter": ["Ethernet", "Ethernet 2"]
+                   },
+                   {
+                       "name": "StorageIntent",
+                       "trafficType": ["Storage"],
+                       "adapter": ["Ethernet 3", "Ethernet 4"]
+                   }
+               ]
            }
-       ]
+       }
    }
    ```
 
-   This is the `hostNetwork.intents` list of a deployment answer file. In an ARM template parameters file, the same list is the `value` of the `intentList` parameter. Write the traffic type names exactly as shown, with a capital first letter.
+   In a deployment answer file, the same list is the value of `intents` under `scaleUnits[0].deploymentData.hostNetwork`. In both files, the value is the list in square brackets itself, not an object that contains it. Keep any other properties your intents already have, and write the traffic type names exactly as shown, with a capital first letter.
 
    **Changes:** Edits your deployment configuration only. Nothing on the machines changes until the deployment runs again. Keep a copy of the original file so you can go back to it.
 
