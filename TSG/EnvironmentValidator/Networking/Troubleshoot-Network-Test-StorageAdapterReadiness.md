@@ -216,10 +216,10 @@ Run these steps on the node that your result names, after you set the variables 
 
    **Changes:** sets the VLANID of that Storage Adapter to 0. Changing an advanced property can restart the adapter, so its link can go down for a few seconds. Other adapters aren't affected.
 
-   **Plan for:** before you run this step, make sure you have another way to reach the machine, such as its console, its BMC or the management adapter, and note the current value from `Get-NetAdapter -Name $adapterName | Get-NetAdapterAdvancedProperty -RegistryKeyword "VLANID"`. If the adapter doesn't come back `Up` within a minute (`Get-NetAdapter -Name $adapterName`), put the value back with `Get-NetAdapter -Name $adapterName | Set-NetAdapterAdvancedProperty -RegistryKeyword "VLANID" -RegistryValue <NotedValue>` and check the cable and the switch port.
+   **Plan for:** before you run this step, make sure you have another way to reach the machine, such as its console, its BMC or the management adapter, and note the current `RegistryValue` from `Get-NetAdapter -Name $adapterName | Get-NetAdapterAdvancedProperty -RegistryKeyword "VLANID" | Format-Table Name, DisplayName, RegistryValue`. If the adapter doesn't come back `Up` within a minute (`Get-NetAdapter -Name $adapterName`), put the value back with `Get-NetAdapter -Name $adapterName | Set-NetAdapterAdvancedProperty -RegistryKeyword "VLANID" -RegistryValue <NotedValue>` and check the cable and the switch port. If the noted value was empty (`{}`), this command can't set an empty value, so leave the value at 0, which is what the test needs, and check the cable and the switch port.
 2. Verify that the Storage Adapter does not have any VLANID configured.
    ```powershell
-   Get-NetAdapter -Name $adapterName | Get-NetAdapterAdvancedProperty -RegistryKeyword "VLANID"
+   Get-NetAdapter -Name $adapterName | Get-NetAdapterAdvancedProperty -RegistryKeyword "VLANID" | Format-Table Name, DisplayName, RegistryValue
    ```
 
    Expected result: one row for the adapter whose `RegistryValue` is `{0}`.
@@ -234,10 +234,12 @@ Run these steps on the node that your result names, after you set the variables 
 
 1. Check whether the adapter's driver exposes the property. This step changes nothing.
    ```powershell
-   Get-NetAdapter -Name $adapterName | Get-NetAdapterAdvancedProperty -RegistryKeyword "VLANID"
+   Get-NetAdapter -Name $adapterName | Get-NetAdapterAdvancedProperty -RegistryKeyword "VLANID" | Format-Table Name, DisplayName, RegistryValue
    ```
 
-   Expected result: one row whose `DisplayName` is `VLAN ID`. If nothing is listed, the driver doesn't expose the property.
+   Expected result: one row whose `DisplayName` is `VLAN ID`. If PowerShell returns `No matching MSFT_NetAdapterAdvancedPropertySettingData objects found`, or nothing is listed, the driver doesn't expose the property: continue with step 2.
+
+   If the row is listed but its `RegistryValue` is empty (`{}` or blank), the driver exposes the property but has no value set, and the test reports that the same way. Instead of step 2, follow the remediation steps for the `Adapter has the following VLANID configured` failure, above, which set the value to 0 and check that `RegistryValue` is `{0}`. Then run the validation again. If the value can't be set, continue with step 2.
 2. Use another adapter that supports VLAN IDs, or update the adapter's driver to the version that your hardware vendor supports for Azure Local, following the vendor's procedure. Then run step 1 again.
    - To use another adapter, choose a physical adapter that isn't the management adapter and that no Network ATC intent includes. Rename this adapter, and then give the other adapter this adapter's old name, with `Rename-NetAdapter` as in the steps for the `Expected [ 1 ] adapter` failure, below. Then run step 3 of [Before you start the remediation steps](#before-you-start-the-remediation-steps) again, so that it checks the other adapter, before you run any other remediation step. On Add Node, do it this way and don't change the storage intent, which belongs to the running cluster. In a deployment that hasn't started, you can instead change the adapter names in the storage intent of the deployment, which applies to every machine.
    - Use the same driver on every adapter of the intent on every machine. The validator's driver consistency test (`AzureLocal_Network_Test_NetworkAdapter_DriverConsistency`) checks this for each intent, but only among the machines that the validation runs on. Add Node validation runs only on the machines being added, so it doesn't compare them with the existing machines: a different driver on a new machine is reported only by a later check, such as the update readiness check, when fixing it means changing a driver on a cluster member. On Add Node, install on the new machine the driver that the existing machines use. To compare them, run this command on an existing machine of the cluster and on the new machine, with the adapter name from the storage intent. It changes nothing.
