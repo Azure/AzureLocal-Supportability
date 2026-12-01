@@ -213,6 +213,8 @@ Run these steps on the node that your result names, after you set the variables 
    ```
 
    **Changes:** sets the VLANID of that Storage Adapter to 0. Changing an advanced property can restart the adapter, so its link can go down for a few seconds. Other adapters aren't affected.
+
+   **Plan for:** before you run this step, make sure you have another way to reach the machine, such as its console, its BMC or the management adapter, and note the current value from `Get-NetAdapter -Name $adapterName | Get-NetAdapterAdvancedProperty -RegistryKeyword "VLANID"`. If the adapter doesn't come back `Up` within a minute (`Get-NetAdapter -Name $adapterName`), put the value back with `Get-NetAdapter -Name $adapterName | Set-NetAdapterAdvancedProperty -RegistryKeyword "VLANID" -RegistryValue <NotedValue>` and check the cable and the switch port.
 2. Verify that the Storage Adapter does not have any VLANID configured.
    ```powershell
    Get-NetAdapter -Name $adapterName | Get-NetAdapterAdvancedProperty -RegistryKeyword "VLANID"
