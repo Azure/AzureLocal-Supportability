@@ -50,22 +50,22 @@ $directories = @("C:\CloudContent\MASLogs\ASSecurityOSConfigLogs", "C:\MASLogs\A
 $prefix = "ASOSConfig_ASStartOSConfigSecuritySettings_"
 
 foreach ($directory in $directories) {
-    if (Test-Path -Path $directory) {
-        $files = Get-ChildItem -Path $directory -Filter "$prefix*"
-        foreach ($file in $files) {
-            $content = Get-Content $file.FullName
-            foreach ($line in $content) {
-                if ($line -match 'without default value(?: \(retrieved from PSD1\))?: (\d+)') {
-                    $number = [int]$matches[1]
-                    Write-Verbose "File: $($file.Name) → Number of policies without default value: $number"
-                    if ($number -gt 6) {
-                        Write-Warning "Number of policies without default value: $number found in file: $($file.Name)."
-                        Write-Warning "Issue validated"
-                    }
-                }
-            }
-        }
-    }
+    if (Test-Path -Path $directory) {
+        $files = Get-ChildItem -Path $directory -Filter "$prefix*"
+        foreach ($file in $files) {
+            $content = Get-Content $file.FullName
+            foreach ($line in $content) {
+                if ($line -match 'without default value(?: \(retrieved from PSD1\))?: (\d+)') {
+                    $number = [int]$matches[1]
+                    Write-Verbose "File: $($file.Name) → Number of policies without default value: $number"
+                    if ($number -gt 6) {
+                        Write-Warning "Number of policies without default value: $number found in file: $($file.Name)."
+                        Write-Warning "Issue validated"
+                    }
+                }
+            }
+        }
+    }
 }
 ```
 
@@ -93,6 +93,14 @@ Which steps to use depends on the Azure Local version of the node. Run this on t
     }
 }
 ```
+
+Expected result: one line that names the steps to use, for example:
+
+```output
+Use the steps for Azure Local 2510 and later. This node runs 2510 to 2609.
+```
+
+If it prints a warning instead, stop and contact Microsoft Support.
 
 `Set-AzsSecurity` is available from Azure Local 2610. The text `retrieved from PSD1` belongs to the check that Azure Local 2510 added to its security baseline step (see [Azure Local 2510 and later](#azure-local-2510-and-later)), so the script finds it only on 2510 and later.
 
@@ -236,7 +244,7 @@ gpupdate.exe /target:computer /force
 Expected result: `gpupdate` reports that the computer policy update completed successfully. Run this step's script again; it should print `No Group Policy object sets BitLocker policy on this node.` If it still lists the object, stop until your Active Directory administrator has changed its scope. Then go to step 3.
 
 ### 3. Put the settings back to the security baseline
-On 2510 to 2609, Azure Local has no command that sets only these settings back. If drift control is on, which is the default, Azure Local refreshes its security settings every 90 minutes and puts back values that differ from the baseline (see [Security features for Azure Local](https://learn.microsoft.com/azure/azure-local/concepts/security-features)). Wait 90 minutes after step 2 and go to step 4. If step 1 still warns then, contact Microsoft Support with the output of steps 1 and 2.
+On 2510 to 2609, Azure Local has no command that sets only these settings back. If drift control is on, which is the default, Azure Local refreshes its security settings every 90 minutes and puts back values that differ from the baseline (see [Security features for Azure Local](https://learn.microsoft.com/azure/azure-local/concepts/security-features)). Wait up to 90 minutes after step 2, then go to step 4. If step 1 still warns after 90 minutes, or if you turned drift control off at deployment, contact Microsoft Support with the output of steps 1 and 2.
 
 On 2610 and later, first check whether any of the eight settings below was set for the whole cluster with `Set-AzsSecurity -Cluster`. This command lists the settings set that way and changes nothing:
 
