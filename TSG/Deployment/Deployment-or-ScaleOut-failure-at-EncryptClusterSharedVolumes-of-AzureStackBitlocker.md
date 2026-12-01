@@ -99,12 +99,10 @@ $actionType = 0
 if ($noDefault -gt 6) {
     Write-Warning "$noDefault settings do not have a default value. Issue can be reproduced."
     $actionType = 2
-}
-elseif (6 -eq $noDefault) {
+} elseif (6 -eq $noDefault) {
     Write-Host "$noDefault settings do not have a default value. Expected count and issue cannot be reproduced."
     $actionType = 1
-}
-else {
+} else {
     Write-Warning "$noDefault settings do not have a default value. Unexpected count."
     $actionType = 2
 }
@@ -122,14 +120,12 @@ if ($actionType -eq 1) {
     $settingsWithDefault = $allSettings | Where-Object {$null -ne $_.Default} | ForEach-Object Name
     Write-Host "Number of settings with default value defined in $scenario`: $($settingsWithDefault.Count)"
     Set-OSConfigDesiredConfiguration -Scenario $scenario -Authority "8345CBE6-CEFC-462A-8219-78F3FC0377C1" -Setting $settingsWithDefault -Default
-}
-elseif ($actionType -eq 2) {
+} elseif ($actionType -eq 2) {
     reg import "C:\Program Files\WindowsPowerShell\Modules\AzureStackOSConfigAgent\OSConfigCfg\OSConfig.reg"
     reg import "C:\Program Files\WindowsPowerShell\Modules\AzureStackOSConfigAgent\OSConfigCfg\PMSystem.reg"
     $content = Get-Content -Raw "C:\Program Files\WindowsPowerShell\Modules\AzureStackOSConfigAgent\OSConfigDoc\SecurityBaseLine.json"
     Set-OsConfigurationDocument -Content $content -SourceId "8345CBE6-CEFC-462A-8219-78F3FC0377C1" -Wait
-}
-else {
+} else {
     Write-Error "Unexpected action type. Please double check if you have run the Step #1 mitigation script."
 }
 ```
@@ -159,8 +155,7 @@ $wrong = @(foreach ($name in $expected.Keys) {
 })
 if ($wrong.Count -eq 0) {
     Write-Host 'All BitLocker fixed data drive recovery settings match the security baseline.'
-}
-else {
+} else {
     $wrong | ForEach-Object { Write-Warning $_ }
     Write-Warning "$($wrong.Count) setting(s) are missing or different. Continue with step 2."
 }
