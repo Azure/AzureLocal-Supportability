@@ -50,7 +50,7 @@ All Storage Adapters on every node in the cluster must:
 
 ## Where this failure appears
 
-The test runs only during the validation of a deployment or an Add Node operation, on the machines that the operation validates. The system health checks and the update readiness checks don't run it, so it doesn't appear on the **Updates** page of the Azure portal.
+The test runs during the validation of a deployment or an Add Node operation, on the machines that the operation validates, and when you run `Invoke-AzStackHciNetworkValidation` yourself. The system health checks and the update readiness checks don't run it, so it doesn't appear on the **Updates** page of the Azure portal.
 
 | Admin surface | Status | Evidence |
 | --- | --- | --- |
@@ -61,7 +61,7 @@ The test runs only during the validation of a deployment or an Add Node operatio
 | Windows Failover Cluster Manager | not-evident | Before deployment there's no cluster, and during Add Node the new machine isn't a cluster member yet. On a deployed cluster, a failing run of this test left no failed node, role, resource or network, and no Health Service fault (`Get-HealthFault`). |
 | Windows Admin Center (standalone host) | absent | Not characterized yet. |
 | Windows Admin Center in the Azure portal | absent | Not characterized yet. |
-| Component / tool log files (on disk) | shown | `C:\CloudDeployment\Logs\EnvironmentValidatorFull.<timestamp>.log` on the machine that runs the deployment validation, with the lines `Checking storage adapter [<adapter>] readiness on all nodes in parallel` and `Result: Name=AzureLocal_Network_Test_StorageAdapterReadiness Status=<SUCCESS or FAILURE>`. |
+| Component / tool log files (on disk) | shown | `C:\CloudDeployment\Logs\EnvironmentValidatorFull.<timestamp>.log` on the machine that runs the deployment validation, with the line `Checking storage adapter [<adapter>] readiness on all nodes in parallel` (on older releases, `Checking storage adapter status on <node>`) where the test starts. Use the event log for the result of each adapter. |
 
 ## Troubleshooting Steps
 
