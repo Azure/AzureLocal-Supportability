@@ -158,10 +158,10 @@ Run these steps in an elevated Windows PowerShell session on the impacted node.
         'FDV_MATCH'
     } elseif (@($changed | Where-Object { $_ -in $backupSettings }).Count -gt 0) {
         'FDV_CHANGED_BLOCKING'
-    } elseif ($changed.Count -gt 0) {
-        'FDV_CHANGED'
-    } else {
+    } elseif ($missing.Count -gt 0) {
         'FDV_MISSING'
+    } else {
+        'FDV_CHANGED'
     }
 }
 ```
@@ -171,25 +171,27 @@ The last line of the output is one of these results:
 | Result | Meaning |
 | --- | --- |
 | `FDV_MATCH` | All eight settings match the security baseline. |
-| `FDV_MISSING` | One or more settings aren't on the node. No setting has a different value. |
-| `FDV_CHANGED` | One or more settings have a value other than the baseline value, but `FDVRecovery` and `FDVActiveDirectoryBackup` don't. Settings may also be missing. |
-| `FDV_CHANGED_BLOCKING` | `FDVRecovery` or `FDVActiveDirectoryBackup` has a value other than the baseline value. With it, BitLocker doesn't save recovery information in Active Directory. |
+| `FDV_MISSING` | One or more settings aren't on the node. `FDVRecovery` and `FDVActiveDirectoryBackup` don't have a value other than the baseline value. Other settings may also have another value. |
+| `FDV_CHANGED` | All eight settings are on the node. One or more have a value other than the baseline value, but `FDVRecovery` and `FDVActiveDirectoryBackup` don't. |
+| `FDV_CHANGED_BLOCKING` | `FDVRecovery` or `FDVActiveDirectoryBackup` has a value other than the baseline value. With it, BitLocker doesn't save recovery information in Active Directory. Other settings may also be missing or have another value. |
 
 These eight values are the same in the security baseline of every release from 2505 on. None of them is a deployment choice: the security settings you choose at deployment, such as SMB signing, Credential Guard, drift control and BitLocker for data volumes, don't include them, and Azure Local always applies the baseline values. A setting that isn't on the node wasn't applied. A setting with another value was changed after deployment, for example by a Group Policy object, with `Set-AzsSecurity` on 2610 and later, or while drift control was off, so it looks set on purpose. Save this output: step 3 sets missing settings, and changes a value that was set on purpose only after its owner agrees.
 
 If the result is `FDV_MATCH`, the settings are in place now. Run step 2 anyway, because a Group Policy object can set them again at its next refresh.
 
 ## 2. Check for a Group Policy object that sets BitLocker policy
-The security baseline doesn't set these values through Group Policy, so on a node that matches the baseline no Group Policy object sets BitLocker policy. This script lists every Group Policy object, domain or local, that sets a value under the BitLocker policy key on this node. It reads the result of the last Group Policy refresh and changes nothing:
+The security baseline doesn't set these values through Group Policy, so on a node that matches the baseline no Group Policy object sets them. In Group Policy, all eight belong to one policy: **Computer Configuration** > **Administrative Templates** > **Windows Components** > **BitLocker Drive Encryption** > **Fixed Data Drives** > **Choose how BitLocker-protected fixed drives can be recovered**. This script lists every Group Policy object, domain or local, that sets one of the eight values on this node. Other BitLocker policies that an object sets don't cause this failure, so the script doesn't list them. It reads the result of the last Group Policy refresh and changes nothing:
 
 ```powershell
 & {
+    $fdvNames = 'FDVRecovery', 'FDVActiveDirectoryBackup', 'FDVActiveDirectoryInfoToStore', 'FDVRecoveryPassword',
+        'FDVRecoveryKey', 'FDVManageDRA', 'FDVHideRecoveryPage', 'FDVRequireActiveDirectoryBackup'
     $gpoNames = @{}
     $fveRows = @()
     try {
         Get-CimInstance -Namespace 'root\rsop\computer' -ClassName 'RSOP_GPO' -ErrorAction Stop | ForEach-Object { $gpoNames[$_.id] = $_.name }
         $fveRows = @(Get-CimInstance -Namespace 'root\rsop\computer' -ClassName 'RSOP_RegistryPolicySetting' -ErrorAction Stop |
-            Where-Object { $_.registryKey -like '*\Policies\Microsoft\FVE' })
+            Where-Object { $_.registryKey -like '*\Policies\Microsoft\FVE' -and $_.valueName -in $fdvNames })
     } catch {
         Write-Host "Group Policy results can't be read on this node: $($_.Exception.Message)"
         'GPO_RESULTS_UNAVAILABLE'
@@ -199,7 +201,7 @@ The security baseline doesn't set these values through Group Policy, so on a nod
         Write-Host 'No Group Policy results are recorded on this node.'
         'GPO_RESULTS_UNAVAILABLE'
     } elseif ($fveRows.Count -eq 0) {
-        Write-Host 'No Group Policy object sets BitLocker policy on this node.'
+        Write-Host 'No Group Policy object sets a fixed data drive recovery setting on this node.'
         'GPO_NONE'
     } else {
         $fveRows | Sort-Object -Property GPOID, valueName |
@@ -213,18 +215,18 @@ The last line of the output is one of these results:
 
 | Result | Meaning | Next |
 | --- | --- | --- |
-| `GPO_NONE` | The last Group Policy refresh applied no BitLocker policy to this node. | If step 1 printed `FDV_MATCH`, go to [Resume the operation](#resume-the-operation). Otherwise go to step 3. |
-| `GPO_SETS_FVE` | A Group Policy object sets BitLocker policy on this node. The lines above the result name each object and value. | Go to [Fix a Group Policy object that sets BitLocker policy](#fix-a-group-policy-object-that-sets-bitlocker-policy). |
+| `GPO_NONE` | The last Group Policy refresh applied none of the eight fixed data drive recovery values to this node. | If step 1 printed `FDV_MATCH`, go to [Resume the operation](#resume-the-operation). Otherwise go to step 3. |
+| `GPO_SETS_FVE` | A Group Policy object sets one or more of the eight values on this node. The lines above the result name each object and value. | Go to [Fix a Group Policy object that sets BitLocker policy](#fix-a-group-policy-object-that-sets-bitlocker-policy). |
 | `GPO_RESULTS_UNAVAILABLE` | The node has no Group Policy results to read, or they can't be read. | Go to [If Group Policy results aren't available](#if-group-policy-results-arent-available). |
 
 Expected result on a node that matches the security baseline:
 
 ```output
-No Group Policy object sets BitLocker policy on this node.
+No Group Policy object sets a fixed data drive recovery setting on this node.
 GPO_NONE
 ```
 
-Example output when a Group Policy object sets BitLocker policy:
+Example output when a Group Policy object sets the fixed data drive recovery policy:
 
 ```output
 Contoso BitLocker policy sets FDVActiveDirectoryBackup
@@ -235,10 +237,12 @@ GPO_SETS_FVE
 If you resume with `GPO_NONE` and the operation fails again with the same message, contact Microsoft Support with the error message, the output of steps 1 and 2, and the output of the Validation script.
 
 ### If Group Policy results aren't available
-Without Group Policy results, this node can't show which settings a domain Group Policy object applies, so this check never reports that no object sets BitLocker policy. It reads the local Group Policy file on the node for BitLocker policy, and lists the Group Policy objects that the last refresh applied. It changes nothing:
+Without Group Policy results, this node can't show which settings a domain Group Policy object applies, so this check never reports that no object sets the eight values. It reads the local Group Policy file on the node for the eight values, and lists the Group Policy objects that the last refresh applied. It changes nothing:
 
 ```powershell
 & {
+    $fdvNames = 'FDVRecovery', 'FDVActiveDirectoryBackup', 'FDVActiveDirectoryInfoToStore', 'FDVRecoveryPassword',
+        'FDVRecoveryKey', 'FDVManageDRA', 'FDVHideRecoveryPage', 'FDVRequireActiveDirectoryBackup'
     $found = @()
     $pol = Join-Path -Path $env:SystemRoot -ChildPath 'System32\GroupPolicy\Machine\Registry.pol'
     if (Test-Path -LiteralPath $pol) {
@@ -247,7 +251,8 @@ Without Group Policy results, this node can't show which settings a domain Group
             $text = [Text.Encoding]::Unicode.GetString($bytes, 8, $bytes.Length - 8)
             $found = @([regex]::Matches($text, '\[([^\x00;\]]+)\x00;([^\x00;]*)\x00;') |
                 Where-Object { $_.Groups[1].Value -like '*\Policies\Microsoft\FVE' } |
-                ForEach-Object { $_.Groups[2].Value })
+                ForEach-Object { $_.Groups[2].Value } |
+                Where-Object { ($_ -replace '^\*\*del\.', '') -in $fdvNames -or $_ -like '`*`*delvals*' })
         }
     }
     $list = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\State\Machine\GPO-List'
@@ -256,16 +261,16 @@ Without Group Policy results, this node can't show which settings a domain Group
         Where-Object { $_ })
     Write-Host "Group Policy objects applied at the last refresh: $(if ($applied.Count) { $applied -join '; ' } else { 'none listed' })"
     if ($found.Count -gt 0) {
-        Write-Host "Local Group Policy sets BitLocker policy: $($found -join ', ')"
+        Write-Host "Local Group Policy sets fixed data drive recovery settings: $($found -join ', ')"
         'GPO_SETS_FVE'
     } else {
-        Write-Warning 'Local Group Policy sets no BitLocker policy. The settings of the other listed objects cannot be read on this node.'
+        Write-Warning 'Local Group Policy sets no fixed data drive recovery setting. The settings of the other listed objects cannot be read on this node.'
         'GPO_CHECK_INCOMPLETE'
     }
 }
 ```
 
-If it prints `GPO_SETS_FVE`, Local Group Policy sets BitLocker policy; go to [Fix a Group Policy object that sets BitLocker policy](#fix-a-group-policy-object-that-sets-bitlocker-policy). If it prints `GPO_CHECK_INCOMPLETE`, the result isn't clean. Ask your Active Directory administrator to look at each listed object other than `Local Group Policy`, and at any object linked with the **Enforced** option above the organizational unit (OU) of the machines, for settings under **Computer Configuration** > **Administrative Templates** > **Windows Components** > **BitLocker Drive Encryption**. If one has such settings, go to [Fix a Group Policy object that sets BitLocker policy](#fix-a-group-policy-object-that-sets-bitlocker-policy). If none has, go to step 3.
+If it prints `GPO_SETS_FVE`, Local Group Policy sets the fixed data drive recovery policy; go to [Fix a Group Policy object that sets BitLocker policy](#fix-a-group-policy-object-that-sets-bitlocker-policy). If it prints `GPO_CHECK_INCOMPLETE`, the result isn't clean. Ask your Active Directory administrator to look at each listed object other than `Local Group Policy`, and at any object linked with the **Enforced** option above the organizational unit (OU) of the machines, for the policy **Choose how BitLocker-protected fixed drives can be recovered** under **Computer Configuration** > **Administrative Templates** > **Windows Components** > **BitLocker Drive Encryption** > **Fixed Data Drives**, set to **Enabled** or **Disabled**. If one sets it, go to [Fix a Group Policy object that sets BitLocker policy](#fix-a-group-policy-object-that-sets-bitlocker-policy). If none sets it, go to step 3.
 
 ### Fix a Group Policy object that sets BitLocker policy
 The object overrides the security baseline on this node. Changing security baseline settings through Group Policy isn't supported on Azure Local (see [Manage security defaults for Azure Local](https://learn.microsoft.com/azure/azure-local/manage/manage-secure-baseline)). [Prepare Active Directory for Azure Local deployment](https://learn.microsoft.com/azure/azure-local/deploy/deployment-prep-active-directory) blocks inheritance on the OU of the machines, but a Group Policy object linked with the **Enforced** option, or linked to that OU itself, still applies.
@@ -273,22 +278,30 @@ The object overrides the security baseline on this node. Changing security basel
 The object was set up by your organization, so changing it changes configuration that your organization chose.
 
 > [!WARNING]
-> Taking the Azure Local machines out of a Group Policy object's scope removes every setting that the object applies to them, not only its BitLocker settings. The Group Policy refresh that follows also applies any other Group Policy change that is waiting for this node. Plan for both before anything changes.
+> Changing a domain Group Policy object changes it for every computer in its scope, not only for the Azure Local machines. Taking the Azure Local machines out of the object's scope instead removes every setting that the object applies to them, not only the fixed data drive recovery policy. The Group Policy refresh that follows also applies any other Group Policy change that is waiting for this node. Plan for these before anything changes.
 
-**Stop here and confirm.** The administrator who owns the object decides how to take its BitLocker settings away from the Azure Local machines and makes the change: the Active Directory administrator, from their management machine, for a domain object, or the administrator of this node for `Local Group Policy`. Before changing anything, the administrator reviews which other settings the object applies to the machines, keeps the controls they still need, for example in a separate object without the BitLocker Drive Encryption settings, saves a backup of the object with its links and filters, and plans a maintenance window. Then, for a domain object, the administrator takes the machines out of its scope, for example with the WMI filter that the Prepare Active Directory article describes; for `Local Group Policy`, the administrator sets the policies under **Computer Configuration** > **Administrative Templates** > **Windows Components** > **BitLocker Drive Encryption** back to **Not Configured** in the Local Group Policy Editor (`gpedit.msc`). In the maintenance window, the administrator refreshes Group Policy on each machine with `gpupdate.exe /target:computer /force`. Done when the following check prints `GPO_NONE` on this node.
+**Stop here and confirm.** The administrator who owns the object decides how to stop it from setting the fixed data drive recovery policy on the Azure Local machines, and makes the change: the Active Directory administrator, from their management machine, for a domain object, or the administrator of this node for `Local Group Policy`. Before changing anything, the administrator checks which other computers and settings the object covers, saves a backup of the object with its links and filters, and plans a maintenance window. Then the administrator makes one of the changes below, and in the maintenance window refreshes Group Policy on each machine with `gpupdate.exe /target:computer /force`. Done when the following check prints `GPO_NONE` on this node.
 
-**Changes:** The object no longer applies any of its settings to the machines taken out of its scope; a domain object can apply to other computers too, and they keep it unless the administrator changes their scope as well. The refresh applies Group Policy again on this node: the values that the object had set are removed, and any other Group Policy change that was waiting for this node takes effect.
+- For a domain object, the administrator chooses one of these:
+  - If no other computer in the object's scope needs it, set **Choose how BitLocker-protected fixed drives can be recovered** to **Not Configured** in the object. The object's other settings stay as they are.
+  - If other computers need it, move that policy to a separate object that doesn't apply to the Azure Local machines, and set it to **Not Configured** in this object.
+  - Take the Azure Local machines out of the object's scope, for example with the WMI filter that the Prepare Active Directory article describes, after keeping the other controls they still need, for example in a separate object without this policy.
+- For `Local Group Policy`, the administrator sets **Choose how BitLocker-protected fixed drives can be recovered** back to **Not Configured** in the Local Group Policy Editor (`gpedit.msc`).
 
-**Plan for:** the maintenance window that the administrator planned, and a review of the other settings the object applied, before the change.
+**Changes:** The object no longer sets the fixed data drive recovery policy on the Azure Local machines. If the administrator sets the policy to **Not Configured** in a domain object, every computer in the object's scope loses that one policy, unless a separate object now sets it for them, and the object's other settings stay. If the administrator takes the machines out of the object's scope, they lose every setting of the object, and other computers in its scope keep it. For `Local Group Policy`, only that policy changes, on this node only. The refresh applies Group Policy again on this node: the values that the object had set are removed, and any other Group Policy change that was waiting for this node takes effect.
+
+**Plan for:** the maintenance window that the administrator planned, and a review of the other computers and settings the object covers, before the change.
 
 ```powershell
 & {
+    $fdvNames = 'FDVRecovery', 'FDVActiveDirectoryBackup', 'FDVActiveDirectoryInfoToStore', 'FDVRecoveryPassword',
+        'FDVRecoveryKey', 'FDVManageDRA', 'FDVHideRecoveryPage', 'FDVRequireActiveDirectoryBackup'
     $gpoNames = @{}
     $fveRows = @()
     try {
         Get-CimInstance -Namespace 'root\rsop\computer' -ClassName 'RSOP_GPO' -ErrorAction Stop | ForEach-Object { $gpoNames[$_.id] = $_.name }
         $fveRows = @(Get-CimInstance -Namespace 'root\rsop\computer' -ClassName 'RSOP_RegistryPolicySetting' -ErrorAction Stop |
-            Where-Object { $_.registryKey -like '*\Policies\Microsoft\FVE' })
+            Where-Object { $_.registryKey -like '*\Policies\Microsoft\FVE' -and $_.valueName -in $fdvNames })
     } catch {
         Write-Host "Group Policy results can't be read on this node: $($_.Exception.Message)"
         'GPO_RESULTS_UNAVAILABLE'
@@ -298,7 +311,7 @@ The object was set up by your organization, so changing it changes configuration
         Write-Host 'No Group Policy results are recorded on this node.'
         'GPO_RESULTS_UNAVAILABLE'
     } elseif ($fveRows.Count -eq 0) {
-        Write-Host 'No Group Policy object sets BitLocker policy on this node.'
+        Write-Host 'No Group Policy object sets a fixed data drive recovery setting on this node.'
         'GPO_NONE'
     } else {
         $fveRows | Sort-Object -Property GPOID, valueName |
@@ -470,7 +483,7 @@ Set-AzsSecurity -Type SecuritySettings -DefaultSettings 'BitlockerFDVRecovery', 
 If the command fails, stop and contact Microsoft Support with the error. Then go to step 4.
 
 ## 4. Verify the fix
-Run the step 1 script again. It should print `FDV_MATCH`. `FDV_CHANGED` is also a valid result: the remaining values were set on purpose, and they aren't `FDVRecovery` or `FDVActiveDirectoryBackup`, which BitLocker needs to save recovery information in Active Directory. Then go to [Resume the operation](#resume-the-operation). If it prints `FDV_MISSING` or `FDV_CHANGED_BLOCKING`, stop and contact Microsoft Support with its output.
+Run the step 1 script again. It should print `FDV_MATCH`. `FDV_CHANGED` is also a valid result: all eight settings are on the node, and the values that differ were set on purpose and aren't `FDVRecovery` or `FDVActiveDirectoryBackup`, which BitLocker needs to save recovery information in Active Directory. Then go to [Resume the operation](#resume-the-operation). If it prints `FDV_MISSING` or `FDV_CHANGED_BLOCKING`, stop and contact Microsoft Support with its output.
 
 ## Resume the operation
 Resume the deployment or scale-out process that previously failed.
