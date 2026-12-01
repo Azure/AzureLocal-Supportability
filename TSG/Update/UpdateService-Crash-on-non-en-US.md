@@ -76,15 +76,17 @@ Azure Stack HCI Update Service Cluster Group Node02    Online
 
 The state is usually `Online` even while the service keeps crashing, because the cluster restarts the service about a second after each crash.
 
-In a PowerShell session on that node, you can then check for update service crashes in the Application log with the specified message. Each crash writes an Error event from the source `.NET Runtime` with Event ID 1025. The command reads only the `.NET Runtime` events, which is much faster than reading every event in the log. It shows nothing when no event matches, and an error when it can't read the log. The presence of a matching event confirms the issue.
+In a PowerShell session on that node, you can then check for update service crashes in the Application log with the specified message. Each crash writes an Error event from the source `.NET Runtime` with Event ID 1025. The command reads only the `.NET Runtime` events, which is much faster than reading every event in the log. It shows nothing when no event matches, and a line that starts with `READ ERROR` when it can't read the log. The presence of a matching event confirms the issue.
 
 ```powershell
 try {
-    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = '.NET Runtime' } -ErrorAction Stop |
+    Get-WinEvent -LogName 'Application' -FilterXPath "*[System[Provider[@Name='.NET Runtime']]]" -ErrorAction Stop |
         Where-Object Message -match 'The compaction percentage must be between 0 and 1' |
         Select-Object -First 1 | Format-List TimeCreated, Id, Message
 } catch {
-    if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw }
+    if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') {
+        Write-Host "READ ERROR: the Application log couldn't be read, so nothing was checked. $($_.Exception.Message)"
+    }
 }
 ```
 
@@ -100,7 +102,7 @@ Message     : Application: Microsoft.AzureStack.UpdateService.WinSvcHost.exe
 
 The command shows the newest matching event. While the issue is active, the cluster keeps restarting the service and each start crashes again, so `TimeCreated` is only seconds or minutes old. An older event alone can be left over from a crash that has already been fixed.
 
-No output means that this node's Application log has no such event. An error means that the command couldn't read the log, so it didn't check for the event: fix the cause and run it again. The update service can run on any node, so run the same command on the other nodes. If no node has the event, this article doesn't apply. See [Escalation](#escalation).
+No output means that this node's Application log has no such event. A `READ ERROR` line means that the command couldn't read the log, so it didn't check for the event: fix the cause, for example by running it in an elevated session as an administrator of the node, and run it again. The update service can run on any node, so run the same command on the other nodes. If no node has the event, this article doesn't apply. See [Escalation](#escalation).
 
 # Where this failure appears
 
@@ -212,15 +214,15 @@ Invoke-Command -ComputerName $nodes -ScriptBlock $settingsMitigation
 Sample output, shortened to one node:
 ```
 Running command on nodes: Node01, Node02
-[Node01] Azure Stack HCI Update Service 2.2508.0.7: reading Settings.xml from C:\Agents\Microsoft.AzureStack.UpdateWinService.2.2508.0.7\content\UpdateWinService\Settings.xml
+[Node01] Azure Stack HCI Update Service 2.2508.0.15: reading Settings.xml from C:\Agents\Microsoft.AzureStack.UpdateWinService.2.2508.0.15\content\UpdateWinService\Settings.xml
 [Node01] Added parameter: Cache/Memory/CompactionPercentage/UpdateLocation
 [Node01] Added parameter: Cache/Memory/CompactionPercentage/Update
 [Node01] Added parameter: Cache/Memory/CompactionPercentage/UpdateRun
 [Node01] Added parameter: Cache/Memory/CompactionPercentage/DiscoveryDiagnosticInfo
 [Node01] Added parameter: Cache/Memory/CompactionPercentage/ActionPlanInstance
 [Node01] Added parameter: Cache/Memory/CompactionPercentage/CloudParametersXml
-[Node01] Saved a copy of the original file as C:\Agents\Microsoft.AzureStack.UpdateWinService.2.2508.0.7\content\UpdateWinService\Settings.xml.20250902T081431Z.bak
-[Node01] Saving modified Settings.xml to C:\Agents\Microsoft.AzureStack.UpdateWinService.2.2508.0.7\content\UpdateWinService\Settings.xml
+[Node01] Saved a copy of the original file as C:\Agents\Microsoft.AzureStack.UpdateWinService.2.2508.0.15\content\UpdateWinService\Settings.xml.20250902T081431Z.bak
+[Node01] Saving modified Settings.xml to C:\Agents\Microsoft.AzureStack.UpdateWinService.2.2508.0.15\content\UpdateWinService\Settings.xml
 ```
 
 Expected result: for each node, the script prints the update service name and version (on an affected cluster, the version starts with `2.2508`), the path of `Settings.xml`, an `Added parameter` line for each parameter that was missing, and the path of the saved copy. If you run the script again, it prints `already exists (Value=1)` for all six parameters and changes nothing. A parameter that already existed keeps its value; if one shows a value other than `1` and the service still crashes after step 4, see [Escalation](#escalation).
@@ -262,7 +264,7 @@ You can then run `Get-SolutionUpdate` to validate that the service is responsive
 
 Resume the update from the portal or using `Start-SolutionUpdate`. Resuming retries the failed update run, so if the update failed at an earlier step for another reason (the second symptom), fix that failure first.
 
-**Changes:** resumes the failed 2508 update, and its state changes from `InstallationFailed` to `Installing`. **Plan for:** the maintenance window of the original update. Machines might restart during the installation, as in any solution update, and a single-machine system has downtime.
+**Changes:** resumes the failed 2508 update on the whole cluster, and its state changes from `InstallationFailed` to `Installing`. **Plan for:** the maintenance window of the original update. Machines might restart during the installation, as in any solution update, and a single-machine system has downtime.
 
 > [!WARNING]
 > On a single-machine system, running VMs are unavailable whenever the update restarts the machine.
@@ -280,16 +282,19 @@ Wait at least ten minutes after the script in step 1 completes. Then, on the nod
 
 ```powershell
 try {
-    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = '.NET Runtime'; StartTime = (Get-Date).AddMinutes(-5) } -ErrorAction Stop |
+    Get-WinEvent -LogName 'Application' -FilterXPath "*[System[Provider[@Name='.NET Runtime'] and TimeCreated[timediff(@SystemTime) <= 300000]]]" -ErrorAction Stop |
         Where-Object Message -match 'The compaction percentage must be between 0 and 1' |
         Measure-Object | Select-Object Count
 } catch {
-    if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw }
-    [pscustomobject]@{ Count = 0 }
+    if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') {
+        [pscustomobject]@{ Count = 0 }
+    } else {
+        Write-Host "READ ERROR: the Application log couldn't be read, so nothing was checked. $($_.Exception.Message)"
+    }
 }
 ```
 
-Expected result: `Count` is `0`, and `Get-SolutionUpdate` returns the list of updates. If the command shows an error instead of `Count`, it couldn't read the log and checked nothing: fix the cause and run it again. The older crash events stay in the log, so the check in [Issue Validation](#issue-validation) still finds them; that is expected. If `Count` is greater than `0`, the service still crashes: check that the script in step 1 reported the six parameters on every node, then see [Escalation](#escalation).
+Expected result: `Count` is `0`, and `Get-SolutionUpdate` returns the list of updates. If the command prints a `READ ERROR` line instead of `Count`, it couldn't read the log and checked nothing: fix the cause and run it again. The older crash events stay in the log, so the check in [Issue Validation](#issue-validation) still finds them; that is expected. If `Count` is greater than `0`, the service still crashes: check that the script in step 1 reported the six parameters on every node, then see [Escalation](#escalation).
 
 # Rollback
 
