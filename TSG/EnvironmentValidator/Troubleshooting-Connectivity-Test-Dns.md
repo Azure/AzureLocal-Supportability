@@ -344,13 +344,14 @@ the [Glossary](#glossary) at the end of this guide._
            } catch { return 'unknown' }
            if ($p.NameServer) { 'static' } else { 'automatic' }
        }
-       $current = @(Get-DnsClientServerAddress -AddressFamily IPv4 | ForEach-Object {
+       $current = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Stop | ForEach-Object {
            [pscustomobject]@{
                InterfaceAlias  = $_.InterfaceAlias
                ServerAddresses = [string[]]@($_.ServerAddresses | Where-Object { $_ })
                Source          = & $sourceOf $_.InterfaceIndex
            }
        })
+       if (-not $current) { throw 'No adapter DNS settings were read, so nothing was recorded.' }
        $current | Select-Object InterfaceAlias, @{ n = 'ServerAddresses'; e = { $_.ServerAddresses -join ', ' } }, Source |
            Format-Table -AutoSize
        if (Test-Path $recordFile) {
