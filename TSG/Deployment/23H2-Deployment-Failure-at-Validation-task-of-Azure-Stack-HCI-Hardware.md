@@ -249,10 +249,10 @@ if (Get-Command Get-BitLockerVolume -ErrorAction SilentlyContinue) {
     }
 }
 else {
-    Write-Output "BITLOCKER_NOT_INSTALLED: The BitLocker cmdlets are not on this machine. Continue with Step 2."
+    Write-Output "BITLOCKER_TOOLS_MISSING: The BitLocker cmdlets are not on this machine, so this check can't tell whether BitLocker protects $env:SystemDrive. Do not change firmware until you know."
 }
 ```
-`BITLOCKER_NOT_INSTALLED` means that the BitLocker feature isn't installed; Windows Server doesn't install it by default. Before deployment, BitLocker is usually off, because the deployment turns it on later. `BITLOCKER_SUSPENDED` means that the drive is encrypted but protection is already suspended, so a firmware change doesn't start recovery; Step 5 turns protection back on when you're done. If the block prints an error or `BITLOCKER_UNKNOWN`, stop and find out the drive's BitLocker state before you go on. Run the next block only if the check printed `BITLOCKER_ON`, and only after you have the drive's recovery key. It suspends protection until you resume it in Step 5:
+Before deployment, BitLocker is usually off, because the deployment turns it on later. `BITLOCKER_TOOLS_MISSING` means that the BitLocker cmdlets aren't on this machine, which doesn't show whether BitLocker protects the drive. Ask whoever installed the machine whether BitLocker protects its operating system drive, and continue with Step 2 only if they confirm that it doesn't. If it does, or if nobody can confirm it, go to [Escalation](#escalation) without changing firmware, because this step can't suspend protection without the cmdlets. `BITLOCKER_SUSPENDED` means that the drive is encrypted but protection is already suspended, so a firmware change doesn't start recovery; Step 5 turns protection back on when you're done. If the block prints an error or `BITLOCKER_UNKNOWN`, stop and find out the drive's BitLocker state before you go on. Run the next block only if the check printed `BITLOCKER_ON`, and only after you have the drive's recovery key. It suspends protection until you resume it in Step 5:
 
 **Changes:** Suspends BitLocker protection of this machine's operating system drive. The drive stays encrypted, but the key is available in the clear and Windows doesn't check the startup measurements until you resume protection in Step 5.
 ```Powershell
@@ -303,7 +303,7 @@ When the machine is back, run this read-only check on it:
 Expected result: `FIRMWARE_SETTINGS_ON`. If it prints `Processor virtualization on: False`, turn the machine off and on again, and run the check again: after a change to the virtualization setting, a restart might not be enough ([A BIOS update may be required for some computers to install the Hyper-V role](https://learn.microsoft.com/en-us/troubleshoot/windows-server/virtualization/bios-update-for-hyper-v)). If the check still prints `FIRMWARE_SETTINGS_NOT_ON`, or an error and no result line, after you changed the settings in firmware, stop: do [Step 5](#step-5-resume-bitlocker-and-check-it), then go to [Escalation](#escalation), and ask your hardware vendor whether the machine needs a firmware update. If the machine doesn't start after the change, return the setting you changed to its earlier value in firmware setup; once the machine has started, do Step 5, and then contact your hardware vendor.
 
 ## Step 5: Resume BitLocker and check it
-Do this step on each machine where Step 1 printed `BITLOCKER_SUSPENDED`, or printed `BITLOCKER_ON` and you suspended BitLocker, as soon as the machine starts with the firmware settings that you keep. Also do it when you stop early: when the check in Step 4 still fails, after you return a setting to its earlier value, or before you wait for your hardware vendor. Skip it where Step 1 printed `BITLOCKER_OFF` or `BITLOCKER_NOT_INSTALLED`.
+Do this step on each machine where Step 1 printed `BITLOCKER_SUSPENDED`, or printed `BITLOCKER_ON` and you suspended BitLocker, as soon as the machine starts with the firmware settings that you keep. Also do it when you stop early: when the check in Step 4 still fails, after you return a setting to its earlier value, or before you wait for your hardware vendor. Skip it where Step 1 printed `BITLOCKER_OFF`, or printed `BITLOCKER_TOOLS_MISSING` and you confirmed that BitLocker doesn't protect the drive.
 
 **Changes:** Turns BitLocker protection of this machine's operating system drive back on, sealed to the firmware settings that the machine started with.
 ```Powershell
@@ -357,11 +357,20 @@ Before you retry, record the time on the machine that ran the validation, so tha
 
 **Changes:** Writes the current time to a small file in your TEMP folder on this machine.
 ```Powershell
-$startFile = Join-Path $env:TEMP 'AzStackHci-hardware-retry-start.txt'
-[DateTime]::UtcNow.ToString('o') | Set-Content -Path $startFile -Encoding ASCII
-Write-Output "RETRY_START_RECORDED: $(Get-Content -Path $startFile) in $startFile"
+& {
+    $startFile = Join-Path $env:TEMP 'AzStackHci-hardware-retry-start.txt'
+    $now = [DateTime]::UtcNow.ToString('o')
+    Set-Content -Path $startFile -Value $now -Encoding ASCII -ErrorAction Stop
+    $recorded = Get-Content -Path $startFile -TotalCount 1 -ErrorAction Stop
+    if ($recorded -eq $now) {
+        Write-Output "RETRY_START_RECORDED: $recorded in $startFile"
+    }
+    else {
+        Write-Output "RETRY_START_NOT_WRITTEN: $startFile holds '$recorded' instead of the current time."
+    }
+}
 ```
-Expected result: `RETRY_START_RECORDED`, followed by the time in UTC and the file name. Stop if it prints an error instead.
+Expected result: `RETRY_START_RECORDED`, followed by the time in UTC and the file name. If it prints an error or `RETRY_START_NOT_WRITTEN` instead, the time isn't recorded: don't select **Try again** yet. Delete the file, or make it writable, and run the block again.
 
 **Operator action.** In the Azure Portal, retry the failed validation by clicking "Try Again" button in the deploy blade, or start the validation again if there is no "Try Again" option. The person running the deployment does this on the deployment's **Validation** tab after every machine passes the check in Step 4, and doesn't select **Try again** while validation tasks are still running. Done when the check in Step 8 prints `RETRY_HARDWARE_PASSED`.
 
