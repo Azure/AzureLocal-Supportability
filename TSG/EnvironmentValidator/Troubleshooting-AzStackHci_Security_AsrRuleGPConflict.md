@@ -33,7 +33,7 @@ The check inspects the node's **Resultant Set of Policy (RSoP)** for any of the 
 
 - **Severity:** Informational status. The check does not fail with an error status; it reports posture. A node needs attention when the severity is **WARNING**. See the detection note.
 - **When it runs:** the Environment Checker runs this check as part of the **Security** readiness checks, during **pre-deployment readiness** and during the **pre-update health check**. Because the conflict specifically risks a Solution Update failure, you will most often see it surface in a pre-update readiness run.
-- **Read the Detail and Severity, not the Status (IMPORTANT).** This validator always reports a SUCCESS status, so a filter that looks for a non-success status finds nothing. A node needs attention when its **Detail** reads `Group Policy-managed ASR settings were found` (severity WARNING). The steps below read the Detail.
+- **Read the Detail and Severity, not the Status (IMPORTANT).** This validator always reports a SUCCESS status, so a filter that looks for a non-success status finds nothing. A node needs attention when its **Detail** reads `Group Policy-managed ASR settings were found` (severity WARNING), or reports that the check or its RSoP query failed. Only the exact Detail `No Group Policy-managed ASR settings were found.` means the node is clean. That healthy Detail contains the words of the warning, so don't search the Detail for them. The steps below read the Detail.
 - **Who owns the fix.** Whoever manages the Group Policy that configures ASR (a domain administrator for a domain GPO, or the node's local administrator for a local group policy). The operator's role is to remove the ASR configuration from Group Policy so the OSConfig-managed Defender baseline applies, then re-run the readiness check.
 
 ## Requirements
@@ -62,14 +62,13 @@ if ($base) {
 }
 if (-not $latest) {
     Write-Warning "No HealthCheck result on this node; use the RSoP query below or read the AzStackHciEnvironmentChecker event log (Event ID 17205)."
-}
-else {
-    Get-Content $latest.FullName -Raw | ConvertFrom-Json |
+} else {
+    (Get-Content $latest.FullName -Raw | ConvertFrom-Json) | ForEach-Object { $_ } |
         Where-Object { $_.Name -like '*AsrRuleGPConflict*' } |
         ForEach-Object {
             $d = $_.AdditionalData.Detail
             [pscustomobject]@{
-                NeedsAttention = ($d -match 'Group Policy-managed ASR settings were found')
+                NeedsAttention = ($d -ne 'No Group Policy-managed ASR settings were found.')
                 Detail = $d
             }
         }
