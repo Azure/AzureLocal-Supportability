@@ -24,7 +24,7 @@ The failure is visible in the failed operation's error and in PowerShell on the 
 
 | Admin surface | Status | Evidence |
 | --- | --- | --- |
-| PowerShell on an Azure Local node | shown | The failed operation reports the exception in [Symptoms](#symptoms). On the node, the [step 1 check for 2510 and later](#1-check-the-bitlocker-recovery-settings) warns for each missing setting, for example `FDVActiveDirectoryBackup is '', expected 1`, and `Backup-BitLockerKeyProtector` on a BitLocker-encrypted data volume fails with `Group policy does not permit the storage of recovery information to Active Directory. The operation was not attempted.` |
+| PowerShell on an Azure Local node | shown | The failed operation reports the exception in [Symptoms](#symptoms). On the node, the [step 1 check for 2510 and later](#1-check-the-bitlocker-recovery-settings) warns for each missing setting, for example `FDVActiveDirectoryBackup is not set, expected 1.`, and prints `FDV_MISSING`; and `Backup-BitLockerKeyProtector` on a BitLocker-encrypted data volume fails with `Group policy does not permit the storage of recovery information to Active Directory. The operation was not attempted.` |
 | Azure portal | absent | Not characterized. |
 | Windows event logs | not-evident | The refused backup writes no event. Checked: the `Microsoft-Windows-BitLocker/BitLocker Management` and `BitLocker Operational` logs and the Azure Local, health, update, deployment, failover clustering, Application and System logs, while the settings were missing. A successful backup writes event 784 (or 783 when the recovery information is already in Active Directory) to `Microsoft-Windows-BitLocker/BitLocker Management`. |
 | Cluster logs using Get-ClusterLog | not-evident | Checked: `Get-ClusterLog` from every node for the period the settings were missing. No entry mentions it. |
@@ -115,11 +115,11 @@ The script reads the AzureStackOSConfigAgent module that applies the security ba
 | Release | Why the settings can be missing | Step 3 |
 | --- | --- | --- |
 | 2505 and earlier | The cause in this article doesn't apply. The settings were missing or overridden for another reason, such as a Group Policy object. | Wait for drift control to put them back. |
-| 2506 to 2509 | The cause in this article: the security baseline step skipped settings that `Get-OSConfigDesiredConfiguration` returned without a default value. | Set the eight settings with OSConfig. |
+| 2506 to 2509 | The cause in this article: the security baseline step skipped settings that `Get-OSConfigDesiredConfiguration` returned without a default value. | Set the missing settings with OSConfig. |
 | 2510 to 2609 | Azure Local handles the cause in this article itself. The settings were missing or overridden for another reason, such as a Group Policy object. | Wait for drift control to put them back. |
-| 2610 and later | As for 2510 to 2609. | Reset the eight settings with `Set-AzsSecurity`. |
+| 2610 and later | As for 2510 to 2609. | Reset the missing settings with `Set-AzsSecurity`. |
 
-None of the steps applies every baseline default by hand. When Azure Local applies the security baseline, it keeps choices you made at deployment, such as turning off SMB signing or Credential Guard; applying every default by hand would undo them. Step 3 sets only the eight BitLocker recovery settings that this failure needs.
+None of the steps applies every baseline default by hand. When Azure Local applies the security baseline, it keeps choices you made at deployment, such as turning off SMB signing or Credential Guard; applying every default by hand would undo them. Step 3 sets only BitLocker recovery settings that are missing. It changes a setting that looks set on purpose only after the setting's owner agrees.
 
 Run these steps in an elevated Windows PowerShell session on the impacted node.
 
@@ -127,30 +127,57 @@ Run these steps in an elevated Windows PowerShell session on the impacted node.
 `EncryptClusterSharedVolumes` backs up each volume's recovery password to Active Directory. BitLocker allows that only when the fixed data drive recovery settings of the security baseline are in place. This script reads them and changes nothing:
 
 ```powershell
-$expected = [ordered]@{
-    FDVRecovery                     = 1
-    FDVActiveDirectoryBackup        = 1
-    FDVActiveDirectoryInfoToStore   = 1
-    FDVRecoveryPassword             = 2
-    FDVRecoveryKey                  = 2
-    FDVManageDRA                    = 1
-    FDVHideRecoveryPage             = 0
-    FDVRequireActiveDirectoryBackup = 0
-}
-$fve = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\FVE' -ErrorAction SilentlyContinue
-$wrong = @(foreach ($name in $expected.Keys) {
-    $actual = if ($fve) { $fve.$name }
-    if ([string]$actual -ne [string]$expected[$name]) { "$name is '$actual', expected $($expected[$name])" }
-})
-if ($wrong.Count -eq 0) {
-    Write-Host 'All BitLocker fixed data drive recovery settings match the security baseline.'
-} else {
-    $wrong | ForEach-Object { Write-Warning $_ }
-    Write-Warning "$($wrong.Count) setting(s) are missing or different. Continue with step 2."
+& {
+    $expected = [ordered]@{
+        FDVRecovery                     = 1
+        FDVActiveDirectoryBackup        = 1
+        FDVActiveDirectoryInfoToStore   = 1
+        FDVRecoveryPassword             = 2
+        FDVRecoveryKey                  = 2
+        FDVManageDRA                    = 1
+        FDVHideRecoveryPage             = 0
+        FDVRequireActiveDirectoryBackup = 0
+    }
+    # With either of these two set to another value, BitLocker doesn't save recovery information in Active Directory.
+    $backupSettings = 'FDVRecovery', 'FDVActiveDirectoryBackup'
+    $missing = @()
+    $changed = @()
+    $fve = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\FVE' -ErrorAction SilentlyContinue
+    foreach ($name in $expected.Keys) {
+        $actual = if ($fve) { $fve.$name }
+        if ($null -eq $actual) {
+            $missing += $name
+            Write-Warning "$name is not set, expected $($expected[$name])."
+        } elseif ([string]$actual -ne [string]$expected[$name]) {
+            $changed += $name
+            Write-Warning "$name is $actual, expected $($expected[$name]). This value looks set on purpose."
+        }
+    }
+    if ($missing.Count -eq 0 -and $changed.Count -eq 0) {
+        Write-Host 'All BitLocker fixed data drive recovery settings match the security baseline.'
+        'FDV_MATCH'
+    } elseif (@($changed | Where-Object { $_ -in $backupSettings }).Count -gt 0) {
+        'FDV_CHANGED_BLOCKING'
+    } elseif ($changed.Count -gt 0) {
+        'FDV_CHANGED'
+    } else {
+        'FDV_MISSING'
+    }
 }
 ```
 
-These eight values are the same in the security baseline of every release from 2505 on. An empty value (`''`) means the setting isn't on the node. A value that is set but different may be a deliberate customization; save this output, because step 3 sets all eight back to the baseline. If every setting matches, the settings are in place now. Run step 2 anyway, because a Group Policy object can set them again at its next refresh.
+The last line of the output is one of these results:
+
+| Result | Meaning |
+| --- | --- |
+| `FDV_MATCH` | All eight settings match the security baseline. |
+| `FDV_MISSING` | One or more settings aren't on the node. No setting has a different value. |
+| `FDV_CHANGED` | One or more settings have a value other than the baseline value, but `FDVRecovery` and `FDVActiveDirectoryBackup` don't. Settings may also be missing. |
+| `FDV_CHANGED_BLOCKING` | `FDVRecovery` or `FDVActiveDirectoryBackup` has a value other than the baseline value. With it, BitLocker doesn't save recovery information in Active Directory. |
+
+These eight values are the same in the security baseline of every release from 2505 on. None of them is a deployment choice: the security settings you choose at deployment, such as SMB signing, Credential Guard, drift control and BitLocker for data volumes, don't include them, and Azure Local always applies the baseline values. A setting that isn't on the node wasn't applied. A setting with another value was changed after deployment, for example by a Group Policy object, with `Set-AzsSecurity` on 2610 and later, or while drift control was off, so it looks set on purpose. Save this output: step 3 sets missing settings, and changes a value that was set on purpose only after its owner agrees.
+
+If the result is `FDV_MATCH`, the settings are in place now. Run step 2 anyway, because a Group Policy object can set them again at its next refresh.
 
 ## 2. Check for a Group Policy object that sets BitLocker policy
 The security baseline doesn't set these values through Group Policy, so on a node that matches the baseline no Group Policy object sets BitLocker policy. This script lists every Group Policy object, domain or local, that sets a value under the BitLocker policy key on this node. It reads the result of the last Group Policy refresh and changes nothing:
@@ -180,7 +207,7 @@ Expected result on a node that matches the security baseline:
 No Group Policy object sets BitLocker policy on this node.
 ```
 
-If the script prints that line and step 1 matched, go to [Resume the operation](#resume-the-operation); if the operation then fails again with the same message, contact Microsoft Support with the error message and the output of steps 1 and 2 and the Validation script. If the script prints that line and step 1 warned, go to step 3. If it returns an error or a warning, run `gpresult.exe /scope computer /r` instead. If **Applied Group Policy Objects** lists only `Local Group Policy`, continue as if the script had printed that line; otherwise ask your Active Directory administrator whether a listed object sets BitLocker policy, and continue below if one does.
+If the script prints that line and step 1 printed `FDV_MATCH`, go to [Resume the operation](#resume-the-operation); if the operation then fails again with the same message, contact Microsoft Support with the error message and the output of steps 1 and 2 and the Validation script. If the script prints that line and step 1 printed another result, go to step 3. If it returns an error or a warning, run `gpresult.exe /scope computer /r` instead. If **Applied Group Policy Objects** lists only `Local Group Policy`, continue as if the script had printed that line; otherwise ask your Active Directory administrator whether a listed object sets BitLocker policy, and continue below if one does.
 
 If it lists a Group Policy object, that object overrides the security baseline on this node. Example output:
 
@@ -206,15 +233,15 @@ gpupdate.exe /target:computer /force
 Expected result: `gpupdate` reports that the computer policy update completed successfully. Run this step's script again; it should print `No Group Policy object sets BitLocker policy on this node.` If it still lists the object, stop until your Active Directory administrator has changed its scope. Then go to step 3.
 
 ## 3. Put the settings back to the security baseline
-Use the part for the release range that the version check reported. If step 1 matched, skip this step.
+Use the part for the release range that the version check reported. If step 1 printed `FDV_MATCH`, skip this step.
 
 ### 2505 and earlier, and 2510 to 2609
-These releases have no command that sets only these settings back. If drift control is on, which is the default, Azure Local refreshes its security settings every 90 minutes and puts back values that differ from the baseline (see [Security features for Azure Local](https://learn.microsoft.com/azure/azure-local/concepts/security-features)). Wait up to 90 minutes after step 2, then go to step 4. If step 1 still warns after 90 minutes, or if you turned drift control off at deployment, contact Microsoft Support with the output of steps 1 and 2.
+These releases have no command that sets only these settings back. If drift control is on, which is the default, Azure Local refreshes its security settings every 90 minutes and puts back values that differ from the baseline (see [Security features for Azure Local](https://learn.microsoft.com/azure/azure-local/concepts/security-features)). Wait up to 90 minutes after step 2, then go to step 4. If step 1 still prints `FDV_MISSING` or `FDV_CHANGED_BLOCKING` after 90 minutes, or if you turned drift control off at deployment, contact Microsoft Support with the output of steps 1 and 2. This article doesn't change a value that was set on purpose on these releases.
 
 ### 2506 to 2509
-On these releases, drift control doesn't put back settings that the security baseline step skipped, because they were never applied. Azure Local installs the Microsoft.OSConfig module, and for a domain-joined machine it applies the baseline as the OSConfig scenario `SecurityBaseline/AL/MemberServer` under the authority `8345CBE6-CEFC-462A-8219-78F3FC0377C1`. This script sets the eight fixed data drive recovery settings of that scenario, and only those, to their baseline values under the same authority. It sets the values instead of asking OSConfig for the default values, because missing default values are the cause of this failure. This failure occurs only on domain-joined clusters, so the script uses the member server scenario.
+On these releases, drift control doesn't put back settings that the security baseline step skipped, because they were never applied. Azure Local installs the Microsoft.OSConfig module, and for a domain-joined machine it applies the baseline as the OSConfig scenario `SecurityBaseline/AL/MemberServer` under the authority `8345CBE6-CEFC-462A-8219-78F3FC0377C1`. This script sets the fixed data drive recovery settings of that scenario that aren't on the node, and only those, to their baseline values under the same authority. It leaves a setting that has another value, because that value looks set on purpose. It sets the values instead of asking OSConfig for the default values, because missing default values are the cause of this failure. This failure occurs only on domain-joined clusters, so the script uses the member server scenario.
 
-**Changes:** The eight BitLocker recovery policy settings below are set to their baseline values on this node only. OSConfig keeps every other setting of the scenario as it is, including SMB signing and Credential Guard. It doesn't change BitLocker encryption, volumes or key protectors, and it doesn't restart the node.
+**Changes:** The BitLocker recovery policy settings that aren't on the node are set to their baseline values, on this node only. OSConfig keeps every other setting of the scenario as it is, including SMB signing, Credential Guard and any setting that has another value. It doesn't change BitLocker encryption, volumes or key protectors, and it doesn't restart the node.
 
 ```powershell
 & {
@@ -222,51 +249,150 @@ On these releases, drift control doesn't put back settings that the security bas
         Write-Warning 'Set-OSConfigDesiredConfiguration was not found. Stop and contact Microsoft Support.'
         return
     }
-    $fdvSettings = @{
-        Bitlocker_FDVRecovery                     = 1
-        Bitlocker_FDVActiveDirectoryBackup        = 1
-        Bitlocker_FDVActiveDirectoryInfoToStore   = 1
-        Bitlocker_FDVRecoveryPassword             = 2
-        Bitlocker_FDVRecoveryKey                  = 2
-        Bitlocker_FDVManageDRA                    = 1
-        Bitlocker_FDVHideRecoveryPage             = 0
-        Bitlocker_FDVRequireActiveDirectoryBackup = 0
+    $baseline = [ordered]@{
+        FDVRecovery                     = 'Bitlocker_FDVRecovery', 1
+        FDVActiveDirectoryBackup        = 'Bitlocker_FDVActiveDirectoryBackup', 1
+        FDVActiveDirectoryInfoToStore   = 'Bitlocker_FDVActiveDirectoryInfoToStore', 1
+        FDVRecoveryPassword             = 'Bitlocker_FDVRecoveryPassword', 2
+        FDVRecoveryKey                  = 'Bitlocker_FDVRecoveryKey', 2
+        FDVManageDRA                    = 'Bitlocker_FDVManageDRA', 1
+        FDVHideRecoveryPage             = 'Bitlocker_FDVHideRecoveryPage', 0
+        FDVRequireActiveDirectoryBackup = 'Bitlocker_FDVRequireActiveDirectoryBackup', 0
     }
-    Set-OSConfigDesiredConfiguration -Scenario 'SecurityBaseline/AL/MemberServer' -Authority '8345CBE6-CEFC-462A-8219-78F3FC0377C1' -Value $fdvSettings -ErrorAction Stop
+    $missing = @{}
+    $fve = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\FVE' -ErrorAction SilentlyContinue
+    foreach ($name in $baseline.Keys) {
+        $actual = if ($fve) { $fve.$name }
+        if ($null -eq $actual) { $missing[$baseline[$name][0]] = $baseline[$name][1] }
+    }
+    if ($missing.Count -eq 0) {
+        'No fixed data drive recovery setting is missing.'
+        return
+    }
+    Set-OSConfigDesiredConfiguration -Scenario 'SecurityBaseline/AL/MemberServer' -Authority '8345CBE6-CEFC-462A-8219-78F3FC0377C1' -Value $missing -ErrorAction Stop
 }
 ```
 
-Expected result: `Processed 8 out of 8 settings.` OSConfig may also warn that a restart is recommended; [Resume the operation](#resume-the-operation) covers the restart. Then go to step 4. If the command returns an error, for example about a conflict with another version of the scenario, stop and contact Microsoft Support with the error. Don't add `-Force`: it removes the conflicting OSConfig document.
+Expected result: `Processed <count> out of <count> settings.`, where the count is the number of settings that step 1 reported as not set, or `No fixed data drive recovery setting is missing.` OSConfig may also warn that a restart is recommended; [Resume the operation](#resume-the-operation) covers the restart. If the command returns an error, for example about a conflict with another version of the scenario, stop and contact Microsoft Support with the error. Don't add `-Force`: it removes the conflicting OSConfig document.
+
+If step 1 printed `FDV_CHANGED_BLOCKING`, continue with [Fix a value that was set on purpose on 2506 to 2509](#fix-a-value-that-was-set-on-purpose-on-2506-to-2509). Otherwise go to step 4.
+
+#### Fix a value that was set on purpose on 2506 to 2509
+Only if step 1 printed `FDV_CHANGED_BLOCKING`. `FDVRecovery` or `FDVActiveDirectoryBackup` has a value other than the baseline value 1, and someone set it after deployment. With that value, BitLocker doesn't save recovery information in Active Directory, which `EncryptClusterSharedVolumes` needs. Putting it back changes a setting that looks to have been chosen on purpose.
+
+**Stop here and confirm.** The administrator who owns the security settings of this system decides whether `FDVRecovery` and `FDVActiveDirectoryBackup` can go back to 1 on this node. If they must keep their values, don't continue; contact Microsoft Support with the output of steps 1 and 2. Done when the owner has agreed, and the following check prints `FDV_BACKUP_SETTINGS_CHANGED`, which means the values the owner reviewed are still on the node. If it prints `FDV_BACKUP_SETTINGS_MATCH`, nothing needs to change; go to step 4.
+
+```powershell
+& {
+    $fve = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\FVE' -ErrorAction SilentlyContinue
+    $changed = @(foreach ($name in 'FDVRecovery', 'FDVActiveDirectoryBackup') {
+        $actual = if ($fve) { $fve.$name }
+        if ($null -ne $actual -and [string]$actual -ne '1') { "$name is $actual, expected 1." }
+    })
+    if ($changed.Count -gt 0) {
+        $changed | ForEach-Object { Write-Host $_ }
+        'FDV_BACKUP_SETTINGS_CHANGED'
+    } else {
+        'FDV_BACKUP_SETTINGS_MATCH'
+    }
+}
+```
+
+> [!WARNING]
+> The next script changes settings that look to have been set on purpose. It sets `FDVRecovery` and `FDVActiveDirectoryBackup` to 1 on this node, so BitLocker saves recovery information for fixed data drives in Active Directory again. Run it only after the owner has agreed.
+
+**Changes:** `Bitlocker_FDVRecovery` and `Bitlocker_FDVActiveDirectoryBackup` are set to 1 in the OSConfig scenario on this node only. Every other setting stays as it is. It doesn't change BitLocker encryption, volumes or key protectors, and it doesn't restart the node. To go back, the owner sets the previous values again the same way they set them before.
+
+```powershell
+& {
+    if (-not (Get-Command -Name Set-OSConfigDesiredConfiguration -ErrorAction SilentlyContinue)) {
+        Write-Warning 'Set-OSConfigDesiredConfiguration was not found. Stop and contact Microsoft Support.'
+        return
+    }
+    $backupSettings = @{
+        Bitlocker_FDVRecovery              = 1
+        Bitlocker_FDVActiveDirectoryBackup = 1
+    }
+    Set-OSConfigDesiredConfiguration -Scenario 'SecurityBaseline/AL/MemberServer' -Authority '8345CBE6-CEFC-462A-8219-78F3FC0377C1' -Value $backupSettings -ErrorAction Stop
+}
+```
+
+Expected result: `Processed 2 out of 2 settings.` If the command returns an error, stop and contact Microsoft Support with the error. Then go to step 4.
 
 ### 2610 and later
-First check whether any of the eight settings below was set for the whole cluster with `Set-AzsSecurity -Cluster`. This command lists the settings set that way and changes nothing:
+First check whether any of the eight settings was set for the whole cluster with `Set-AzsSecurity -Cluster`. This command lists the settings set that way and changes nothing:
 
 ```powershell
 (Get-AzsSecurityPolicyIntent -Type SecuritySettings).Keys
 ```
 
-If it lists any of the eight names in the script below, stop and contact Microsoft Support. The reset would put that setting back to the baseline value on this node only, so the node would no longer match the cluster. If the command fails, stop and contact Microsoft Support with the error; don't run the reset.
+If it lists any of the names in the scripts below, stop and contact Microsoft Support. A reset would put that setting back to the baseline value on this node only, so the node would no longer match the cluster. If the command fails, stop and contact Microsoft Support with the error; don't run the reset.
 
-**Changes:** `Set-AzsSecurity` applies the security baseline again on this node only and sets these eight settings to their baseline values. Settings that you changed with `Set-AzsSecurity` stay as you set them, unless they are among these eight. It doesn't change BitLocker encryption, volumes or key protectors, and it doesn't restart the node. It can take several minutes. `-Confirm:$false` skips the confirmation prompt.
+This script resets only the settings that aren't on the node. It leaves a setting that has another value, because that value looks set on purpose.
+
+**Changes:** `Set-AzsSecurity` applies the security baseline again on this node only and sets the BitLocker recovery settings that aren't on the node to their baseline values. Settings that you changed with `Set-AzsSecurity` stay as you set them, and so do SMB signing and Credential Guard. It doesn't change BitLocker encryption, volumes or key protectors, and it doesn't restart the node. It can take several minutes. `-Confirm:$false` skips the confirmation prompt.
 
 ```powershell
-$fdvSettings = @(
-    'BitlockerFDVRecovery'
-    'BitlockerFDVADBackup'
-    'BitlockerFDVADInfoToStore'
-    'BitlockerFDVRecoveryPassword'
-    'BitlockerFDVRecoveryKey'
-    'BitlockerFDVManageDRA'
-    'BitlockerFDVHideRecoveryPage'
-    'BitlockerFDVRequireADBackup'
-)
-Set-AzsSecurity -Type SecuritySettings -DefaultSettings $fdvSettings -Force -Confirm:$false
+& {
+    $baseline = [ordered]@{
+        FDVRecovery                     = 'BitlockerFDVRecovery'
+        FDVActiveDirectoryBackup        = 'BitlockerFDVADBackup'
+        FDVActiveDirectoryInfoToStore   = 'BitlockerFDVADInfoToStore'
+        FDVRecoveryPassword             = 'BitlockerFDVRecoveryPassword'
+        FDVRecoveryKey                  = 'BitlockerFDVRecoveryKey'
+        FDVManageDRA                    = 'BitlockerFDVManageDRA'
+        FDVHideRecoveryPage             = 'BitlockerFDVHideRecoveryPage'
+        FDVRequireActiveDirectoryBackup = 'BitlockerFDVRequireADBackup'
+    }
+    $fve = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\FVE' -ErrorAction SilentlyContinue
+    $missing = @(foreach ($name in $baseline.Keys) {
+        $actual = if ($fve) { $fve.$name }
+        if ($null -eq $actual) { $baseline[$name] }
+    })
+    if ($missing.Count -eq 0) {
+        'No fixed data drive recovery setting is missing.'
+        return
+    }
+    Set-AzsSecurity -Type SecuritySettings -DefaultSettings $missing -Force -Confirm:$false
+}
 ```
 
-If the command fails, stop and contact Microsoft Support with the error. After the operation completes, you can set a customized value from step 1 again with `Set-AzsSecurity -Type SecuritySettings -SettingName <setting name> -Value <value>`, using the setting name from this script.
+If the command fails, stop and contact Microsoft Support with the error. If step 1 printed `FDV_CHANGED_BLOCKING`, continue with [Fix a value that was set on purpose on 2610 and later](#fix-a-value-that-was-set-on-purpose-on-2610-and-later). Otherwise go to step 4.
+
+#### Fix a value that was set on purpose on 2610 and later
+Only if step 1 printed `FDV_CHANGED_BLOCKING`. `FDVRecovery` or `FDVActiveDirectoryBackup` has a value other than the baseline value 1, and someone set it after deployment, for example with `Set-AzsSecurity`. With that value, BitLocker doesn't save recovery information in Active Directory, which `EncryptClusterSharedVolumes` needs. Putting it back changes a setting that looks to have been chosen on purpose.
+
+**Stop here and confirm.** The administrator who owns the security settings of this system decides whether `FDVRecovery` and `FDVActiveDirectoryBackup` can go back to 1 on this node. If they must keep their values, don't continue; contact Microsoft Support with the output of steps 1 and 2. Done when the owner has agreed, and the following check prints `FDV_BACKUP_SETTINGS_CHANGED`, which means the values the owner reviewed are still on the node. If it prints `FDV_BACKUP_SETTINGS_MATCH`, nothing needs to change; go to step 4.
+
+```powershell
+& {
+    $fve = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\FVE' -ErrorAction SilentlyContinue
+    $changed = @(foreach ($name in 'FDVRecovery', 'FDVActiveDirectoryBackup') {
+        $actual = if ($fve) { $fve.$name }
+        if ($null -ne $actual -and [string]$actual -ne '1') { "$name is $actual, expected 1." }
+    })
+    if ($changed.Count -gt 0) {
+        $changed | ForEach-Object { Write-Host $_ }
+        'FDV_BACKUP_SETTINGS_CHANGED'
+    } else {
+        'FDV_BACKUP_SETTINGS_MATCH'
+    }
+}
+```
+
+> [!WARNING]
+> The next script changes settings that look to have been set on purpose. It resets `BitlockerFDVRecovery` and `BitlockerFDVADBackup` to the baseline value 1 on this node, so BitLocker saves recovery information for fixed data drives in Active Directory again. Run it only after the owner has agreed.
+
+**Changes:** `Set-AzsSecurity` applies the security baseline again on this node only and sets `BitlockerFDVRecovery` and `BitlockerFDVADBackup` to their baseline values. Every other setting that you changed with `Set-AzsSecurity` stays as you set it. It doesn't change BitLocker encryption, volumes or key protectors, and it doesn't restart the node. To go back, the owner sets the previous values from the step 1 output again with `Set-AzsSecurity`.
+
+```powershell
+Set-AzsSecurity -Type SecuritySettings -DefaultSettings 'BitlockerFDVRecovery', 'BitlockerFDVADBackup' -Force -Confirm:$false
+```
+
+If the command fails, stop and contact Microsoft Support with the error. Then go to step 4.
 
 ## 4. Verify the fix
-Run the step 1 script again. It should report `All BitLocker fixed data drive recovery settings match the security baseline.` Then go to [Resume the operation](#resume-the-operation). If it still warns about a setting, stop and contact Microsoft Support with its output.
+Run the step 1 script again. It should print `FDV_MATCH`. `FDV_CHANGED` is also a valid result: the remaining values were set on purpose, and they aren't `FDVRecovery` or `FDVActiveDirectoryBackup`, which BitLocker needs to save recovery information in Active Directory. Then go to [Resume the operation](#resume-the-operation). If it prints `FDV_MISSING` or `FDV_CHANGED_BLOCKING`, stop and contact Microsoft Support with its output.
 
 ## Resume the operation
 Resume the deployment or scale-out process that previously failed.
