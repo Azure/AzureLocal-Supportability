@@ -186,7 +186,17 @@ TrustedHosts should include the following:
 
 To set TrustedHosts, use one of the commands below and replace the placeholder values with your cluster node hostnames, IPs, and FQDNs.
 
-**Changes:** the WinRM TrustedHosts list on this machine only. The first command replaces the whole list, so any entry you leave out is removed. The second command adds to the existing list. Record the current value with the command above first, so you can set it back.
+**Changes:** the WinRM TrustedHosts list on this machine only. The first command replaces the whole list, so any entry you leave out is removed. The second command adds to the existing list. Record the full current value first, so you can set it back. The table that `Get-Item` prints can cut off a long list, so save the `.Value` to a file. Run it once, before your first change; running it again later saves the changed list instead:
+
+```powershell
+(Get-Item WSMan:\localhost\Client\TrustedHosts).Value | Set-Content "$env:USERPROFILE\TrustedHosts-before.txt"
+```
+
+To set it back later, run:
+
+```powershell
+Set-Item WSMan:\localhost\Client\TrustedHosts -Value (Get-Content "$env:USERPROFILE\TrustedHosts-before.txt" -Raw).Trim() -Force
+```
 
 ```PowerShell
 # Setting and overwriting all values
