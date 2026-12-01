@@ -19,36 +19,51 @@ On an affected node, every `az customlocation` command that calls Azure fails wi
 [ERROR: The command failed with an unexpected error. Here is the traceback: ERROR: 'CredentialAdaptor' object has no attribute 'signed_session' Traceback (most recent call last):   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\knack/cli.py", line 233, in invoke   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\azure/cli/core/commands/__init__.py", line 666, in execute   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\azure/cli/core/commands/__init__.py", line 734, in _run_jobs_serially   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\azure/cli/core/commands/__init__.py", line 703, in _run_job   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\azure/cli/core/commands/__init__.py", line 336, in __call__   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\azure/cli/core/commands/command_operation.py", line 362, in handler   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\azure/cli/core/commands/arm.py", line 432, in show_exception_handler   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\azure/cli/core/commands/command_operation.py", line 360, in handler   File "C:\CloudContent\AzCliExtensions\customlocation\azext_customlocation\custom.py", line 142, in get_customlocation     return cl_client.get(resource_group_name=resource_group_name, resource_name=cl_name)            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^   File "C:\CloudContent\AzCliExtensions\customlocation\azext_customlocation\vendored_sdks\azure\mgmt\extendedlocation\v2021_08_15\operations\_custom_locations_operations.py", line 282, in get     response = self._client.send(request, stream=False, **operation_config)                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\msrest/service_client.py", line 336, in send   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\msrest/pipeline/__init__.py", line 197, in run   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\msrest/pipeline/__init__.py", line 150, in send   File "D:\a\_work\1\s\build_scripts\windows\artifacts\cli\Lib\site-packages\msrest/pipeline/requests.py", line 65, in send AttributeError: 'CredentialAdaptor' object has no attribute 'signed_session' To check existing issues, please visit: https://github.com/Azure/azure-cli/issues]
 ```
 
-The solution update fails in the step that updates the Arc Resource Bridge (ARB) and its extensions. To find the error in the last run of the failed update, run this read-only block on any node:
+The solution update fails in the step that updates the Arc Resource Bridge (ARB) and its extensions. To find the error in the last run of each failed update, run this read-only block on any node:
 ```Powershell
 & {
     $failed = @(Get-SolutionUpdate | Where-Object State -eq 'InstallationFailed')
     if (-not $failed) { Write-Output 'No solution update is in the InstallationFailed state.'; return }
-    $run = @($failed[0] | Get-SolutionUpdateRun | Sort-Object TimeStarted)[-1]
-    $pending = New-Object System.Collections.Queue
-    foreach ($step in @($run.Progress.Steps)) { if ($step) { $pending.Enqueue($step) } }
-    $found = $false
-    while ($pending.Count -gt 0) {
-        $step = $pending.Dequeue()
-        if ([string]$step.ErrorMessage -like '*signed_session*') {
-            Write-Output "Step: $($step.Name)"
-            Write-Output "Error: $($step.ErrorMessage)"
-            $found = $true
+    if ($failed.Count -gt 1) { Write-Output "$($failed.Count) solution updates are in the InstallationFailed state. The block checks the last run of each one." }
+    foreach ($update in $failed) {
+        $run = @($update | Get-SolutionUpdateRun | Sort-Object TimeStarted)[-1]
+        $pending = New-Object System.Collections.Queue
+        foreach ($step in @($run.Progress.Steps)) { if ($step) { $pending.Enqueue($step) } }
+        $found = $false
+        while ($pending.Count -gt 0) {
+            $step = $pending.Dequeue()
+            if ([string]$step.ErrorMessage -like '*signed_session*') {
+                Write-Output "Update: $($update.ResourceId)"
+                Write-Output "Step: $($step.Name)"
+                Write-Output "Error: $($step.ErrorMessage)"
+                $found = $true
+            }
+            foreach ($child in @($step.Steps)) { if ($child) { $pending.Enqueue($child) } }
         }
-        foreach ($child in @($step.Steps)) { if ($child) { $pending.Enqueue($child) } }
+        if (-not $found) { Write-Output "Update: $($update.ResourceId) has no step error that mentions signed_session in its last run, so this article might not apply to it." }
     }
-    if (-not $found) { Write-Output "The last run of update $($failed[0].Version) has no step error that mentions signed_session, so this article might not apply." }
 }
 ```
-The block prints each step whose error mentions `signed_session`, so it can print the failed step and the steps that contain it.
+For each update in the `InstallationFailed` state, the block prints the update ID and each step whose error mentions `signed_session`, so it can print the failed step and the steps that contain it. If more than one update failed, step 9 needs the ID of the update that shows this error.
 
 # Issue Validation
-Run this block in an elevated Windows PowerShell 5.1 session on each node. It changes nothing. It reads the installed Az CLI and customlocation versions with `az version`, lists the Az CLI packages that the release keeps in `C:\NugetStore`, and prints one `RESULT` line.
+Run this block in an elevated Windows PowerShell 5.1 session on each node. It changes nothing. The update loads the Az CLI extensions from the folder that the machine environment variable `AZURE_EXTENSION_DIR` names, for example `C:\CloudContent\AzCliExtensions`, the folder in the error text above. A PowerShell session can load them from another folder, for example one where an administrator installed a newer customlocation, and then shows versions that the update does not use. So the block first checks that this session and az use the same folder as the update. It then reads the Az CLI version with `az version` and the customlocation version with `az extension list`, lists the Az CLI packages that the release keeps in `C:\NugetStore`, and prints one `RESULT` line.
 
 ```Powershell
 & {
     if (-not (Get-Command -Name az -ErrorAction SilentlyContinue)) {
         Write-Output 'RESULT: UNKNOWN - az was not found in this session. Open a new PowerShell window and run this block again. If az is still not found, go to step 1 of Mitigation Details.'
+        return
+    }
+    $extensionDir = [string][Environment]::GetEnvironmentVariable('AZURE_EXTENSION_DIR', 'Machine')
+    if (-not $extensionDir -or -not (Test-Path -LiteralPath $extensionDir -PathType Container)) {
+        Write-Output "RESULT: UNKNOWN - the machine environment variable AZURE_EXTENSION_DIR ('$extensionDir') does not name an existing folder, so the folder that the update loads the Az CLI extensions from is not known. Contact Microsoft support."
+        return
+    }
+    $extensionDir = $extensionDir.TrimEnd('\')
+    if (([string]$env:AZURE_EXTENSION_DIR).TrimEnd('\') -ne $extensionDir) {
+        $sessionDir = if ($env:AZURE_EXTENSION_DIR) { "'$env:AZURE_EXTENSION_DIR'" } else { 'the default folder of your account' }
+        Write-Output "RESULT: UNKNOWN - this session loads the Az CLI extensions from $sessionDir, not from '$extensionDir', the folder that the update uses. Open a new elevated Windows PowerShell 5.1 window and run this block again. If it prints this line again, contact Microsoft support."
         return
     }
     $json = az version --output json --only-show-errors 2>$null
@@ -58,46 +73,58 @@ Run this block in an elevated Windows PowerShell 5.1 session on each node. It ch
         return
     }
     $cli = [string]$versions.'azure-cli'
-    $customLocation = [string]$versions.extensions.customlocation
-    $packages = @(Get-ChildItem -Path 'C:\NugetStore' -Directory -Filter 'Microsoft.AzureStack.AzureCLI.*' -ErrorAction SilentlyContinue | ForEach-Object { $_.Name -replace '^Microsoft\.AzureStack\.AzureCLI\.', '' }) -join ', '
-    if (-not $packages) { $packages = 'none found' }
-    if (-not $customLocation) {
-        Write-Output "Installed Az CLI: $cli. customlocation extension: not installed. Az CLI packages in C:\NugetStore: $packages."
-        Write-Output 'RESULT: UNKNOWN - the customlocation extension is not installed for this session. Contact Microsoft support.'
+    $listJson = (az extension list --output json --only-show-errors 2>$null) -join "`n"
+    try { $extensions = $listJson | ConvertFrom-Json -ErrorAction Stop } catch { $listJson = '' }
+    if (-not $listJson.Trim()) {
+        Write-Output 'RESULT: UNKNOWN - az extension list did not return the installed extensions. Contact Microsoft support with the output of az extension list.'
         return
     }
-    Write-Output "Installed Az CLI: $cli. customlocation extension: $customLocation. Az CLI packages in C:\NugetStore: $packages."
-    try { $affected = ([version]$cli -ge [version]'2.70.0') -and ([version]$customLocation -lt [version]'0.1.4') }
+    $entries = @($extensions | Where-Object { $_.name -eq 'customlocation' })
+    $packages = @(Get-ChildItem -Path 'C:\NugetStore' -Directory -Filter 'Microsoft.AzureStack.AzureCLI.*' -ErrorAction SilentlyContinue | ForEach-Object { $_.Name -replace '^Microsoft\.AzureStack\.AzureCLI\.', '' }) -join ', '
+    if (-not $packages) { $packages = 'none found' }
+    if (-not $entries) {
+        Write-Output "Installed Az CLI: $cli. customlocation extension: not installed in $extensionDir. Az CLI packages in C:\NugetStore: $packages."
+        Write-Output 'RESULT: UNKNOWN - the customlocation extension is not installed in the folder that the update uses. Contact Microsoft support.'
+        return
+    }
+    if ($entries.Count -gt 1 -or -not ([string]$entries[0].path).StartsWith($extensionDir + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        Write-Output "RESULT: UNKNOWN - az loads customlocation from $(($entries | ForEach-Object { $_.path }) -join ' and '), not only from $extensionDir. Contact Microsoft support."
+        return
+    }
+    $customLocation = [string]$entries[0].version
+    Write-Output "Installed Az CLI: $cli. customlocation extension: $customLocation in $extensionDir. Az CLI packages in C:\NugetStore: $packages."
+    try { $newCli = [version]$cli -ge [version]'2.70.0'; $newExtension = [version]$customLocation -ge [version]'0.1.4' }
     catch { Write-Output "RESULT: UNKNOWN - could not compare the versions $cli and $customLocation. Contact Microsoft support."; return }
-    if ($affected) { Write-Output "RESULT: AFFECTED - Az CLI $cli cannot run customlocation $customLocation. Follow Mitigation Details on this node." }
-    else { Write-Output "RESULT: NOT AFFECTED - Az CLI $cli works with customlocation $customLocation." }
+    if ($newCli -and -not $newExtension) { Write-Output "RESULT: AFFECTED - Az CLI $cli cannot run customlocation $customLocation. Follow Mitigation Details on this node." }
+    elseif ($newExtension -and -not $newCli) { Write-Output "RESULT: UNKNOWN - customlocation $customLocation requires Az CLI 2.70.0 or later, but the Az CLI is $cli. Do not change the Az CLI; contact Microsoft support." }
+    else { Write-Output "RESULT: NOT AFFECTED - Az CLI $cli with customlocation $customLocation is not the version combination that causes this error." }
 }
 ```
 
 Example output on an affected node:
 ```text
-Installed Az CLI: 2.71.0. customlocation extension: 0.1.3. Az CLI packages in C:\NugetStore: 2.67.0.1.
+Installed Az CLI: 2.71.0. customlocation extension: 0.1.3 in C:\CloudContent\AzCliExtensions. Az CLI packages in C:\NugetStore: 2.67.0.1.
 RESULT: AFFECTED - Az CLI 2.71.0 cannot run customlocation 0.1.3. Follow Mitigation Details on this node.
 ```
 
 Example output on a node of a release that ships customlocation 0.1.4:
 ```text
-Installed Az CLI: 2.90.0. customlocation extension: 0.1.4. Az CLI packages in C:\NugetStore: 2.90.0.1.
-RESULT: NOT AFFECTED - Az CLI 2.90.0 works with customlocation 0.1.4.
+Installed Az CLI: 2.90.0. customlocation extension: 0.1.4 in C:\CloudContent\AzCliExtensions. Az CLI packages in C:\NugetStore: 2.90.0.1.
+RESULT: NOT AFFECTED - Az CLI 2.90.0 with customlocation 0.1.4 is not the version combination that causes this error.
 ```
 
 | Result | Meaning | Next step |
 | --- | --- | --- |
-| `RESULT: AFFECTED` | The Az CLI is 2.70.0 or higher and the customlocation extension is earlier than 0.1.4. The `Az CLI packages in C:\NugetStore` list names the package of the Az CLI that the release ships, for example `2.67.0.1` for Az CLI 2.67.0. | Follow [Mitigation Details](#mitigation-details) on this node. |
-| `RESULT: NOT AFFECTED` | The installed Az CLI works with the installed customlocation extension: the Az CLI is earlier than 2.70.0, or customlocation is 0.1.4 or later. | Do not change the Az CLI on this node. If no node is affected and the update still fails with this error, contact Microsoft support. |
-| `RESULT: UNKNOWN` | The block could not read the versions. | Do what the line says. Do not change the Az CLI until Issue Validation prints `AFFECTED`. |
+| `RESULT: AFFECTED` | The Az CLI is 2.70.0 or higher and the customlocation extension in the folder that the update uses is earlier than 0.1.4. The `Az CLI packages in C:\NugetStore` list names the package of the Az CLI that the release ships, for example `2.67.0.1` for Az CLI 2.67.0. | Follow [Mitigation Details](#mitigation-details) on this node. |
+| `RESULT: NOT AFFECTED` | This node does not have the version combination that causes this error: the Az CLI is 2.70.0 or later and customlocation is 0.1.4 or later, or the Az CLI is earlier than 2.70.0 and customlocation is earlier than 0.1.4. This result does not show that the Az CLI and its extensions are the versions that the release ships. | Do not change the Az CLI on this node for this error. To compare the installed versions with the release, see [Troubleshooting Azure CLI drift against the Validated Solution Recipe](../EnvironmentValidator/Troubleshooting-Azure-CLI-Drift-Using-VSR-Infra.md). If no node is affected and the update still fails with this error, contact Microsoft support. |
+| `RESULT: UNKNOWN` | The block could not read the versions or the extension folder, this session or az does not use the folder that the update uses, or the Az CLI is older than the installed customlocation needs (customlocation 0.1.4 requires Az CLI 2.70.0 or later). | Do what the line says. Do not change the Az CLI and do not resume the update until Issue Validation prints `AFFECTED` or `NOT AFFECTED`. |
 
 # Where this failure appears
 The update error appears in the Azure portal and in PowerShell. The rows below also describe where the cause, an Az CLI version that Azure Local did not install, shows in each administrator tool.
 
 | Surface | Status | Evidence |
 | --- | --- | --- |
-| PowerShell on an Azure Local node | shown | [Issue Validation](#issue-validation) prints `RESULT: AFFECTED` with the installed Az CLI and customlocation versions. The block in [Symptoms](#symptoms) prints the error of the failed update step from `Get-SolutionUpdateRun`. |
+| PowerShell on an Azure Local node | shown | [Issue Validation](#issue-validation) prints `RESULT: AFFECTED` with the installed Az CLI and customlocation versions. The block in [Symptoms](#symptoms) prints the update ID and the error of the failed step from `Get-SolutionUpdateRun`. |
 | Azure portal | shown | The **Update history** of your Azure Local instance shows the update as failed. Select **View details** on the error to see the failed step and the error text `Type 'UpdateArbAndExtensions' of Role 'MocArb' raised an exception`, which includes `'CredentialAdaptor' object has no attribute 'signed_session'`. |
 | Windows event logs | shown | The cause shows in Event Viewer > **Windows Logs** > **Application**, source **MsiInstaller**. Each install of an Az CLI msi, including an Az CLI upgrade, writes Event ID **1033** (`Windows Installer installed the product. Product Name: Microsoft Azure CLI (32-bit). Product Version: ...`) and Event ID **11707**, with the account that ran it, while the log still covers that time. The update error itself is not characterized in an event log. |
 | Cluster logs (`Get-ClusterLog`) | absent | Not characterized. |
@@ -121,7 +148,7 @@ Before you start:
 - Run [Issue Validation](#issue-validation) on every node. Follow these steps only on the nodes where it prints `RESULT: AFFECTED`.
 - You need administrator access to each affected node. Open **Windows PowerShell 5.1** with **Run as administrator** on the node, and run steps 1 to 8 in order in that same window: steps 3 to 5 use the variables that step 2 sets, the later blocks of step 6 use the variable that its first block sets, and step 6 updates the window's own `PATH`.
 - Make sure no update step is running: wait until the update shows as failed before you change anything.
-- Between steps 3 and 5, the Az CLI is not installed on the node, so az commands fail there until step 5 completes.
+- Between steps 3 and 5, the Az CLI is not installed on the node, so az commands fail there until step 5 completes. The recovery material is the msi of the release's Az CLI in `C:\NugetStore`: step 2 finds it and checks its signature, and steps 3, 4, and 5 do nothing unless step 2 found it in the same window and it still exists. Read [Rollback and recovery](#rollback-and-recovery) before step 3.
 
 1.  **Confirm the version of Az CLI installed**:
 - This read-only block lists every installed Az CLI from the installed programs list in the registry. It does not use `Get-WmiObject -Class Win32_Product`, which starts a consistency check of every installed Windows Installer package and can repair them (see [References](#references)).
@@ -182,12 +209,16 @@ msi: C:\NugetStore\Microsoft.AzureStack.AzureCLI.2.67.0.1\content\azure-cli-2.67
 ```
 - Continue only if the block printed the two lines above. Steps 3, 4, and 5 stop without changing anything if step 2 did not print them in the same window. A release whose msi is named `azure-cli-<version>-x64.msi` ships the 64-bit Az CLI and customlocation 0.1.4 or later, so it is not affected by this issue.
 
+> [!WARNING]
+> Steps 3 and 4 can't be undone: this article does not reinstall the Az CLI versions that they remove, because only the release's version from `C:\NugetStore` is supported. Until step 5 installs the release's version from the msi that step 2 found, az commands on this node fail. If step 2 printed a `Stop` line, do not remove anything; contact Microsoft support first. If step 5 fails, follow [Rollback and recovery](#rollback-and-recovery).
+
 3. **Uninstall any Azure CLI with an unsupported version**
 
-**Changes:** uninstalls every Az CLI, 32-bit or 64-bit, whose version is not `$azSupportedVersion`. It does not change the Az CLI extensions in `C:\CloudContent\AzCliExtensions`.
+**Changes:** uninstalls every Az CLI, 32-bit or 64-bit, whose version is not `$azSupportedVersion`. It does not change the Az CLI extensions in `C:\CloudContent\AzCliExtensions`. **Plan for:** az commands on this node fail from this step until step 5 completes, so run steps 3, 4, and 5 one after the other.
 ```Powershell
 & {
-    if (-not $azSupportedVersion) { Write-Host 'Stop: run step 2 in this PowerShell window first.'; return }
+    if (-not $azSupportedVersion -or -not $azcliPath) { Write-Host 'Stop: run step 2 in this PowerShell window first.'; return }
+    if (-not (Test-Path -LiteralPath $azcliPath -PathType Leaf)) { Write-Host "Stop: $azcliPath, the msi that step 5 installs, no longer exists. Nothing was removed. Run step 2 again."; return }
     $uninstallKeys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
     $products = @(Get-ItemProperty -Path $uninstallKeys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*Azure CLI*' -and $_.DisplayVersion -ne $azSupportedVersion })
     if (-not $products) { Write-Host "No Azure CLI with a version other than $azSupportedVersion is installed."; return }
@@ -209,6 +240,7 @@ msi: C:\NugetStore\Microsoft.AzureStack.AzureCLI.2.67.0.1\content\azure-cli-2.67
 ```Powershell
 & {
     if (-not $azcliPath) { Write-Host 'Stop: run step 2 in this PowerShell window first.'; return }
+    if (-not (Test-Path -LiteralPath $azcliPath -PathType Leaf)) { Write-Host "Stop: $azcliPath, the msi that step 5 installs, no longer exists. Nothing was removed. Run step 2 again."; return }
     $uninstallKeys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
     $products = @(Get-ItemProperty -Path $uninstallKeys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*Azure CLI (64-bit)*' })
     if (-not $products) { Write-Host 'The 64-bit Azure CLI is not installed.'; return }
@@ -229,13 +261,14 @@ msi: C:\NugetStore\Microsoft.AzureStack.AzureCLI.2.67.0.1\content\azure-cli-2.67
 ```Powershell
 & {
     if (-not $azcliPath) { Write-Host 'Stop: run step 2 in this PowerShell window first.'; return }
+    if (-not (Test-Path -LiteralPath $azcliPath -PathType Leaf)) { Write-Host "Stop: $azcliPath no longer exists. Run step 2 again, then this step."; return }
     $logFile = Join-Path $env:TEMP 'azure-cli-install.log'
     $argStr = "/I `"$azcliPath`" /quiet /norestart /l*v `"$logFile`""
     $process = Start-Process msiexec.exe -Wait -PassThru -ArgumentList $argStr
     Write-Host "msiexec exit code: $($process.ExitCode). Log: $logFile"
 }
 ```
-- Expected result: the block waits until the install finishes, which usually takes a few minutes, and prints `msiexec exit code: 0` (`3010` also means success). At any other exit code, do not continue and check the log. For example, `A newer version of Microsoft Azure CLI is already installed` means that step 3 or step 4 did not remove it.
+- Expected result: the block waits until the install finishes, which usually takes a few minutes, and prints `msiexec exit code: 0` (`3010` also means success). At any other exit code, do not continue: follow [Rollback and recovery](#rollback-and-recovery). For example, `A newer version of Microsoft Azure CLI is already installed` in the log means that step 3 or step 4 did not remove it.
 
 6. **Add the Az CLI path if not already added**
 - The installer adds the Az CLI folder to the system `PATH`, but a PowerShell window that was open before the install does not see the change. The following scriptblocks find the folder where step 5 installed `az.cmd`, and add it to the Environment Variables at Machine and Process level if not already added:
@@ -308,7 +341,7 @@ az version
         Format-Table -AutoSize | Out-String -Width 200
 }
 ```
-- Expected result: `az version` shows `"azure-cli"` with the version of `$azSupportedVersion`, and the list has one line, `Microsoft Azure CLI (32-bit)` with the same version. Then run [Issue Validation](#issue-validation) again in this window. It prints `RESULT: NOT AFFECTED`. If it still prints `RESULT: AFFECTED`, do not resume the update; contact Microsoft support with the output of steps 1 to 8.
+- Expected result: `az version` shows `"azure-cli"` with the version of `$azSupportedVersion`, and the list has one line, `Microsoft Azure CLI (32-bit)` with the same version. Then run [Issue Validation](#issue-validation) again in this window. It prints `RESULT: NOT AFFECTED`. If it still prints `RESULT: AFFECTED`, do not resume the update; contact Microsoft support with the output of steps 1 to 8. If it prints `RESULT: UNKNOWN`, do what the line says.
 
 9. **Resume the update**
 
@@ -316,11 +349,35 @@ az version
 
 > [!WARNING]
 > Resuming the update continues the solution update, and its remaining steps can restart the machines. On a single-machine system, the restart interrupts the workloads until the machine is back.
-- Resume the update only after every node prints `RESULT: NOT AFFECTED`, and only once, from one node or from the Azure portal. In the Azure portal, open the failed update and select **Try again**. In PowerShell, run:
+- Resume the update only after every node prints `RESULT: NOT AFFECTED`, and only once, from one node or from the Azure portal. In the Azure portal, open the failed update and select **Try again**. In PowerShell, run this block. It resumes the update only when exactly one update is in the `InstallationFailed` state:
 ```Powershell
-Get-SolutionUpdate | Where-Object State -eq 'InstallationFailed' | Start-SolutionUpdate
+& {
+    $failed = @(Get-SolutionUpdate | Where-Object State -eq 'InstallationFailed')
+    if ($failed.Count -eq 0) { Write-Host 'No solution update is in the InstallationFailed state, so there is nothing to resume.'; return }
+    if ($failed.Count -gt 1) {
+        Write-Host "Stop: $($failed.Count) solution updates are in the InstallationFailed state, so this block does not choose one. Run only the line for the update that the Symptoms block showed with this error:"
+        foreach ($update in $failed) { Write-Host "Get-SolutionUpdate -Id '$($update.ResourceId)' | Start-SolutionUpdate" }
+        return
+    }
+    Write-Host "Resuming $($failed[0].ResourceId)"
+    $failed[0] | Start-SolutionUpdate
+}
 ```
-- Expected result: the update state changes from `InstallationFailed` to `Installing`. If the update fails again with this error, run Issue Validation on every node and contact Microsoft support with the output.
+- Expected result: `Resuming` and the update ID, then the ID of the new update run. The update state changes from `InstallationFailed` to `Installing`. If the update fails again with this error, run the Symptoms block and Issue Validation on every node and contact Microsoft support with the output.
+
+## Rollback and recovery
+
+Issue Validation and steps 1, 2, and 8 change nothing, so they need no rollback.
+
+| Mitigation step | Trigger to roll back | Rollback action | Expected rollback output | Verification after rollback |
+| --- | --- | --- | --- | --- |
+| 3 and 4 | Step 3 or 4 printed `Stop: the uninstall failed`. | Do not run step 5. Run step 1 to see which Az CLI versions are still installed, and contact Microsoft support with the output of step 1 and of the step that stopped. A version that was already removed is not reinstalled, because only the release's version is supported. | None. | None. |
+| 5 | Step 5 printed an exit code other than `0` or `3010`, so the node has no Az CLI. | Open the log that step 5 printed and find the first line that contains `Return value 3`; the lines just before it name the error. For exit code `1618`, another installation is running: wait until it finishes. If the log says `A newer version of Microsoft Azure CLI is already installed`, run step 1, then steps 3 and 4 again. Then run step 5 again, in the same window as step 2. | `msiexec exit code: 0`. | Step 1 lists only `Microsoft Azure CLI (32-bit)`, with the version that step 2 printed. Then steps 6 to 8 succeed, and Issue Validation prints `RESULT: NOT AFFECTED`. |
+| 6 | Not needed. | The Machine-level block adds only the folder where step 5 installed `az.cmd`, which the installer also adds to the system `PATH`. The Process-level change ends when you close the window. | None. | None. |
+| 7 | Not needed. | Both settings only keep automatic upgrades from changing the Az CLI: automatic upgrade is off by default, and `auto-upgrade.all=no` matters only if automatic upgrade is turned on again. | None. | None. |
+| 9 | The update fails again. | A resumed update can't be undone. | None. | Run the Symptoms block and Issue Validation on every node, and contact Microsoft support with the output. |
+
+If step 5 still fails after you fixed the cause that the log names, the node has no Az CLI and az commands on it fail, so do not resume the update. Removing the Az CLI does not stop virtual machines or cluster services. Contact Microsoft support with the log and the output of steps 1, 2, and 5.
 
 
 ### **Additional Notes**
@@ -336,3 +393,4 @@ Get-SolutionUpdate | Where-Object State -eq 'InstallationFailed' | Start-Solutio
 - [Understand update phases of Azure Local](https://learn.microsoft.com/azure/azure-local/update/update-phases-23h2): resuming an update that failed during installation
 - [Working with software installations](https://learn.microsoft.com/powershell/scripting/samples/working-with-software-installations): `Win32_Product` queries start a consistency check of installed packages
 - [Microsoft Standard Installer command-line options](https://learn.microsoft.com/windows/win32/msi/standard-installer-command-line-options): without `/norestart`, a `/quiet` install restarts the computer whenever necessary without a prompt
+- [MsiExec.exe and InstMsi.exe error messages](https://learn.microsoft.com/windows/win32/msi/error-codes) and [Logging of action return values](https://learn.microsoft.com/windows/win32/msi/logging-of-action-return-values): exit codes `1618` and `3010`, and `Return value 3` in a verbose log
