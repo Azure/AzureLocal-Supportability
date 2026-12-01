@@ -98,7 +98,7 @@ Message     : Application: Microsoft.AzureStack.UpdateService.WinSvcHost.exe
               Message: ... CacheSettings is not valid: The compaction percentage must be between 0 and 1. ...
 ```
 
-The command shows the newest matching event. While the issue is active, the service crashes again every few seconds, so `TimeCreated` is only seconds or minutes old. An older event alone can be left over from a crash that has already been fixed.
+The command shows the newest matching event. While the issue is active, the cluster keeps restarting the service and each start crashes again, so `TimeCreated` is only seconds or minutes old. An older event alone can be left over from a crash that has already been fixed.
 
 No output means that this node's Application log has no such event. An error means that the command couldn't read the log, so it didn't check for the event: fix the cause and run it again. The update service can run on any node, so run the same command on the other nodes. If no node has the event, this article doesn't apply. See [Escalation](#escalation).
 
@@ -107,10 +107,10 @@ No output means that this node's Application log has no such event. An error mea
 | Surface | Status | Evidence |
 | --- | --- | --- |
 | PowerShell on an Azure Local node | shown | The checks in [Issue Validation](#issue-validation) find the failed action plan and the crash event. `Get-SolutionUpdate` and `Get-SolutionUpdateEnvironment` time out or fail. `Get-ClusterGroup *Update*` usually still shows `Online`, so that state doesn't rule out this issue. |
-| Azure portal | not-evident | The portal doesn't show this crash. The cluster reads its update information from the update service and sends it to Azure, and the portal shows what Azure last received. While the service crashes, nothing new is sent: on a cluster with this issue, Azure received no update information from the cluster in the seven weeks of records before the fix, and received it again the day after the fix. The update state in the portal can therefore be weeks old. Use the checks in [Issue Validation](#issue-validation) instead. |
-| Windows event logs | shown | Application log: one Error event from `.NET Runtime`, Event ID 1025, for each crash, with `The compaction percentage must be between 0 and 1` in its message. Each crash also writes an `Application Error` event, Event ID 1000, for `Microsoft.AzureStack.UpdateService.WinSvcHost.exe` with exception code `0x80131623`. That event doesn't contain the message, and other problems can cause it too. Applications and Services Logs > Microsoft > Windows > FailoverClustering > Operational: Event ID 1637 shows the resource `Azure Stack HCI Update Service` change from state `Online` to state `ProcessingFailure` every few seconds, and Event ID 1817 shows it online again about a second later. |
+| Azure portal | not-evident | The portal doesn't show this crash. The cluster sends Azure the update information that its update service supplies. While the service crashes, nothing new is sent, so the update state that the portal shows can be out of date. Use the checks in [Issue Validation](#issue-validation) instead. |
+| Windows event logs | shown | Application log: one Error event from `.NET Runtime`, Event ID 1025, for each crash, with `The compaction percentage must be between 0 and 1` in its message. Each crash also writes an `Application Error` event, Event ID 1000, for `Microsoft.AzureStack.UpdateService.WinSvcHost.exe` with exception code `0x80131623`. That event doesn't contain the message, and other problems can cause it too. Applications and Services Logs > Microsoft > Windows > FailoverClustering > Operational: Event ID 1637 shows the resource `Azure Stack HCI Update Service` change from state `Online` to state `ProcessingFailure` at each crash, and Event ID 1817 shows it online again after the cluster restarts it. |
 | Cluster logs (`Get-ClusterLog`) | shown | The cluster log of the node that hosts the role records the same state changes that Event ID 1637 shows, as lines such as `[RCM] TransitionToState(Azure Stack HCI Update Service) Online-->ProcessingFailure. (Generic Service)`. |
-| Windows Failover Cluster Manager | shown | Roles: `Azure Stack HCI Update Service Cluster Group` changes to `Pending` for about a second every few seconds and then returns to `Online`, so at a glance it looks healthy. |
+| Windows Failover Cluster Manager | shown | Roles: `Azure Stack HCI Update Service Cluster Group` changes to `Pending` while the cluster restarts the service after each crash, and then returns to `Online`, so at a glance it looks healthy. |
 | Windows Admin Center (standalone host) | shown | Connected to the node that hosts the role, the Events tool lists the same Application log errors from `.NET Runtime`, Event ID 1025, that the check in [Issue Validation](#issue-validation) finds. Windows Admin Center isn't a [supported interface for Azure Local updates](https://learn.microsoft.com/en-us/azure/azure-local/update/about-updates-23h2#unsupported-interfaces-for-updates), so don't use it to retry the update. |
 | Windows Admin Center in the Azure portal | shown | For the node that hosts the role, the Events tool lists the same Application log errors from `.NET Runtime`, Event ID 1025. [Updates aren't supported](https://learn.microsoft.com/en-us/windows-server/manage/windows-admin-center/azure/manage-hci-clusters#known-issues) in Windows Admin Center in the Azure portal, so it has no update view for this failure. |
 | Component / tool log files (on disk) | shown | The update service's trace files on the node that hosts the role, `C:\Observability\URP\*AzureStack.Update.Admin*`, record each crash with the text `Self hosted service crash. Exception :` and the compaction message. They're binary event traces, and the files of the last five days are kept. You don't need them to confirm this issue, because the check in [Issue Validation](#issue-validation) finds the same message. |
@@ -212,15 +212,15 @@ Invoke-Command -ComputerName $nodes -ScriptBlock $settingsMitigation
 Sample output, shortened to one node:
 ```
 Running command on nodes: Node01, Node02
-[Node01] Azure Stack HCI Update Service 2.2508.0.15: reading Settings.xml from C:\Agents\Microsoft.AzureStack.UpdateWinService.2.2508.0.15\content\UpdateWinService\Settings.xml
+[Node01] Azure Stack HCI Update Service 2.2508.0.7: reading Settings.xml from C:\Agents\Microsoft.AzureStack.UpdateWinService.2.2508.0.7\content\UpdateWinService\Settings.xml
 [Node01] Added parameter: Cache/Memory/CompactionPercentage/UpdateLocation
 [Node01] Added parameter: Cache/Memory/CompactionPercentage/Update
 [Node01] Added parameter: Cache/Memory/CompactionPercentage/UpdateRun
 [Node01] Added parameter: Cache/Memory/CompactionPercentage/DiscoveryDiagnosticInfo
 [Node01] Added parameter: Cache/Memory/CompactionPercentage/ActionPlanInstance
 [Node01] Added parameter: Cache/Memory/CompactionPercentage/CloudParametersXml
-[Node01] Saved a copy of the original file as C:\Agents\Microsoft.AzureStack.UpdateWinService.2.2508.0.15\content\UpdateWinService\Settings.xml.20250902T081431Z.bak
-[Node01] Saving modified Settings.xml to C:\Agents\Microsoft.AzureStack.UpdateWinService.2.2508.0.15\content\UpdateWinService\Settings.xml
+[Node01] Saved a copy of the original file as C:\Agents\Microsoft.AzureStack.UpdateWinService.2.2508.0.7\content\UpdateWinService\Settings.xml.20250902T081431Z.bak
+[Node01] Saving modified Settings.xml to C:\Agents\Microsoft.AzureStack.UpdateWinService.2.2508.0.7\content\UpdateWinService\Settings.xml
 ```
 
 Expected result: for each node, the script prints the update service name and version (on an affected cluster, the version starts with `2.2508`), the path of `Settings.xml`, an `Added parameter` line for each parameter that was missing, and the path of the saved copy. If you run the script again, it prints `already exists (Value=1)` for all six parameters and changes nothing. A parameter that already existed keeps its value; if one shows a value other than `1` and the service still crashes after step 4, see [Escalation](#escalation).
