@@ -4789,13 +4789,16 @@ try {
     $ActiveClusterEvents = @(Invoke-Command -ComputerName $Nodes.Name `
         -ArgumentList $ActiveValidationStartUtc -ScriptBlock {
             param($StartTime)
+            # Query one log by name with -ErrorAction Stop: a log that cannot be
+            # read then fails the check instead of reading as no events.
+            $Since = $StartTime.ToUniversalTime().ToString(
+                'o', [System.Globalization.CultureInfo]::InvariantCulture)
             try {
-                Get-WinEvent -FilterHashtable @{
-                    LogName = 'System'
-                    ProviderName = 'Microsoft-Windows-FailoverClustering'
-                    Id = 1069, 1135, 1177, 5120, 5142
-                    StartTime = $StartTime
-                } -ErrorAction Stop |
+                Get-WinEvent -LogName 'System' -FilterXPath (
+                    "*[System[Provider[@Name='Microsoft-Windows-FailoverClustering'] and " +
+                    "(EventID=1069 or EventID=1135 or EventID=1177 or EventID=5120 or " +
+                    "EventID=5142) and TimeCreated[@SystemTime>='$Since']]]"
+                ) -ErrorAction Stop |
                     Select-Object MachineName, LogName, RecordId,
                         ProviderName, TimeCreated, Id, LevelDisplayName, Message
             } catch {
@@ -4807,13 +4810,14 @@ try {
     $ActiveSmbRdmaEvents = @(Invoke-Command -ComputerName $Nodes.Name `
         -ArgumentList $ActiveValidationStartUtc -ScriptBlock {
             param($StartTime)
+            $Since = $StartTime.ToUniversalTime().ToString(
+                'o', [System.Globalization.CultureInfo]::InvariantCulture)
             foreach ($Log in @(Get-WinEvent -ListLog '*SMB*' `
                 -ErrorAction Stop | Where-Object IsEnabled)) {
                 try {
-                    Get-WinEvent -FilterHashtable @{
-                        LogName = $Log.LogName
-                        StartTime = $StartTime
-                    } -ErrorAction Stop |
+                    Get-WinEvent -LogName $Log.LogName -FilterXPath (
+                        "*[System[TimeCreated[@SystemTime>='$Since']]]"
+                    ) -ErrorAction Stop |
                         Where-Object {
                             $_.Level -le 3 -and $_.Message -match 'RDMA'
                         } |
@@ -5012,13 +5016,16 @@ do {
     $FinalHoldEvents = @(Invoke-Command -ComputerName $Nodes.Name `
         -ArgumentList $ActiveValidationStartUtc -ScriptBlock {
             param($StartTime)
+            # Query one log by name with -ErrorAction Stop: a log that cannot be
+            # read then fails the check instead of reading as no events.
+            $Since = $StartTime.ToUniversalTime().ToString(
+                'o', [System.Globalization.CultureInfo]::InvariantCulture)
             try {
-                Get-WinEvent -FilterHashtable @{
-                    LogName = 'System'
-                    ProviderName = 'Microsoft-Windows-FailoverClustering'
-                    Id = 1069, 1135, 1177, 5120, 5142
-                    StartTime = $StartTime
-                } -ErrorAction Stop
+                Get-WinEvent -LogName 'System' -FilterXPath (
+                    "*[System[Provider[@Name='Microsoft-Windows-FailoverClustering'] and " +
+                    "(EventID=1069 or EventID=1135 or EventID=1177 or EventID=5120 or " +
+                    "EventID=5142) and TimeCreated[@SystemTime>='$Since']]]"
+                ) -ErrorAction Stop
             } catch {
                 if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') {
                     throw
@@ -5028,13 +5035,14 @@ do {
     $FinalHoldSmbEvents = @(Invoke-Command -ComputerName $Nodes.Name `
         -ArgumentList $ActiveValidationStartUtc -ScriptBlock {
             param($StartTime)
+            $Since = $StartTime.ToUniversalTime().ToString(
+                'o', [System.Globalization.CultureInfo]::InvariantCulture)
             foreach ($Log in @(Get-WinEvent -ListLog '*SMB*' `
                 -ErrorAction Stop | Where-Object IsEnabled)) {
                 try {
-                    Get-WinEvent -FilterHashtable @{
-                        LogName = $Log.LogName
-                        StartTime = $StartTime
-                    } -ErrorAction Stop |
+                    Get-WinEvent -LogName $Log.LogName -FilterXPath (
+                        "*[System[TimeCreated[@SystemTime>='$Since']]]"
+                    ) -ErrorAction Stop |
                         Where-Object {
                             $_.Level -le 3 -and $_.Message -match 'RDMA'
                         }
