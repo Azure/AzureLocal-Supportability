@@ -76,12 +76,16 @@ Azure Stack HCI Update Service Cluster Group Node02    Online
 
 The state is usually `Online` even while the service keeps crashing, because the cluster restarts the service about a second after each crash.
 
-In a PowerShell session on that node, you can then check for update service crashes in the Application log with the specified message. Each crash writes an Error event from the source `.NET Runtime` with Event ID 1025. The command reads only the `.NET Runtime` events, which is much faster than reading every event in the log. The presence of a matching event confirms the issue.
+In a PowerShell session on that node, you can then check for update service crashes in the Application log with the specified message. Each crash writes an Error event from the source `.NET Runtime` with Event ID 1025. The command reads only the `.NET Runtime` events, which is much faster than reading every event in the log. It shows nothing when no event matches, and an error when it can't read the log. The presence of a matching event confirms the issue.
 
 ```powershell
-Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = '.NET Runtime' } -ErrorAction SilentlyContinue |
-    Where-Object Message -match 'The compaction percentage must be between 0 and 1' |
-    Select-Object -First 1 | Format-List TimeCreated, Id, Message
+try {
+    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = '.NET Runtime' } -ErrorAction Stop |
+        Where-Object Message -match 'The compaction percentage must be between 0 and 1' |
+        Select-Object -First 1 | Format-List TimeCreated, Id, Message
+} catch {
+    if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw }
+}
 ```
 
 Sample output, shortened:
@@ -96,20 +100,20 @@ Message     : Application: Microsoft.AzureStack.UpdateService.WinSvcHost.exe
 
 The command shows the newest matching event. While the issue is active, the service crashes again every few seconds, so `TimeCreated` is only seconds or minutes old. An older event alone can be left over from a crash that has already been fixed.
 
-No output means that this node's Application log has no such event. The update service can run on any node, so run the same command on the other nodes. If no node has the event, this article doesn't apply. See [Escalation](#escalation).
+No output means that this node's Application log has no such event. An error means that the command couldn't read the log, so it didn't check for the event: fix the cause and run it again. The update service can run on any node, so run the same command on the other nodes. If no node has the event, this article doesn't apply. See [Escalation](#escalation).
 
 # Where this failure appears
 
 | Surface | Status | Evidence |
 | --- | --- | --- |
 | PowerShell on an Azure Local node | shown | The checks in [Issue Validation](#issue-validation) find the failed action plan and the crash event. `Get-SolutionUpdate` and `Get-SolutionUpdateEnvironment` time out or fail. `Get-ClusterGroup *Update*` usually still shows `Online`, so that state doesn't rule out this issue. |
-| Azure portal | absent | Not characterized. |
+| Azure portal | not-evident | The portal doesn't show this crash. The cluster reads its update information from the update service and sends it to Azure, and the portal shows what Azure last received. While the service crashes, nothing new is sent: on a cluster with this issue, Azure received no update information from the cluster in the seven weeks of records before the fix, and received it again the day after the fix. The update state in the portal can therefore be weeks old. Use the checks in [Issue Validation](#issue-validation) instead. |
 | Windows event logs | shown | Application log: one Error event from `.NET Runtime`, Event ID 1025, for each crash, with `The compaction percentage must be between 0 and 1` in its message. Each crash also writes an `Application Error` event, Event ID 1000, for `Microsoft.AzureStack.UpdateService.WinSvcHost.exe` with exception code `0x80131623`. That event doesn't contain the message, and other problems can cause it too. Applications and Services Logs > Microsoft > Windows > FailoverClustering > Operational: Event ID 1637 shows the resource `Azure Stack HCI Update Service` change from state `Online` to state `ProcessingFailure` every few seconds, and Event ID 1817 shows it online again about a second later. |
 | Cluster logs (`Get-ClusterLog`) | shown | The cluster log of the node that hosts the role records the same state changes that Event ID 1637 shows, as lines such as `[RCM] TransitionToState(Azure Stack HCI Update Service) Online-->ProcessingFailure. (Generic Service)`. |
 | Windows Failover Cluster Manager | shown | Roles: `Azure Stack HCI Update Service Cluster Group` changes to `Pending` for about a second every few seconds and then returns to `Online`, so at a glance it looks healthy. |
-| Windows Admin Center (standalone host) | absent | Not characterized. |
-| Windows Admin Center in the Azure portal | absent | Not characterized. |
-| Component / tool log files (on disk) | absent | Not characterized. |
+| Windows Admin Center (standalone host) | shown | Connected to the node that hosts the role, the Events tool lists the same Application log errors from `.NET Runtime`, Event ID 1025, that the check in [Issue Validation](#issue-validation) finds. Windows Admin Center isn't a [supported interface for Azure Local updates](https://learn.microsoft.com/en-us/azure/azure-local/update/about-updates-23h2#unsupported-interfaces-for-updates), so don't use it to retry the update. |
+| Windows Admin Center in the Azure portal | shown | For the node that hosts the role, the Events tool lists the same Application log errors from `.NET Runtime`, Event ID 1025. [Updates aren't supported](https://learn.microsoft.com/en-us/windows-server/manage/windows-admin-center/azure/manage-hci-clusters#known-issues) in Windows Admin Center in the Azure portal, so it has no update view for this failure. |
+| Component / tool log files (on disk) | shown | The update service's trace files on the node that hosts the role, `C:\Observability\URP\*AzureStack.Update.Admin*`, record each crash with the text `Self hosted service crash. Exception :` and the compaction message. They're binary event traces, and the files of the last five days are kept. You don't need them to confirm this issue, because the check in [Issue Validation](#issue-validation) finds the same message. |
 
 # Cause
 This is caused by an incorrect handling of locale-specific string conversion in the update service that causes the service to crash continuously. Specifically, the service writes the default compaction percentage of its caches, a value of type `double` (0.05), as the text `0.05`, and then reads it back using the number format of the locale it runs in.
@@ -221,7 +225,7 @@ Running command on nodes: Node01, Node02
 
 Expected result: for each node, the script prints the update service name and version (on an affected cluster, the version starts with `2.2508`), the path of `Settings.xml`, an `Added parameter` line for each parameter that was missing, and the path of the saved copy. If you run the script again, it prints `already exists (Value=1)` for all six parameters and changes nothing. A parameter that already existed keeps its value; if one shows a value other than `1` and the service still crashes after step 4, see [Escalation](#escalation).
 
-If a node reports an error, the script stopped on that node. If the error came from saving `Settings.xml`, restore that node's file as described in [Rollback](#rollback) and run the script again. For any other error, that node's file was not changed: fix the cause, such as remote access to the node, and run the script again. Every node needs the same parameters, because the update service can run on any node.
+If a node reports an error, the script stopped on that node. If the error came from saving `Settings.xml`, restore that node's file from the copy in the `Saved a copy of the original file as` line just before the error, as described in [Rollback](#rollback), and run the script again. For any other error, that node's file was not changed: fix the cause, such as remote access to the node, and run the script again. Every node needs the same parameters, because the update service can run on any node.
 
 2. **Validate update service state**
 
@@ -275,23 +279,32 @@ Expected result: `Get-SolutionUpdate | where ResourceId -match "2508.1001"` show
 Wait at least ten minutes after the script in step 1 completes. Then, on the node that owns the update service cluster group, check that the service hasn't crashed again in the last five minutes. This command changes nothing.
 
 ```powershell
-Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = '.NET Runtime'; StartTime = (Get-Date).AddMinutes(-5) } -ErrorAction SilentlyContinue |
-    Where-Object Message -match 'The compaction percentage must be between 0 and 1' |
-    Measure-Object | Select-Object Count
+try {
+    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = '.NET Runtime'; StartTime = (Get-Date).AddMinutes(-5) } -ErrorAction Stop |
+        Where-Object Message -match 'The compaction percentage must be between 0 and 1' |
+        Measure-Object | Select-Object Count
+} catch {
+    if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw }
+    [pscustomobject]@{ Count = 0 }
+}
 ```
 
-Expected result: `Count` is `0`, and `Get-SolutionUpdate` returns the list of updates. The older crash events stay in the log, so the check in [Issue Validation](#issue-validation) still finds them; that is expected. If `Count` is greater than `0`, the service still crashes: check that the script in step 1 reported the six parameters on every node, then see [Escalation](#escalation).
+Expected result: `Count` is `0`, and `Get-SolutionUpdate` returns the list of updates. If the command shows an error instead of `Count`, it couldn't read the log and checked nothing: fix the cause and run it again. The older crash events stay in the log, so the check in [Issue Validation](#issue-validation) still finds them; that is expected. If `Count` is greater than `0`, the service still crashes: check that the script in step 1 reported the six parameters on every node, then see [Escalation](#escalation).
 
 # Rollback
 
-Restore the original file only if saving `Settings.xml` failed on a node, or if Microsoft Support asks you to. On an affected cluster, the original file brings the crash back.
+Restore a saved copy only if saving `Settings.xml` failed on a node, or if Microsoft Support asks you to. On an affected cluster, a copy without the six parameters brings the crash back.
 
-**Changes:** replaces `Settings.xml` of the update service on this node with the oldest copy that step 1 saved, which is the original file. Running VMs are not affected.
+**Changes:** replaces `Settings.xml` of the update service on this node with the copy that you name. Running VMs are not affected.
 
-Run this block in an elevated PowerShell session on each node that you want to restore. Paste or run the whole block at once. It changes nothing on a node that has no saved copy.
+You, or Microsoft Support, choose the copy to restore. Each run of step 1 that changes a node saves a new copy, so a node can have several, and the oldest one isn't always the right one. After a failed save, use the path in the `Saved a copy of the original file as` line that step 1 printed for that node just before the error. In the first line of the block, replace the text between the quotes with that full path.
+
+Run the block in an elevated PowerShell session on the node that the copy belongs to. Paste or run the whole block at once. It restores nothing unless the path is a copy that step 1 saved in the folder of the `Settings.xml` that the update service runs from on this node.
 
 ```powershell
+$backupPath = '<full path from the "Saved a copy of the original file as" line for this node>'
 & {
+    param([string]$BackupPath)
     $ErrorActionPreference = "Stop"
     $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='Azure Stack HCI Update Service'"
     $exePath = ([regex]::Match([string]$service.PathName, '^\s*"?([^"]+?\.exe)')).Groups[1].Value
@@ -299,21 +312,22 @@ Run this block in an elevated PowerShell session on each node that you want to r
         throw "[$($env:ComputerName)] Unable to find the Azure Stack HCI Update Service on this node. Nothing was restored."
     }
     $settingsFilePath = Join-Path (Split-Path $exePath) "Settings.xml"
-    $backup = Get-ChildItem -Path "$settingsFilePath.*.bak" | Sort-Object Name | Select-Object -First 1
-    if (-not $backup) {
-        Write-Host "[$($env:ComputerName)] No saved copy of Settings.xml was found. Nothing was restored."
-        return
+    try { $backup = Get-Item -LiteralPath $BackupPath.Trim() -ErrorAction Stop } catch { $backup = $null }
+    if (-not $backup -or $backup.PSIsContainer -or
+        $backup.DirectoryName -ne (Get-Item -LiteralPath (Split-Path $settingsFilePath)).FullName -or
+        $backup.Name -notmatch '^Settings\.xml\.\d{8}T\d{6}Z\.bak$') {
+        throw "[$($env:ComputerName)] $BackupPath isn't a copy that step 1 saved next to $settingsFilePath. Nothing was restored."
     }
     Copy-Item -LiteralPath $backup.FullName -Destination $settingsFilePath -Force
     Write-Host "[$($env:ComputerName)] Restored $settingsFilePath from $($backup.Name)"
-}
+} $backupPath
 ```
 
-Expected result: a `Restored` line that names the saved copy, or `No saved copy of Settings.xml was found` on a node that has none.
+Expected result: a `Restored` line that names the copy. If the block reports that the path isn't a copy that step 1 saved, it changed nothing: check that you copied the whole path from the line for this node and that you're on that node, then run it again.
 
 # Escalation
 
-Contact Microsoft Support if no node has the crash event while update cmdlets still time out, if the script in step 1 reports an error that you can't fix, or if the service still crashes after the change. Include:
+Contact Microsoft Support if no node has the crash event while update cmdlets still time out, if the script in step 1 or one of the checks reports an error that you can't fix, or if the service still crashes after the change. Include:
 
 - the output of the checks in [Issue Validation](#issue-validation), including the newest crash event;
 - the output of the script in step 1 from every node;
