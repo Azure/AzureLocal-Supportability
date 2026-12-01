@@ -85,19 +85,25 @@ if ($base) {
 
 if (-not $latest) {
     Write-Warning "No HealthCheck result file found on this node (the folder is missing or no health check has run yet). Use Option B, C, or D, or run this on a different node."
-}
-else {
+} else {
     Write-Host "Reading: $($latest.FullName)"
-    Get-Content $latest.FullName -Raw | ConvertFrom-Json |
-        Where-Object { $_.Name -eq 'AzStackHci_Connectivity_Test_Dns' -and $_.Status -ne 0 -and $_.Status -ne 'SUCCESS' } |
-        Select-Object Severity,
+    (Get-Content $latest.FullName -Raw | ConvertFrom-Json) |
+        Where-Object {
+            $_.Name -in @('AzStackHci_Connectivity_Test_Dns', 'AzStackHci_DNS_ExternalDnsResolution',
+                          'AzStackHci_DNS_Test_External_Hostname_Resolution') -and
+            $_.Status -ne 0 -and $_.Status -ne 'SUCCESS'
+        } |
+        Select-Object Name, Severity,
             @{ n = 'Source';      e = { $_.AdditionalData.Source } },
             @{ n = 'Detail';      e = { $_.AdditionalData.Detail } },
             Remediation
 }
 ```
 
-Each row is one currently-failing DNS server on one node. The `Detail` column is the
+The blocks in this guide match the legacy name and both newer names (see "Newer
+builds" in the overview), and the `Name` column shows which one your build emitted.
+Each row is one failing result: a legacy row covers one DNS server on one node, and a
+newer row lists each failing node as its own bullet. The `Detail` column is the
 precise error string; the `Remediation` column points at the public
 [Azure Local network requirements](https://learn.microsoft.com/azure/azure-local/concepts/firewall-requirements)
 documentation.
@@ -126,9 +132,12 @@ Event ID 17205, or from PowerShell:
 Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath "*[System[(EventID=17205)]]" -MaxEvents 2000 |
     ForEach-Object {
         try { $r = $_.Message | ConvertFrom-Json } catch { return }
-        if ($r.Name -eq 'AzStackHci_Connectivity_Test_Dns' -and $r.Status -ne 0 -and $r.Status -ne 'SUCCESS') {
+        if ($r.Name -in @('AzStackHci_Connectivity_Test_Dns', 'AzStackHci_DNS_ExternalDnsResolution',
+                        'AzStackHci_DNS_Test_External_Hostname_Resolution') -and
+            $r.Status -ne 0 -and $r.Status -ne 'SUCCESS') {
             [pscustomobject]@{
                 TimeCreated = $_.TimeCreated
+                Name        = $r.Name
                 Source      = $r.AdditionalData.Source
                 Detail      = $r.AdditionalData.Detail
             }
@@ -204,8 +213,12 @@ Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
         # Emit an explicit NO DATA row so this node is never silently treated as passing.
         return [pscustomobject]@{ Detail = 'NO DATA: no HealthCheck result file on this node (use Option C, the event log)' }
     }
-    $failing = Get-Content $latest.FullName -Raw | ConvertFrom-Json |
-        Where-Object { $_.Name -eq 'AzStackHci_Connectivity_Test_Dns' -and $_.Status -ne 0 -and $_.Status -ne 'SUCCESS' } |
+    $failing = (Get-Content $latest.FullName -Raw | ConvertFrom-Json) |
+        Where-Object {
+            $_.Name -in @('AzStackHci_Connectivity_Test_Dns', 'AzStackHci_DNS_ExternalDnsResolution',
+                          'AzStackHci_DNS_Test_External_Hostname_Resolution') -and
+            $_.Status -ne 0 -and $_.Status -ne 'SUCCESS'
+        } |
         Select-Object @{ n = 'Detail'; e = { $_.AdditionalData.Detail } }
     if ($failing) { $failing }
     else { [pscustomobject]@{ Detail = 'PASS: no failing DNS result in the latest health check' } }
@@ -238,9 +251,10 @@ identified in Step 3.
 
 **Most common fix (start here).** The usual cause is a node pointed at a DNS server that
 cannot resolve external names. Re-point that node's management adapter at a DNS server
-that can (step 2 below), or add an external-resolving forwarder on the current server
-(step 4 below). The numbered steps confirm which of these applies; most failures are
-resolved by one of the two.
+that can (items 2 and 3 below) when its servers differ from the deployment's documented
+DNS servers, or add an external-resolving forwarder on the current server (item 5
+below). The numbered steps confirm which of these applies; most failures are resolved
+by one of the two.
 
 _New to any DNS term used below (A record, forwarder, split-horizon, WinHTTP proxy)? See
 the [Glossary](#glossary) at the end of this guide._
@@ -253,30 +267,41 @@ the [Glossary](#glossary) at the end of this guide._
        Select-Object InterfaceAlias, @{ n = 'DnsServers'; e = { $_.ServerAddresses -join ', ' } }
    ```
 
-2. Confirm these are the DNS servers the cluster is supposed to use, comparing against
-   your documented management DNS servers. If the node has no DNS server on its
-   management adapter (the `No DNS server configured` signature), or the configured
-   servers are wrong, set the correct ones (per node, applies immediately, no reboot).
-
-   First identify which adapter is the management adapter, so the placeholders below are
-   concrete. It is the up adapter whose IPv4 address is the node's management IP; match
-   that IP to an `InterfaceAlias` here, then reuse the same `InterfaceAlias` from Step 1
-   to see the DNS servers currently on it:
+   Keep this output: it is the value to restore if you change the node in item 3. Then
+   identify which adapter is the management adapter. It is the up adapter whose IPv4
+   address is the node's management IP; match that IP to an `InterfaceAlias` here:
 
    ```powershell
    Get-NetIPConfiguration | Where-Object { $_.IPv4Address } |
        Select-Object InterfaceAlias, @{ n = 'IPv4'; e = { $_.IPv4Address.IPAddress -join ', ' } }
    ```
 
-   The correct `<dns1>`,`<dns2>` are your deployment's documented management DNS servers
-   (the same ones the healthy nodes resolve against). Record the original values first so
-   the change can be rolled back, then set them on the management adapter:
+2. Compare the management adapter's servers from item 1 with your deployment's
+   documented management DNS servers (the same ones the healthy nodes resolve against).
+   If they already match, the node setting is not the cause: leave it unchanged, and
+   continue with item 4 to find the failing server and item 5 for the upstream fix.
+   Change the node in item 3 only when its management adapter has no DNS server (the
+   `No DNS server configured` signature) or has servers that differ from the documented
+   ones.
+
+3. Set the documented servers on the management adapter (per node, applies
+   immediately, no reboot). Replace `<ManagementAdapter>` with the adapter you identified
+   in item 1, and `<dns1>`,`<dns2>` with the documented servers from item 2.
+
+   **Changes:** replaces the DNS servers on this node's management adapter, a setting
+   chosen at deployment. It applies at once to every name lookup on the node, including
+   Active Directory and cluster name resolution. Running VMs are not affected. To roll
+   back, run the same command with the servers you recorded in item 1.
 
    ```powershell
    Set-DnsClientServerAddress -InterfaceAlias '<ManagementAdapter>' -ServerAddresses '<dns1>','<dns2>'
    ```
 
-3. Test each configured DNS server the same way the validator does, resolving the
+   Run the item 1 command again: the management adapter should list exactly the servers
+   you set. If it does not, or if domain or cluster name lookups start to fail, restore
+   the servers you recorded in item 1 and stop.
+
+4. Test each configured DNS server the same way the validator does, resolving the
    external name directly against that server:
 
    ```powershell
@@ -289,10 +314,10 @@ the [Glossary](#glossary) at the end of this guide._
    A server reporting `0 A record(s)` is the failing one: the node reaches it, but it
    cannot resolve external names.
 
-4. Fix the failing DNS server, choosing the option that matches the environment:
+5. Fix the failing DNS server, choosing the option that matches the environment:
 
    - If the configured server is wrong or stale, re-point the node at a DNS server
-     that can resolve external names (Step 2).
+     that can resolve external names (items 2 and 3).
    - If the configured server is correct but internal-only, add a forwarder on that
      DNS server to a resolver that can answer external queries, or otherwise enable
      external resolution on it. This change is made on the DNS server, not on the
@@ -303,10 +328,27 @@ the [Glossary](#glossary) at the end of this guide._
    - Confirm that DNS traffic on port 53 from the nodes to the DNS servers is not
      blocked by a firewall.
 
-5. If the cluster intentionally has no direct outbound name resolution and uses a
-   proxy for all outbound traffic, configure the WinHTTP proxy on each node. When a
-   proxy is present, this check self-skips and reports success. Only do this if a
-   proxy is genuinely part of the design.
+6. If the cluster intentionally has no direct outbound name resolution and uses a
+   proxy for all outbound traffic, the node needs the WinHTTP proxy from the deployment
+   design. When a proxy is present, this check self-skips and reports success. Record
+   the node's current proxy setting first:
+
+   ```powershell
+   netsh winhttp show proxy
+   ```
+
+7. **Stop here and confirm.** A missing proxy does not cause this failure, and adding a
+   proxy only makes this check skip, so it hides a DNS problem rather than fixing it.
+   Configure a proxy only when the deployment design specifies one and this node is
+   missing it, and confirm the proxy address and bypass list with the platform owner
+   first. Otherwise, fix DNS with items 2 to 5.
+
+   **Changes:** configuring the proxy sets the node's WinHTTP proxy, a setting chosen at
+   deployment. All outbound web traffic from the node, including Azure Arc and update
+   traffic, then goes through the proxy.
+
+   When it is done, the item 6 command lists the proxy server and bypass list from the
+   deployment design instead of `Direct access (no proxy server).`
 
 Re-pointing a node's DNS client is a [LOW RISK] change: it is per-node, immediate, and
 reversible by restoring the previous servers. Changing an upstream DNS server is a
