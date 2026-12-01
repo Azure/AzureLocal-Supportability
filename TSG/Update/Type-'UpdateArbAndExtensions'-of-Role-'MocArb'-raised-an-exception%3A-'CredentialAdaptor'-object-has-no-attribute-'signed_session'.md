@@ -190,8 +190,7 @@ $azcliMsi = $null
 if ($azcliNuget) { $azcliMsi = Get-ChildItem -Path (Join-Path $azcliNuget.FullName 'content') -Filter 'azure-cli-*.msi' -File -ErrorAction SilentlyContinue | Select-Object -First 1 }
 if (-not $azcliMsi) {
     Write-Host 'Stop: no Azure CLI msi was found in C:\NugetStore. Contact Microsoft support.'
-}
-elseif ($azcliMsi.Name -match '^azure-cli-(\d+\.\d+\.\d+)\.msi$') {
+} elseif ($azcliMsi.Name -match '^azure-cli-(\d+\.\d+\.\d+)\.msi$') {
     $version = $Matches[1]
     $signature = Get-AuthenticodeSignature -LiteralPath $azcliMsi.FullName
     if ($signature.Status -ne 'Valid') {
@@ -203,8 +202,7 @@ elseif ($azcliMsi.Name -match '^azure-cli-(\d+\.\d+\.\d+)\.msi$') {
         Write-Host "Supported Az CLI version: $azSupportedVersion"
         Write-Host "msi: $azcliPath"
     }
-}
-else {
+} else {
     Write-Host "Stop: $($azcliMsi.Name) is not a 32-bit Azure CLI msi. This release does not ship the Az CLI that this article restores; contact Microsoft support."
 }
 ```
@@ -284,21 +282,18 @@ msi: C:\NugetStore\Microsoft.AzureStack.AzureCLI.2.67.0.1\content\azure-cli-2.67
 
 ```Powershell
 $NewPath = @('C:\Program Files (x86)\Microsoft SDKs\Azure\CLI2\wbin', 'C:\Program Files\Microsoft SDKs\Azure\CLI2\wbin') | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'az.cmd') } | Select-Object -First 1 # Az CLI path
-if (-not $NewPath) { Write-Host 'Stop: az.cmd was not found in the Azure CLI folders. Check the result of step 5.' }
-else { Write-Host "Az CLI path: $NewPath" }
+if (-not $NewPath) { Write-Host 'Stop: az.cmd was not found in the Azure CLI folders. Check the result of step 5.' } else { Write-Host "Az CLI path: $NewPath" }
 ```
 - Add to Environment Variable at Machine level. **Changes:** if the folder is missing from the machine `PATH` of this node, adds it, so that new sessions on this node find az.
 ```Powershell
 $path = [Environment]::GetEnvironmentVariable('PATH', 'Machine')
 if (-not $NewPath) {
     Write-Host 'Stop: $NewPath is empty. Run the previous block first.'
-}
-elseif ( -not( $path -like "*$NewPath*") ) {
+} elseif ( -not( $path -like "*$NewPath*") ) {
     $path += ";$NewPath;"
     [Environment]::SetEnvironmentVariable('PATH', $path, 'Machine')
     Write-Host "Path [$NewPath] set to Machine level environment Path variable" -Verbose
-}
-else {
+} else {
     Write-Host "Path [$NewPath] already set at Machine Level" -Verbose
 }
 ```
@@ -308,13 +303,11 @@ else {
 $path = [Environment]::GetEnvironmentVariable('PATH', 'Process')
 if (-not $NewPath) {
     Write-Host 'Stop: $NewPath is empty. Run the first block of this step first.'
-}
-elseif ( -not( $path -like "*$NewPath*") ) {
+} elseif ( -not( $path -like "*$NewPath*") ) {
     $path += ";$NewPath;"
     [Environment]::SetEnvironmentVariable('PATH', $path, 'Process')
     Write-Host "Path [$NewPath] set to Process level environment Path variable" -Verbose
-}
-else {
+} else {
     Write-Host "Path [$NewPath] already set at Process Level" -Verbose
 }
 ```
