@@ -66,7 +66,9 @@ Invoke-Command -ComputerName $servers -ScriptBlock {
 
 ## Check for pending .NET uninstall entries
 
-When removal of a previous .NET version is deferred until the next administrator sign-in, the .NET installer writes an uninstall command to the RunOnce registry key. For more information, see [Choose when previous versions are removed](https://learn.microsoft.com/dotnet/core/install/windows#choose-when-previous-versions-are-removed). The command runs the cached installer of the version it removes, so the installer's file name shows which version that is.
+When removal of a previous .NET version is deferred until the next administrator sign-in, the .NET installer writes an uninstall command to the RunOnce registry key. For more information, see [Choose when previous versions are removed](https://learn.microsoft.com/dotnet/core/install/windows#choose-when-previous-versions-are-removed). The command runs the cached installer of the version it removes, so the installer's file name shows which product, version and architecture that is.
+
+The check compares that version with the runtime inventory for the same architecture: `%ProgramFiles%\dotnet` for x64 installers and `%ProgramFiles(x86)%\dotnet` for x86 installers. It labels an entry `OK` only when it finds a strictly newer installed version of every runtime that the installer removes. Anything it can't prove is labeled `REVIEW`.
 
 Run this check from elevated Windows PowerShell. Replace the example names with your nodes. It reads the registry and changes nothing.
 
@@ -79,10 +81,19 @@ $pendingDotNetCheck = {
         'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce',
         'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce'
     )
-    $sharedFolders = @{
-        'dotnet-runtime'         = 'Microsoft.NETCore.App'
-        'aspnetcore-runtime'     = 'Microsoft.AspNetCore.App'
-        'windowsdesktop-runtime' = 'Microsoft.WindowsDesktop.App'
+    # Shared frameworks that each installer type puts in the runtime inventory.
+    $frameworks = @{
+        'dotnet-runtime'         = @('Microsoft.NETCore.App')
+        'aspnetcore-runtime'     = @('Microsoft.AspNetCore.App')
+        'windowsdesktop-runtime' = @('Microsoft.WindowsDesktop.App')
+        'dotnet-hosting'         = @('Microsoft.NETCore.App', 'Microsoft.AspNetCore.App')
+    }
+    # Inventory root for each installer architecture. Only x64 machines are covered.
+    $roots = @{}
+    $nativeArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    if ($nativeArch -eq 'AMD64') {
+        $roots['x64'] = Join-Path $env:ProgramW6432 'dotnet'
+        if (${env:ProgramFiles(x86)}) { $roots['x86'] = Join-Path ${env:ProgramFiles(x86)} 'dotnet' }
     }
     $found = 0
     $removed = 0
@@ -94,25 +105,56 @@ $pendingDotNetCheck = {
             if ($command -notmatch '(?i)dotnet|aspnetcore|windowsdesktop|\.NET|Package Cache') { continue }
             $found++
             $result = 'REVIEW: not a recognized .NET runtime uninstall; do not process RunOnce until it is identified'
-            if ($command -match '(?i)(dotnet-runtime|aspnetcore-runtime|windowsdesktop-runtime|dotnet-sdk|dotnet-hosting)-(\d+)\.(\d+)\.(\d+)') {
+            if ($command -match '(?i)(dotnet-runtime|aspnetcore-runtime|windowsdesktop-runtime|dotnet-hosting|dotnet-sdk)-(\d+)\.(\d+)\.(\d+)(-win-([a-z0-9]+))?') {
                 $family = $Matches[1].ToLowerInvariant()
                 $version = [version]"$($Matches[2]).$($Matches[3]).$($Matches[4])"
-                $newest = $null
-                if ($sharedFolders.ContainsKey($family)) {
-                    $path = Join-Path $env:ProgramW6432 "dotnet\shared\$($sharedFolders[$family])"
-                    if (Test-Path -LiteralPath $path) {
-                        $newest = Get-ChildItem -LiteralPath $path -Directory |
-                            ForEach-Object { $v = $null; if ([version]::TryParse($_.Name, [ref]$v)) { $v } } |
-                            Where-Object { $_ -and $_.Major -eq $version.Major -and $_.Minor -eq $version.Minor } |
-                            Sort-Object -Descending | Select-Object -First 1
+                $arch = "$($Matches[6])".ToLowerInvariant()
+                # The hosting bundle installs both runtimes for x64 and, by default, for x86.
+                $archs = @($arch)
+                if ($family -eq 'dotnet-hosting') { $archs = @('x64', 'x86') }
+                $line = "$($version.Major).$($version.Minor)"
+                $newestSame = @()
+                $notNewer = @()
+                $uncovered = @()
+                $newerFound = @()
+                if ($family -ne 'dotnet-sdk') {
+                    foreach ($a in $archs) {
+                        if (-not $roots.ContainsKey($a)) { $uncovered += $(if ($a) { $a } else { 'none in file name' }); continue }
+                        foreach ($fw in $frameworks[$family]) {
+                            $path = Join-Path $roots[$a] "shared\$fw"
+                            $installed = @()
+                            if (Test-Path -LiteralPath $path) {
+                                $installed = @(Get-ChildItem -LiteralPath $path -Directory |
+                                    ForEach-Object { $v = $null; if ([version]::TryParse($_.Name, [ref]$v)) { $v } } |
+                                    Where-Object { $_ -and $_.Major -eq $version.Major -and $_.Minor -eq $version.Minor })
+                            }
+                            # The hosting bundle skips x86 when installed with OPT_NO_X86, so an empty x86 inventory is not checked.
+                            if ($family -eq 'dotnet-hosting' -and $a -eq 'x86' -and $installed.Count -eq 0) { continue }
+                            $newest = $installed | Sort-Object -Descending | Select-Object -First 1
+                            if ($newest -and $newest -gt $version) {
+                                $newerFound += "$fw $newest ($a)"
+                            } elseif ($newest -and $newest -eq $version) {
+                                $newestSame += "$fw ($a)"
+                            } else {
+                                $notNewer += "$fw ($a)"
+                            }
+                        }
                     }
                 }
-                if ($version.Major -eq 10 -and $version.Minor -eq 0 -and $version.Build -le 10) {
+                if ($family -ne 'dotnet-sdk' -and $version.Major -eq 10 -and $version.Minor -eq 0 -and $version.Build -le 10) {
                     $result = 'STOP: runs a .NET 10 installer at 10.0.10 or earlier'
-                } elseif ($newest -and $version -eq $newest) {
-                    $result = "STOP: removes $version, the newest installed $($sharedFolders[$family]) $($version.Major).$($version.Minor)"
+                } elseif ($newestSame.Count -gt 0) {
+                    $result = "STOP: removes $version, the newest installed $($newestSame -join ', ')"
+                } elseif ($family -eq 'dotnet-sdk') {
+                    $result = 'REVIEW: SDK uninstall; the check does not compare SDK versions'
+                } elseif ($uncovered.Count -gt 0) {
+                    $result = "REVIEW: installer architecture not covered by the check ($($uncovered -join ', '))"
+                } elseif ($notNewer.Count -gt 0) {
+                    $result = "REVIEW: no newer $line version installed for $($notNewer -join ', ')"
+                } elseif ($family -eq 'dotnet-hosting') {
+                    $result = 'REVIEW: hosting bundle; it also removes the ASP.NET Core Module for IIS, which the check cannot confirm is replaced'
                 } else {
-                    $result = "OK: removes older version $version"
+                    $result = "OK: removes older version $version; newer installed: $($newerFound -join ', ')"
                 }
             }
             if ($RemoveStop -and $result -like 'STOP*') {
@@ -146,9 +188,9 @@ Act on the result for each node:
 | Result | What it means | What to do |
 | --- | --- | --- |
 | `No pending .NET uninstall entries` | Nothing is waiting for an administrator sign-in. Options 1 and 2 don't remove any .NET version on this node. | Leave the older version in place, or follow [Option 3](#option-3-delete-net-folders-last-resort). |
-| `OK` only | Each entry removes an older version with an installer that isn't affected by the known issue. | Continue with Option 1 or Option 2. |
-| `STOP` | The entry runs an affected .NET 10 installer, or it would remove the newest installed .NET 10 version. | Don't sign in to the node, don't process RunOnce, and don't delete folders. Remove the `STOP` entries as described next, then run the check again. If an older .NET 10 version that you want removed is still installed, contact Microsoft Support. |
-| `REVIEW` | A .NET-related entry that the check can't classify. | Don't process RunOnce on this node until you identify the entry. If you can't identify it, contact Microsoft Support. |
+| `OK` only | Each entry removes an older version with an installer that isn't affected by the known issue, and a newer version of the same runtime and architecture is installed. | Continue with Option 1 or Option 2. |
+| `STOP` | The entry runs an affected .NET 10 installer, or it would remove the newest installed version of a runtime for that architecture. | Don't sign in to the node, don't process RunOnce, and don't delete folders. Remove the `STOP` entries as described next, then run the check again. If an older .NET 10 version that you want removed is still installed, contact Microsoft Support. |
+| `REVIEW` | The check can't show that the entry is safe. For example: no newer version of that runtime and architecture is installed; the installer is for an architecture the check doesn't cover, such as Arm64; it's a .NET SDK installer; or it's an ASP.NET Core Hosting Bundle, which also installs the ASP.NET Core Module for Internet Information Services (IIS). | Don't process RunOnce on this node until you confirm that the entry is safe to run, for example that a newer version of what it removes is installed. If you can't confirm it, contact Microsoft Support. |
 
 If the check can't reach a node, the result says nothing about that node. Resolve the error and run the check again.
 
