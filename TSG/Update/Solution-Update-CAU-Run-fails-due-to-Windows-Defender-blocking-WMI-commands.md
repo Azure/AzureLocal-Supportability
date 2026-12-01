@@ -1,19 +1,70 @@
+<!-- tsg-metadata
+{
+  "schema": "azure-local-supportability/tsg-metadata/v2",
+  "document_type": "troubleshoot",
+  "products": ["Azure Local"],
+  "detector": {
+    "type": "eventlog",
+    "signal": "Microsoft-Windows-Windows Defender/Operational event ID 1121 for rule ID D1E49AAC-8F56-4280-B9BA-993A6D77406C"
+  }
+}
+-->
+
 # Solution Update CAU Run fails due to Windows Defender blocking WMI commands
+
+## Table of contents
+
+- [Overview](#overview)
+- [Symptoms](#symptoms)
+- [Where this failure appears](#where-this-failure-appears)
+- [Issue Validation](#issue-validation)
+- [Cause](#cause)
+- [Mitigation Details](#mitigation-details)
+  - [Version 2609 and earlier](#version-2609-and-earlier)
+  - [Version 2610 and later](#version-2610-and-later)
+- [Other symptoms observed](#other-symptoms-observed)
 
 ## Overview
 
 If the Windows Defender attack surface reduction rule **Block Process Creations originating from PSExec & WMI commands** is configured to Block, the Azure Local Solution Update will fail to run.
 
+The rule stops Cluster-Aware Updating (CAU) from starting the update installer on a node, so that node fails to update and the update stops. It's a Defender setting, not a hardware problem. The Azure Local administrator runs the checks in this article. The fix changes the rule on the nodes, so agree it with your security team first. On version 2610 and later, the owner of the policy that sets the rule, for example in Group Policy, makes the change. Allow up to 90 minutes after the change reaches the nodes before you check them again.
+
+In short:
+
+1. On the node that the error names, look for Defender event ID 1121 for this rule, as described in [Issue Validation](#issue-validation).
+2. Find your Azure Local version and follow its steps in [Mitigation Details](#mitigation-details).
+3. When no node shows the rule in Block mode, resume the update.
+
 ## Symptoms
 
 Azure Local Solution Update fails in CAU.  The error reported is:
 
-CAU Run failed. The latest cluster update status is ‘Failed’. The overall FullyQualifiedErrorId is ‘MaxFailedNodesExceeded’. The node ‘NODENAME’ failed to update.
+```text
+CAU Run failed. The latest cluster update status is 'Failed'. The overall FullyQualifiedErrorId is 'MaxFailedNodesExceeded'. The node 'NODENAME' failed to update.
+```
+
+In the Azure portal, **Azure Update Manager** > **History** lists the update as **Failed to update**. Open the update and select **View details** on the error to see this message. The message can continue with more detail from the node. The node that it names is the first one to check in [Issue Validation](#issue-validation).
+
+## Where this failure appears
+
+| Surface | Status | Evidence |
+| --- | --- | --- |
+| PowerShell on an Azure Local node | shown | The command in [Issue Validation](#issue-validation) returns event ID 1121 with rule ID `D1E49AAC-8F56-4280-B9BA-993A6D77406C`. The check in step 1 of [Version 2610 and later](#version-2610-and-later) shows `Block (1)` in the RuleAction field for each affected node. |
+| Azure portal | shown | **Azure Update Manager** > **History** lists the update as **Failed to update**, and **View details** on the error shows the message from [Symptoms](#symptoms). |
+| Windows event logs | shown | Event Viewer > Applications and Services Logs > Microsoft > Windows > Windows Defender > Operational, event ID 1121 (Warning) on the node that failed to update, with `ID: D1E49AAC-8F56-4280-B9BA-993A6D77406C`, `Process Name: C:\Windows\System32\wbem\WmiPrvSE.exe`, and a `Target Commandline` that runs `InstallMsuFiles.ps1`. In Audit mode, the same rule logs event ID 1122 instead. |
+| Cluster logs (`Get-ClusterLog`) | absent | Not characterized. |
+| Windows Failover Cluster Manager | absent | Not characterized. |
+| Windows Admin Center (standalone host) | absent | Not characterized. |
+| Windows Admin Center in the Azure portal | absent | Not characterized. |
+| Component / tool log files | shown | On the node that failed to update, `C:\Windows\System32\LogFiles\ClusterUpdate\CauWmi<date>.log` records `Failed to create process` with `Error: 5`. `C:\Windows\Logs\DISM\dism.log` can record `hr:0x80070005`. The CAU debug trace, which `Save-CauDebugTrace` saves to a zip file, records `Fail to launch installer. Error code: 0x80070005`. See [Other symptoms observed](#other-symptoms-observed). |
+
+`absent` marks a surface that isn't characterized. It isn't proof that the failure doesn't appear there.
 
 ## Issue Validation
 To confirm the scenario that you are encountering is the issue documented in this article, confirm you are seeing the following behavior(s):
 
-Check the Microsoft-Windows-Windows Defender/Operational event log for any event ID 1121 like below to see if a Defender rule is blocking a WmiPrvSE.exe process from CAU in the Azure Local Solution Update process.
+Check the Microsoft-Windows-Windows Defender/Operational event log for any event ID 1121 like below to see if a Defender rule is blocking a WmiPrvSE.exe process from CAU in the Azure Local Solution Update process. Check it on the node that the error in [Symptoms](#symptoms) names.
 
 Date Time  Microsoft-Windows-Windows Defender  Warning      1121  nodename.contoso.com  (pid:4284 - tid:15748)  
 Microsoft Defender Exploit Guard has blocked an operation that is not allowed by your IT administrator.  
@@ -36,8 +87,24 @@ You can use this Powershell command to check:
 Get-WinEvent -LogName "Microsoft-Windows-Windows Defender/Operational" -FilterXPath "*[System[(EventID=1121)]]" -MaxEvents 5 | Format-List
 ```
 
+The command only reads the log. Read the result like this:
+
+- **An event shows `ID: D1E49AAC-8F56-4280-B9BA-993A6D77406C`, `Process Name: C:\Windows\System32\wbem\WmiPrvSE.exe`, and a `Target Commandline` that runs `InstallMsuFiles.ps1`:** Defender blocked the update installer on this node. This is the issue in this article. Continue with [Mitigation Details](#mitigation-details).
+- **The events show only other rule IDs:** Defender logs event ID 1121 for every attack surface reduction rule that blocks something, so these events are for other rules. The command lists only the five newest events, so a larger `-MaxEvents` value also lists older ones.
+- **`No events were found that match the specified selection criteria.`:** No attack surface reduction rule has blocked anything on this node since the oldest event in the log. The log overwrites its oldest events when it's full, so this result rules out the issue only if the log still goes back to the failed update attempt. Check that with the next command.
+
+To see how far back the log goes, run this command on the same node. It prints the time of the oldest event in the log:
+
+```powershell
+(Get-WinEvent -LogName "Microsoft-Windows-Windows Defender/Operational" -MaxEvents 1 -Oldest).TimeCreated
+```
+
+If the oldest event is older than the failed update attempt, this issue didn't cause the failure. Search for the full error message as described in [Troubleshoot solution updates for Azure Local](https://learn.microsoft.com/azure/azure-local/update/update-troubleshooting-23h2#searching-for-known-issues-in-github). If the oldest event is newer, the log no longer covers the failure. Read the rule on every node with the check in step 1 of [Version 2610 and later](#version-2610-and-later) instead. It only reads settings, and it also runs on version 2609 and earlier. A node that shows `Block (1)` blocks the update installer.
+
 ## Cause
 A Windows Defender attack surface reduction rule named: **Block Process Creations originating from PSExec & WMI commands** has been enabled and set to Block (value 1).  It has a rule ID: D1E49AAC-8F56-4280-B9BA-993A6D77406C .
+
+CAU starts the update installer on each node through Windows Management Instrumentation (WMI): the WMI provider host, WmiPrvSE.exe, creates a PowerShell process that runs `InstallMsuFiles.ps1`. In Block mode, the rule stops that process from being created, so the installer never starts and the node fails to update. The CAU logs record this as access denied, error 5 (`0x80070005`), as shown in [Other symptoms observed](#other-symptoms-observed).
 
 The [Azure Local security baseline default](https://learn.microsoft.com/azure/azure-local/manage/manage-secure-baseline#view-and-download-security-settings) is Audit (value 2) for this rule.
 
@@ -54,20 +121,34 @@ Get-SolutionUpdateEnvironment | Format-Table State, CurrentVersion
 - Version 2609 and earlier: follow [Version 2609 and earlier](#version-2609-and-earlier).
 - Version 2610 and later: follow [Version 2610 and later](#version-2610-and-later).
 
+Both paths end when you resume the update. A resumed update continues like any solution update and updates one machine at a time, so plan it for your usual update window.
+
 ### Version 2609 and earlier
 
 1. On every node in the cluster, modify the rule from block (value 1) to audit (value 2) to prevent it from blocking Azure Local Solution Update installer with this powershell command. The command changes only the node you run it on, and the CAU run installs updates on every node, so any node you skip still blocks the installer:
 
-```
+```powershell
 Set-OSConfigDesiredConfiguration -Scenario Defender/Antivirus -Setting ASRBlockProcessCreationFromPSExecAndWMICommands -Value "2"
 ```
+
+The command prints a line such as `Processed 1 out of 1 settings.`, and it can also recommend a restart. Don't restart the node for that recommendation outside a maintenance window; step 3 checks the result. If the command reports a conflict, or asks you to confirm that it removes something, answer No and contact Microsoft Support.
+
+**Changes:** Sets this rule to Audit (value 2), the Azure Local security baseline default, on the node where you run it. Defender then logs process creation from PSExec and WMI commands on that node as event ID 1122 instead of blocking it.
+
+> [!WARNING]
+> This changes a security setting: on each node where you run it, Defender stops blocking process creation from PSExec and WMI commands and only logs it. Agree the change with your security team first. Putting the rule back to Block makes the update fail again.
+
 2. There are other places that this rule can be enabled, such as [Group policy (GP)](https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#group-policy "https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#group-policy"), [Mobile Device Management (MDM)](https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#mdm "https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#mdm"), and [Microsoft Configuration Manager](https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#microsoft-configuration-manager "https://learn.microsoft.com/defender-endpoint/enable-attack-surface-reduction#microsoft-configuration-manager").  You may need to explore these configurations and modify the rule there as well to avoid them overwriting the Azure Local security baseline setting configured in step 1.
+
+3. After you change every node, and any source from step 2, run the check in step 1 of [Version 2610 and later](#version-2610-and-later). It only reads settings, and it also runs on these versions. Confirm that no node shows `Block (1)` and that GroupPolicy doesn't name a GPO that sets `1`. `Audit (2)` is the expected value; `Not configured` doesn't block the installer either. You can then [resume the update](https://learn.microsoft.com/azure/azure-local/update/update-via-powershell-23h2#step-7-resume-the-update-if-needed).
+
+    If a node still shows `Block (1)`, or GroupPolicy names a GPO that sets `1`, stop and don't resume the update. A source from step 2 still sets Block on that node. If no such source applies to the node, contact Microsoft Support with the output of the check.
 
 ### Version 2610 and later
 
 Starting with version 2610, this rule is one of the [settings you can't customize](https://learn.microsoft.com/azure/azure-local/manage/manage-secure-baseline#settings-you-cant-customize). `Set-AzsSecurity` rejects a new value for it, and on versions 2610 and 2611 it also refuses to reset it with `-Default`. Changing it any other way, including with `Set-OSConfigDesiredConfiguration`, Group Policy or the registry, isn't supported. The baseline value is Audit (value 2), so a node that has the rule in Block mode got that value from a source outside Azure Local, such as Group Policy, Mobile Device Management (MDM), Microsoft Defender for Endpoint or Microsoft Configuration Manager.
 
-1. Check the rule on every node: the value Defender applies, whether drift control is on, and whether a Group Policy object (GPO) sets the rule. Run this from one node. It only reads settings:
+1. Check the rule on every node: the value Defender applies, whether [drift control](https://learn.microsoft.com/azure/azure-local/concepts/security-features) is on, and whether a Group Policy object (GPO) sets the rule. Run this from one node. It only reads settings:
 
 ```powershell
 $ruleId = 'd1e49aac-8f56-4280-b9ba-993a6d77406c'
@@ -118,6 +199,22 @@ Invoke-Command -ComputerName $nodes -ArgumentList $ruleId -ScriptBlock {
 } | Select-Object Node, RuleAction, DriftControl, GroupPolicy | Format-List
 ```
 
+The command prints one entry for each node, for example:
+
+```text
+Node         : NODE01
+RuleAction   : Block (1)
+DriftControl : True
+GroupPolicy  : Contoso Server Policy: 1
+
+Node         : NODE02
+RuleAction   : Audit (2)
+DriftControl : True
+GroupPolicy  : None
+```
+
+Check that every node is listed. If `Invoke-Command` can't connect to a node, it shows an error for that node and still checks the others. Fix the connection and run the command again before you continue.
+
 Read the result like this:
 
 - **RuleAction** is the value Defender applies on the node now. **GroupPolicy** names the GPO that sets this rule on the node and the value it sets, for example `Default Domain Policy: 1`; `None` means no GPO sets it. Settings from MDM, Microsoft Defender for Endpoint and Configuration Manager don't appear in this field, so check those in their own consoles. `Unknown` in either field means the check couldn't read that value on the node; RuleAction is still valid.
@@ -157,12 +254,18 @@ You can enable attack surface reduction rules by using any of the following meth
 **Note:**  It is not necessary to confirm these other symptoms if you have already confirmed the presence of Microsoft-Windows-Windows Defender event ID 1121 with rule ID: D1E49AAC-8F56-4280-B9BA-993A6D77406C blocking InstallMsuFiles.ps1.  These symptoms are provided here to lead you to check for the Microsoft-Windows-Windows Defender event ID 1121 as the cause of the issue.
 
 ### 0x80070005 (access denied) errors in CAU debug trace
-```
-[0] 85F4.6FEC::<date><time> : [<date><time>] [ 6]: Fail to launch installer. Error code: 0x80070005
-[0] 85F4.6FEC::<date><time> : [<date><time>] [ 6]: Failed to run a hotfix installer. Message: Cannot start hotfix installer on cluster node NODENAME. Program path: %systemroot%\System32\WindowsPowerShell\v1.0\powershell.exe. Parameters: -File $update$. Update path: \\localhost\C$\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\CloudMedia\Platform\CAUHotfix_All\InstallMsuFiles.ps1. Error code: 0x80070005., ErrorCode: 0x80070005.
+
+To collect the CAU debug trace, run [`Save-CauDebugTrace`](https://learn.microsoft.com/powershell/module/clusterawareupdating/save-caudebugtrace) on a node with `-FilePath` set to the zip file to create.
+
+```text
+[0] 85F4.6FEC::<date><time> : [<date><time>] [ 6]: Fail to launch installer. Error code: 0x80070005
+[0] 85F4.6FEC::<date><time> : [<date><time>] [ 6]: Failed to run a hotfix installer. Message: Cannot start hotfix installer on cluster node NODENAME. Program path: %systemroot%\System32\WindowsPowerShell\v1.0\powershell.exe. Parameters: -File $update$. Update path: \\localhost\C$\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\CloudMedia\Platform\CAUHotfix_All\InstallMsuFiles.ps1. Error code: 0x80070005., ErrorCode: 0x80070005.
 ```
 
 ### 0x80070005 (access denied) errors in CauWmi.log
+
+Each node writes this log to `C:\Windows\System32\LogFiles\ClusterUpdate`, with the date in the file name, for example `CauWmi<date>.log`.
+
 ```
 [<date><time> 1aa4] +++++ CauRunUpdateInstallerOperation::RunUpdateInstaller 
 [<date><time> 1aa4] +++++ CauOperation::MarkInstall 
