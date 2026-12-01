@@ -68,9 +68,9 @@ Invoke-Command -ComputerName $servers -ScriptBlock {
 
 ## Check for pending .NET uninstall entries
 
-When removal of a previous .NET version is deferred until the next administrator sign-in, the .NET installer writes an uninstall command to the RunOnce registry key. For more information, see [Choose when previous versions are removed](https://learn.microsoft.com/dotnet/core/install/windows#choose-when-previous-versions-are-removed). The command runs the cached installer of the version it removes, so the installer's file name shows which product, version and architecture that is.
+When removal of a previous .NET version is deferred until the next administrator sign-in, the .NET installer writes an uninstall command to the RunOnce registry key. For more information, see [Choose when previous versions are removed](https://learn.microsoft.com/dotnet/core/install/windows#choose-when-previous-versions-are-removed). The command runs the cached installer of the version it removes with `/uninstall`, so the installer's file name shows which product, version and architecture that is.
 
-The check compares that version with the runtime inventory for the same architecture: `%ProgramFiles%\dotnet` for x64 installers and `%ProgramFiles(x86)%\dotnet` for x86 installers. It labels an entry `OK` only when it finds a strictly newer installed version of every runtime that the installer removes. Anything it can't prove is labeled `REVIEW`.
+The check compares that version with the runtime inventory for the same architecture: `%ProgramFiles%\dotnet` for x64 installers and `%ProgramFiles(x86)%\dotnet` for x86 installers. It labels an entry `OK` only when the command uninstalls a runtime of .NET 10 or earlier and the check finds a strictly newer installed version of every runtime that the installer removes. Anything it can't prove is labeled `REVIEW`.
 
 Run this check from elevated Windows PowerShell. Replace the example names with your nodes. It reads the registry and changes nothing.
 
@@ -87,7 +87,7 @@ $pendingDotNetCheck = {
     $frameworks = @{
         'dotnet-runtime'         = @('Microsoft.NETCore.App')
         'aspnetcore-runtime'     = @('Microsoft.AspNetCore.App')
-        'windowsdesktop-runtime' = @('Microsoft.WindowsDesktop.App')
+        'windowsdesktop-runtime' = @('Microsoft.NETCore.App', 'Microsoft.WindowsDesktop.App')
         'dotnet-hosting'         = @('Microsoft.NETCore.App', 'Microsoft.AspNetCore.App')
     }
     # Inventory root for each installer architecture. Only x64 machines are covered.
@@ -106,8 +106,9 @@ $pendingDotNetCheck = {
             $command = [string]$item.GetValue($name)
             if ($command -notmatch '(?i)dotnet|aspnetcore|windowsdesktop|\.NET|Package Cache') { continue }
             $found++
+            $isUninstall = $command -match '(?i)(^|\s)[/-]uninstall(\s|$)'
             $result = 'REVIEW: not a recognized .NET runtime uninstall; do not process RunOnce until it is identified'
-            if ($command -match '(?i)(dotnet-runtime|aspnetcore-runtime|windowsdesktop-runtime|dotnet-hosting|dotnet-sdk)-(\d+)\.(\d+)\.(\d+)(-win-([a-z0-9]+))?') {
+            if ($isUninstall -and $command -match '(?i)(dotnet-runtime|aspnetcore-runtime|windowsdesktop-runtime|dotnet-hosting|dotnet-sdk)-(\d+)\.(\d+)\.(\d+)(-win-([a-z0-9]+))?') {
                 $family = $Matches[1].ToLowerInvariant()
                 $version = [version]"$($Matches[2]).$($Matches[3]).$($Matches[4])"
                 $arch = "$($Matches[6])".ToLowerInvariant()
@@ -149,6 +150,8 @@ $pendingDotNetCheck = {
                     $result = "STOP: removes $version, the newest installed $($newestSame -join ', ')"
                 } elseif ($family -eq 'dotnet-sdk') {
                     $result = 'REVIEW: SDK uninstall; the check does not compare SDK versions'
+                } elseif ($version.Major -gt 10) {
+                    $result = "REVIEW: .NET $($version.Major) installer; the check can't confirm that it is free of the known issue"
                 } elseif ($uncovered.Count -gt 0) {
                     $result = "REVIEW: installer architecture not covered by the check ($($uncovered -join ', '))"
                 } elseif ($notNewer.Count -gt 0) {
@@ -190,9 +193,9 @@ Act on the result for each node:
 | Result | What it means | What to do |
 | --- | --- | --- |
 | `No pending .NET uninstall entries` | Nothing is waiting for an administrator sign-in. Options 1 and 2 don't remove any .NET version on this node. | Leave the older version in place, or follow [Option 3](#option-3-delete-net-folders-last-resort). |
-| `OK` only | Each entry removes an older version with an installer that isn't affected by the known issue, and a newer version of the same runtime and architecture is installed. | Continue with Option 1 or Option 2. |
+| `OK` only | Each entry uninstalls an older version of .NET 10 or earlier with an installer that isn't affected by the known issue, and a newer version of each runtime it removes is installed for the same architecture. | Continue with Option 1 or Option 2. |
 | `STOP` | The entry runs an affected .NET 10 installer, or it would remove the newest installed version of a runtime for that architecture. | Don't sign in to the node, don't process RunOnce, and don't delete folders. Remove the `STOP` entries as described next, then run the check again. If an older .NET 10 version that you want removed is still installed, contact Microsoft Support. |
-| `REVIEW` | The check can't show that the entry is safe. For example: no newer version of that runtime and architecture is installed; the installer is for an architecture the check doesn't cover, such as Arm64; it's a .NET SDK installer; or it's an ASP.NET Core Hosting Bundle, which also installs the ASP.NET Core Module for Internet Information Services (IIS). | Don't process RunOnce on this node until you confirm that the entry is safe to run, for example that a newer version of what it removes is installed. If you can't confirm it, contact Microsoft Support. |
+| `REVIEW` | The check can't show that the entry is safe. For example: the command doesn't run a .NET installer with `/uninstall`; no newer version of that runtime and architecture is installed; the installer is for .NET 11 or later, or for an architecture the check doesn't cover, such as Arm64; it's a .NET SDK installer; or it's an ASP.NET Core Hosting Bundle, which also installs the ASP.NET Core Module for Internet Information Services (IIS). | Don't process RunOnce on this node until you confirm that the entry is safe to run, for example that a newer version of what it removes is installed. If you can't confirm it, contact Microsoft Support. |
 
 If the check can't reach a node, the result says nothing about that node. Resolve the error and run the check again.
 
@@ -218,6 +221,8 @@ Expected result: a `REMOVED, was STOP` line for each deleted value, the `OK` and
 1. Identify each affected Azure Local node.
 2. Run [Check for pending .NET uninstall entries](#check-for-pending-net-uninstall-entries) on those nodes. Continue only on nodes that report no `STOP` or `REVIEW` line.
 3. Sign in interactively to the node using an account that is a member of the local Administrators group.
+
+   **Changes:** the sign-in runs every pending RunOnce command on this node, including the .NET uninstall commands, which remove those .NET versions. Other nodes are not changed.
 4. Allow the pending RunOnce cleanup action to execute.
 5. Verify that the intended obsolete patch-version artifacts have been removed and required runtimes remain installed.
 6. Run the check again before anyone signs in to the node again. If it reports a `STOP` line, remove that entry as described in [Remove pending STOP entries](#remove-pending-stop-entries) before the next sign-in. A runtime inventory alone doesn't show this case, because the newest version stays installed until that next sign-in.
@@ -234,6 +239,8 @@ Run [Check for pending .NET uninstall entries](#check-for-pending-net-uninstall-
 > **Caution:** RunOnce processing is not limited to .NET cleanup. Other eligible pending RunOnce actions may also execute. User-specific actions run in the remote session's account context, which may differ from an interactive sign-in.
 >
 > Review pending actions and their impact before proceeding. Validate the procedure on one representative node before considering a wider rollout.
+
+**Changes:** runs every pending RunOnce command on each node in `$servers`, including the .NET uninstall commands, which remove those .NET versions. Nodes not in `$servers` are not changed.
 
 Replace the example names with your approved target nodes:
 
@@ -289,6 +296,11 @@ Do not:
 If there is uncertainty about a version or its dependencies, contact Microsoft Support before removing it.
 
 The script does not determine whether removal is safe. Complete the dependency and maintenance checks before enabling deletion.
+
+**Changes:** as written, nothing, because the `Remove-Item` line is commented out. With that line uncommented, it deletes the `$version` folder of each of the three shared runtimes on each node in `$servers` where the folder exists. Nodes not in `$servers` are not changed.
+
+> [!WARNING]
+> A deleted runtime folder can't be recovered from the node. To restore that version, reinstall it.
 
 ```powershell
 $version = "<Exact version you want to check. example: 10.0.15>"
