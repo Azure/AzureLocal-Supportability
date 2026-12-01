@@ -37,7 +37,7 @@ See example message above that you would see in Azure portal or action plan outp
 | Windows Failover Cluster Manager | not-evident | No role, resource, or node changes state, and no FailoverClustering critical, error, or warning event is raised, while a node is missing the .NET update. |
 | Windows Admin Center (standalone host) | absent | Not characterized. |
 | Windows Admin Center in the Azure portal | absent | Not characterized. |
-| Component / tool log files | not-evident | No log under `C:\CloudDeployment\Logs` or the `.AzStackHci` folders in the user profiles mentions a missing .NET update while no update is running. The logs of the failed update run were not checked. |
+| Component / tool log files | absent | Not characterized. The logs of a failed update run were not checked. |
 
 # Cause
 This validation failure can happen for a few reasons. The most common reason is that the CAU did not succeed and that one or more nodes do not have their .NET framework updates installed. When the .msu file is invoked on the node, it is invoked in a remote PowerShell command. When this command determines that the update is missing, it tries to invoke WU APIs, which fail by design when invoked in a remote context. For details, see [Windows Update Standalone Installer (WUSA) returns 0x5 ERROR_ACCESS_DENIED](https://learn.microsoft.com/troubleshoot/windows-server/installing-updates-features-roles/windows-update-standalone-installer-returns-error).
@@ -115,6 +115,23 @@ Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
 Every node must show the version of the KB named in your error message, or higher. A node that returned 3010 shows it only after its restart. Find the version in the table in [Additional notes](#additional-notes). On later releases, the version the update expects is also the `DotNetVersion` value in `C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\CloudMedia\Platform\OSImageRecipe.xml`, when that file exists.
 
 If any node shows a lower version or 0, don't resume: install the update on that node again, or contact Microsoft Support. When every node passes, resume the update.
+
+## If a workload has problems after the update
+
+Contact Microsoft Support before you remove the update: the solution update expects it, so the `ValidateDotNetUpdatesOnCluster` step fails again until it is installed.
+
+**Changes:** Removes the .NET rollup package from one node. The removal finishes when the node restarts.
+
+**Plan for:** A restart of the node, with the same suspend and resume procedure as above.
+
+On the affected node, list the .NET rollup packages, then remove the newest installed one by its `PackageName`:
+
+```powershell
+Get-WindowsPackage -Online | Where-Object PackageName -match "DotNetRollup" | Format-Table PackageName, PackageState
+Remove-WindowsPackage -Online -PackageName "<PackageName>" -NoRestart
+```
+
+Restart the node as described in [Restart a node after exit code 3010](#restart-a-node-after-exit-code-3010), then run the check again to confirm the version it reports.
 
 # Resuming the Solution update
 
