@@ -44,10 +44,10 @@ We have not validated that .NET 8 has the bug, but just in case, the steps inclu
 | --- | --- | --- |
 | PowerShell on an Azure Local node | shown | The [Diagnosis](#diagnosis) check prints `dotnet.exe is missing` or `Required .NET 10 runtime Microsoft.AspNetCore.App is missing` (or `Microsoft.NETCore.App`) under the node's name. On the node, `dotnet --list-runtimes` lists no `Microsoft.NETCore.App 10.0` or no `Microsoft.AspNetCore.App 10.0` line. |
 | Windows event logs | shown | Each time a service that needs the missing runtime tries to start, the .NET host writes an Error to the **Application** log on that node, with source `.NET Runtime` and Event ID **1023**. The message starts with `Description: A .NET application failed.`, names the service's executable on the `Application:` line, and says `You must install or update .NET to run this application.` Its `Framework:` line names the missing runtime and the version the service needs, such as `Framework: 'Microsoft.AspNetCore.App', version '10.0.0' (x64)`, and the message then lists the versions it found. The command after this table lists these events. Service Control Manager entries in the System log were not characterized. |
-| Windows Failover Cluster Manager | shown | Under **Roles**, the `Azure Stack HCI Orchestrator Service Cluster Group` role and its `Azure Stack HCI Orchestrator Service` resource show the same state that `Get-ClusterGroup` returns in the Diagnosis. The orchestrator service needs both .NET 10 runtimes, so it can't come online on a node that is missing one. The services of the `Azure Stack HCI Update Service`, `Azure Stack HCI Download Service` and `Azure Stack HCI Cloud Management` resources need both runtimes too, so their roles can fail the same way. An online role doesn't show that every node has the runtimes. |
+| Windows Failover Cluster Manager | shown | Under **Roles**, the `Azure Stack HCI Orchestrator Service Cluster Group` role and its `Azure Stack HCI Orchestrator Service` resource show the same state that `Get-ClusterGroup` returns in the Diagnosis. The orchestrator service needs both .NET 10 runtimes, so it can't come online on a node that is missing one. Other roles whose services run on .NET 10 can fail the same way. An online role doesn't show that every node has the runtimes. |
 | Component / tool log files | not-evident | The failing service writes nothing to its own log files, because the .NET host stops before the service's code runs. Logs of other components that call the service were not characterized. |
 | Azure portal | not-evident | The Azure Local instance and machine pages don't list a node's .NET runtimes, its services or its Application log, so they can't show which runtime is missing. An update or other operation that needs one of the services above can fail or stop making progress there without naming the runtime. Use the [Diagnosis](#diagnosis) on the nodes, or the **Events** and **Services** tools in Windows Admin Center in the Azure portal, to find the cause. |
-| Cluster logs (`Get-ClusterLog`) | shown | The cluster log records each state change of the cluster resources listed in the Failover Cluster Manager row, such as a resource that goes to `Failed` because its service can't start. It doesn't name the missing runtime, so use the event command after this table for the reason. `ECEAgent` is a node service, not a cluster resource, so the cluster log has no entry for it. |
+| Cluster logs (`Get-ClusterLog`) | shown | The cluster log records each state change of a cluster resource, such as the `Azure Stack HCI Orchestrator Service` resource going to `Failed` because its service can't start. It doesn't name the missing runtime, so use the event command after this table for the reason. `ECEAgent` is a node service, not a cluster resource, so the cluster log has no entry for it. |
 | Windows Admin Center (standalone host) | shown | In a connection to a node, the **Events** tool lists the Application log's `.NET Runtime` Event ID 1023 errors described in the event log row, and the **Services** tool shows the state of `ECEAgent` and the other services. Neither tool lists the installed .NET runtimes; use the Diagnosis for that. |
 | Windows Admin Center in the Azure portal | shown | Windows Admin Center in the Azure portal has the same **Events** and **Services** tools, with the same results as the standalone host. It needs the Windows Admin Center extension installed on the cluster. |
 
@@ -164,7 +164,7 @@ For .NET 8, you should only see that no .NET 8 runtime is installed: `dotnet --l
 
 The package-inspection and installer blocks run remotely on every node in `$impacted_nodes`; the diagnosis itself checks every cluster node and is read-only. Before running the installer block, review this candidate list and retain only nodes where `dotnet.exe` or a required .NET 10 runtime is reported missing. To do that, set the list to those nodes by name in the same PowerShell window, for example `$impacted_nodes = @('NODE02', 'NODE03')`. A stopped `ECEAgent` alone means the node could be impacted, not that the runtime is missing. The installer block runs on every node left in the list, so do not include candidates without confirmed runtime absence. Installing the runtime does not require a restart.
 
-`Get-ASArtifactPath` resolves the latest `Microsoft.DotNet10.Runtime.Installer` package. List its executable installers and confirm they are the expected package contents, such as `aspnetcore-runtime-10.0.15-win-x64.exe` and `dotnet-runtime-10.0.15-win-x64.exe`. On 2610, 2611 and 2701 the package is version 10.0.15. If the block prints an error or a warning instead of a list, stop and contact Microsoft Support.
+`Get-ASArtifactPath` resolves the latest `Microsoft.DotNet10.Runtime.Installer` package. List its executable installers and confirm they are the expected package contents, such as `aspnetcore-runtime-10.0.15-win-x64.exe` and `dotnet-runtime-10.0.15-win-x64.exe`. On 2610 and 2611 the package is version 10.0.15. If the block prints an error or a warning instead of a list, stop and contact Microsoft Support.
 
 For .NET 8 you would use the 'Microsoft.DotNet8.Runtime.Installer' package name.
 
@@ -221,14 +221,17 @@ Expected result: every installer exits with code `0`, and the block prints no wa
 
 Rerun the Diagnosis commands. Expected result: each node prints `No Issues found on node` and its name, and no line reports the HCI Orchestrator.
 
-If `ECEAgent` is stopped on a node or the orchestrator group is offline, start only that component.
+Also check every other service or cluster role that failed because of this issue, such as a service whose executable an event 1023 names on its `Application:` line, or a role that Failover Cluster Manager showed as failed. Each should now be running or online.
+
+If `ECEAgent` is stopped on a node, or the orchestrator group or another of those components isn't running or online, start only that component.
 
 **Changes:** starts the stopped service or cluster group. Nothing else changes.
 
 - `ECEAgent`: on the node where it's stopped, run `Start-Service -Name ECEAgent`.
 - HCI Orchestrator: run `Get-ClusterGroup "*HCI Orchestrator*" | Start-ClusterGroup`.
+- Another service or cluster role: run `Start-Service -Name '<service name>'` on its node, or `Start-ClusterGroup -Name '<role name>'`.
 
-Then rerun the Diagnosis. If you used the event check in [Where this failure appears](#where-this-failure-appears), run it again on each node where you started a service: it should list no event newer than the start. If it prints `READ_ERROR`, it couldn't read the log, and the start isn't confirmed. If a component still does not start, stop and contact Microsoft Support.
+Then rerun the Diagnosis. If you used the event check in [Where this failure appears](#where-this-failure-appears), run it again on each node where you started a service: it should list no event newer than the start. If it prints `READ_ERROR`, it couldn't read the log, and the start isn't confirmed. If a component still does not start, stop and contact Microsoft Support. When everything is running, retry the operation that first failed, such as the update. If it fails again, contact Microsoft Support.
 
 ## Escalation
 
