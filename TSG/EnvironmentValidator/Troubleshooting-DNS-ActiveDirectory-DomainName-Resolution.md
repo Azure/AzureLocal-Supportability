@@ -190,39 +190,40 @@ layout differs.
 
 ### 3. Identify the affected nodes
 
-Run across all nodes to see exactly which ones are failing and against which DNS
-server:
+The health-check result file is cluster-wide: every node reads the same file from the
+cluster shared volume, so the file alone doesn't show which node is failing now. Use
+Option A to see the failing result, then run the check's test on every node to see which
+nodes fail and against which DNS server. This step changes nothing:
 
 ```powershell
 Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
-    $base = 'C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\Updates\HealthCheck\System'
-    if (-not (Test-Path $base)) {
-        # Same fallback as Step 1 Option A: walk all ClusterStorage volumes.
-        $base = Get-ChildItem 'C:\ClusterStorage' -Directory -ErrorAction SilentlyContinue |
-            ForEach-Object { Join-Path $_.FullName 'Shares\SU1_Infrastructure_1\Updates\HealthCheck\System' } |
-            Where-Object { Test-Path $_ } | Select-Object -First 1
+    $adDomain = (Get-CimInstance Win32_ComputerSystem).Domain
+    $up = @(Get-NetAdapter | Where-Object Status -eq 'Up' | ForEach-Object InterfaceIndex)
+    $configured = @(Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -in $up -and $_.ServerAddresses })
+    if (-not $configured) {
+        return [pscustomobject]@{ Result = 'FAILING'; Adapter = ''; Server = ''; Detail = 'No DNS server configured on an up adapter' }
     }
-    $names = 'AzStackHci_DNS_ActiveDirectoryDomainName','AzStackHci_DNS_Test_ActiveDirectory_DomainName_Resolution'
-    $latest = $null
-    if ($base) {
-        $latest = Get-ChildItem $base -Filter 'HealthCheckResult.EnvironmentChecker.*.json' -ErrorAction SilentlyContinue |
-            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    foreach ($a in $configured) {
+        foreach ($dns in $a.ServerAddresses) {
+            foreach ($name in @($adDomain)) {
+                $count = @(Resolve-DnsName -Name $name -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Type -eq 'A' }).Count
+                $result = 'PASS'
+                if ($count -eq 0) { $result = 'FAILING' }
+                [pscustomobject]@{ Result = $result; Adapter = $a.InterfaceAlias; Server = $dns; Detail = "$name returned $count A record(s)" }
+            }
+        }
     }
-    if (-not $latest) {
-        # Emit an explicit NO DATA row so this node is never silently treated as passing.
-        return [pscustomobject]@{ Detail = 'NO DATA: no HealthCheck result file on this node (use Option C, the event log)' }
-    }
-    $failing = (Get-Content $latest.FullName -Raw | ConvertFrom-Json) |
-        Where-Object { $_.Name -in $names -and $_.Status -ne 0 -and $_.Status -ne 'SUCCESS' } |
-        Select-Object @{ n = 'Detail'; e = { $_.AdditionalData.Detail } }
-    if ($failing) { $failing }
-    else { [pscustomobject]@{ Detail = 'PASS: no failing AD domain DNS result in the latest health check' } }
-} | Sort-Object PSComputerName | Select-Object PSComputerName, Detail
+} | Sort-Object PSComputerName | Format-Table PSComputerName, Result, Adapter, Server, Detail -AutoSize
 ```
 
-Every node now reports one of three things: a failing `Detail` (the node is failing,
-fix it), `PASS` (the check passed on that node), or `NO DATA` (the result could not be
-read on that node, so confirm it with Option C rather than assuming it passed).
+Each node prints one row for each DNS server on an up adapter.
+A node with any `FAILING` row can't resolve the AD domain name through that server and needs
+the fix in Step 5 (Remediation). A node with only `PASS` rows resolves it now. A node that prints an
+error instead of rows was not checked: resolve the error and run this step again. If
+every node passes here but the health-check result still shows the failure, the cause
+may have cleared since the check ran: re-run it as described in
+[Verification](#6-verification-prove-the-failure-cleared).
 
 ### 4. Consequences if you do not fix this
 
@@ -312,34 +313,42 @@ split-horizon)? See the [Glossary](#glossary) at the end of this guide._
    changes no network setting:
 
    ```powershell
-   $recordFile = Join-Path $env:USERPROFILE 'dns-servers-before-change.json'
-   $ifRoot = 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces'
-   $current = @(Get-DnsClientServerAddress -AddressFamily IPv4 | ForEach-Object {
-       $guid = (Get-NetAdapter -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue).InterfaceGuid
-       $source = 'unknown'
-       if ($guid) {
-           $static = (Get-ItemProperty -Path "$ifRoot\$guid" -ErrorAction SilentlyContinue).NameServer
-           if ($static) { $source = 'static' } else { $source = 'automatic' }
+   & {
+       $recordFile = Join-Path $env:USERPROFILE 'dns-servers-before-change.json'
+       $sourceOf = {
+           param($ifIndex)
+           $guid = (Get-NetAdapter -InterfaceIndex $ifIndex -ErrorAction SilentlyContinue).InterfaceGuid
+           if (-not $guid) { return 'unknown' }
+           try {
+               $p = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid" -ErrorAction Stop
+           } catch { return 'unknown' }
+           if ($p.NameServer) { 'static' } else { 'automatic' }
        }
-       [pscustomobject]@{
-           InterfaceAlias  = $_.InterfaceAlias
-           ServerAddresses = [string[]]@($_.ServerAddresses | Where-Object { $_ })
-           Source          = $source
+       $current = @(Get-DnsClientServerAddress -AddressFamily IPv4 | ForEach-Object {
+           [pscustomobject]@{
+               InterfaceAlias  = $_.InterfaceAlias
+               ServerAddresses = [string[]]@($_.ServerAddresses | Where-Object { $_ })
+               Source          = & $sourceOf $_.InterfaceIndex
+           }
+       })
+       $current | Select-Object InterfaceAlias, @{ n = 'ServerAddresses'; e = { $_.ServerAddresses -join ', ' } }, Source |
+           Format-Table -AutoSize
+       if (Test-Path $recordFile) {
+           Write-Warning "A record saved $((Get-Item $recordFile).LastWriteTime) already exists at $recordFile and was not overwritten."
+       } else {
+           ConvertTo-Json -InputObject $current -Depth 3 | Set-Content -Path $recordFile -Encoding UTF8 -ErrorAction Stop
+           Write-Host "Recorded to $recordFile"
        }
-   })
-   if (Test-Path $recordFile) {
-       Write-Warning "A record already exists at $recordFile and was not overwritten. Keep it until you no longer need to undo the change."
-   } else {
-       ConvertTo-Json -InputObject $current -Depth 3 | Set-Content -Path $recordFile -Encoding UTF8
-       Write-Host "Recorded to $recordFile"
    }
-   $current | Select-Object InterfaceAlias, @{ n = 'ServerAddresses'; e = { $_.ServerAddresses -join ', ' } }, Source |
-       Format-Table -AutoSize
    ```
 
-   Expect one row per adapter. If the file already existed, the warning means an earlier
-   record is kept; use that one to undo, because it holds the values from before any
-   change.
+   Expect one row per adapter, with `static` or `automatic` in `Source`. If an adapter you
+   plan to change shows `unknown`, stop: the undo block can't put it back. If the block
+   prints an error instead of `Recorded to`, the record was not saved, so don't change
+   anything. If it warns that a record already exists, check the time it was saved: keep it
+   if it is from before this change, because it holds the values to undo. If it is from an
+   earlier change that is finished, rename that file (for example, add the date to its
+   name) and run the block again.
 
    Then set the deployment's servers on the management adapter. `<dns1>`,`<dns2>` are the
    DNS servers entered at deployment.
@@ -352,30 +361,57 @@ split-horizon)? See the [Glossary](#glossary) at the end of this guide._
    Set-DnsClientServerAddress -InterfaceAlias '<ManagementAdapter>' -ServerAddresses '<dns1>','<dns2>'
    ```
 
-   Compare every adapter with the record. This step changes nothing:
+   Compare every adapter with the record. An adapter recorded as `static` must have the
+   same source and the same servers in the same order. An adapter recorded as `automatic`
+   only has to still be automatic, because its servers come from the network. This step
+   changes nothing:
 
    ```powershell
    & {
        $recordFile = Join-Path $env:USERPROFILE 'dns-servers-before-change.json'
+       $sourceOf = {
+           param($ifIndex)
+           $guid = (Get-NetAdapter -InterfaceIndex $ifIndex -ErrorAction SilentlyContinue).InterfaceGuid
+           if (-not $guid) { return 'unknown' }
+           try {
+               $p = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid" -ErrorAction Stop
+           } catch { return 'unknown' }
+           if ($p.NameServer) { 'static' } else { 'automatic' }
+       }
        $record = Get-Content -Path $recordFile -Raw -ErrorAction Stop | ConvertFrom-Json
        foreach ($r in $record) {
            $now = Get-DnsClientServerAddress -InterfaceAlias $r.InterfaceAlias -AddressFamily IPv4 -ErrorAction SilentlyContinue
            $was = @($r.ServerAddresses | Where-Object { $_ }) -join ', '
-           $is = @($now.ServerAddresses | Where-Object { $_ }) -join ', '
-           if (-not $now) { $state = 'MISSING' } elseif ($was -eq $is) { $state = 'SAME' } else { $state = 'CHANGED' }
-           '{0,-8} {1}: recorded [{2}] ({3}), now [{4}]' -f $state, $r.InterfaceAlias, $was, $r.Source, $is
+           $is = ''
+           $src = 'unknown'
+           if ($now) {
+               $is = @($now.ServerAddresses | Where-Object { $_ }) -join ', '
+               $src = & $sourceOf $now.InterfaceIndex
+           }
+           if (-not $now) {
+               $state = 'MISSING'
+           } elseif ($r.Source -eq 'unknown' -or $src -eq 'unknown') {
+               $state = 'UNKNOWN'
+               if ($was -eq $is) { $state = 'SAME' }
+           } elseif ($r.Source -ne $src -or ($src -eq 'static' -and $was -ne $is)) {
+               $state = 'CHANGED'
+           } else {
+               $state = 'SAME'
+           }
+           '{0,-8} {1}: recorded {2} [{3}], now {4} [{5}]' -f $state, $r.InterfaceAlias, $r.Source, $was, $src, $is
        }
    }
    ```
 
    After the change, expect `CHANGED` for the management adapter only, with the new
    servers, and `SAME` for every other adapter. If another adapter shows `CHANGED` or
-   `MISSING`, stop and undo the change as below. Then confirm the fix with step 2 and
+   `MISSING` or `UNKNOWN`, stop and undo the change as below. Then confirm the fix with step 2 and
    [Verification](#6-verification-prove-the-failure-cleared).
 
    To undo the change, put back the recorded servers. An adapter recorded as `static`
    gets its recorded list back. An adapter recorded as `automatic` (including one that had
-   no DNS server) gets its static list removed, which is how it was before.
+   no DNS server) gets its static list removed, so it uses automatic servers again. The
+   block changes only the IPv4 DNS servers, which is what the record holds.
 
    **Changes:** puts back the recorded DNS servers on each adapter of this node whose list
    differs from the record. Adapters that match the record are not touched. It applies
@@ -384,27 +420,40 @@ split-horizon)? See the [Glossary](#glossary) at the end of this guide._
    ```powershell
    & {
        $recordFile = Join-Path $env:USERPROFILE 'dns-servers-before-change.json'
+       $sourceOf = {
+           param($ifIndex)
+           $guid = (Get-NetAdapter -InterfaceIndex $ifIndex -ErrorAction SilentlyContinue).InterfaceGuid
+           if (-not $guid) { return 'unknown' }
+           try {
+               $p = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid" -ErrorAction Stop
+           } catch { return 'unknown' }
+           if ($p.NameServer) { 'static' } else { 'automatic' }
+       }
        $record = Get-Content -Path $recordFile -Raw -ErrorAction Stop | ConvertFrom-Json
        foreach ($r in $record) {
            $now = Get-DnsClientServerAddress -InterfaceAlias $r.InterfaceAlias -AddressFamily IPv4 -ErrorAction SilentlyContinue
-           $was = @($r.ServerAddresses | Where-Object { $_ })
            if (-not $now) { Write-Warning "$($r.InterfaceAlias): adapter not found, not restored."; continue }
-           if ((@($now.ServerAddresses | Where-Object { $_ }) -join ',') -eq ($was -join ',')) { continue }
-           if ($r.Source -eq 'static') {
-               Set-DnsClientServerAddress -InterfaceAlias $r.InterfaceAlias -ServerAddresses $was
-           } elseif ($r.Source -eq 'automatic') {
-               Set-DnsClientServerAddress -InterfaceAlias $r.InterfaceAlias -ResetServerAddresses
-           } else {
-               Write-Warning "$($r.InterfaceAlias): source unknown, not restored. Recorded servers: $($was -join ', ')"
+           $src = & $sourceOf $now.InterfaceIndex
+           $was = @($r.ServerAddresses | Where-Object { $_ })
+           $sameList = (@($now.ServerAddresses | Where-Object { $_ }) -join ',') -eq ($was -join ',')
+           if ($r.Source -eq 'unknown' -or $src -eq 'unknown') {
+               if ($sameList) { continue }
+               Write-Warning "$($r.InterfaceAlias): source unknown, not restored. Recorded: $($r.Source) [$($was -join ', ')]"
                continue
            }
-           "Restored $($r.InterfaceAlias)"
+           if ($r.Source -eq $src -and ($src -eq 'automatic' -or $sameList)) { continue }
+           if ($r.Source -eq 'static') {
+               $now | Set-DnsClientServerAddress -ServerAddresses $was -ErrorAction Stop
+           } else {
+               $now | Set-DnsClientServerAddress -ResetServerAddresses -ErrorAction Stop
+           }
+           "Restored $($r.InterfaceAlias) to $($r.Source) [$($was -join ', ')]"
        }
    }
    ```
 
    Then run the compare block again. Every adapter must show `SAME`. If one still shows
-   `CHANGED`, set it by hand to the recorded servers and contact support.
+   `CHANGED` or `UNKNOWN`, set it by hand to the recorded servers and contact support.
 
 4. Fix the failing DNS server, choosing the option that matches the environment:
 
