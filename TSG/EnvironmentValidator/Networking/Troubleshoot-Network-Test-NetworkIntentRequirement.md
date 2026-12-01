@@ -206,6 +206,7 @@ Common ways to get here:
 
    ```powershell
    $configFile = '.\azuredeploy.parameters.json'
+   $config = $null
    $config = Get-Content -Path $configFile -Raw | ConvertFrom-Json
    $intents = @()
    if ($config.parameters) {
@@ -237,7 +238,8 @@ Common ways to get here:
    Storage-only intents: 0
    ```
 
-   - No table and `Storage-only intents: 0`: the file has no intents where the check looks (`parameters.intentList.value` in a parameters file, `scaleUnits[0].deploymentData.hostNetwork.intents` in an answer file). Check that the first line points at the file you deploy with.
+   - No table and `Storage-only intents: 0`: the file has no intents where the check looks (`parameters.intentList.value` in a parameters file, `scaleUnits[0].deploymentData.hostNetwork.intents` in an answer file). If an error is printed above it, the file wasn't found or couldn't be read as JSON. Check that the first line points at the file you deploy with.
+   - A row with an empty `Name` and `TrafficType`: that entry isn't an intent, for example an `{"intents": [...]}` object put where the list goes. Put the intents themselves in the list, as in the example under [Add Storage-Only Intent](#add-storage-only-intent).
    - `Storage-only intents: 0` under a table: continue with [Add Storage-Only Intent](#add-storage-only-intent).
    - `Storage-only intents: 2` or more: go to [Failure: Multiple Storage-Only Intents for Rack Aware Cluster](#failure-multiple-storage-only-intents-for-rack-aware-cluster).
    - `Storage-only intents: 1`: the configuration meets the requirement. If the check still failed, compare this file with the intents in the step 1 output, which are the ones the deployment used. If they match and the check still fails, contact Microsoft Support with the step 1 output and the configuration file.
