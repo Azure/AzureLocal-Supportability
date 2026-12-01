@@ -179,6 +179,10 @@ each configured server directly. Paste or run the whole block at once: it is wra
 `& { }` so that a failed management-IP check stops it before `Set-DnsClientServerAddress`
 runs.
 
+**Changes:** replaces the IPv4 DNS servers on this node's management adapter only. Other
+adapters and other nodes are not changed, and nothing restarts. A wrong value breaks name
+resolution on this node until you restore the printed values.
+
 ```powershell
 & {
     $externalName = '<source-defined-name-from-the-cloud-table>'
@@ -233,6 +237,9 @@ Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
 
 ```powershell
 $externalName = '<source-defined-name-from-the-cloud-table>'
+$upAliases = @(Get-NetAdapter -ErrorAction SilentlyContinue |
+    Where-Object Status -eq 'Up' |
+    Select-Object -ExpandProperty Name)
 $dnsServers = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
     Where-Object { $_.InterfaceAlias -in $upAliases -and $_.ServerAddresses } |
     ForEach-Object { $_.ServerAddresses } |
@@ -257,8 +264,8 @@ foreach ($dns in $dnsServers) {
 }
 ```
 
-An upstream DNS-server or forwarder change is a **[MEDIUM RISK]** shared
-infrastructure change, not a beginner action. It belongs with the network or DNS owner,
+An upstream DNS-server or forwarder change is a shared infrastructure change that can
+affect every client of that server, not a beginner action. It belongs with the network or DNS owner,
 who should record the prior setting and rollback before changing a server used by other
 clients.
 
@@ -285,8 +292,8 @@ are covered right after it.
 
 Read the newest health-check result file on the cluster's infrastructure share and
 filter to this check. The on-box result stores the human-readable status and message
-under `AdditionalData`, so project those (in this file the top-level `Status` is a string
-such as `SUCCESS`, and the top-level `Description` is generic):
+under `AdditionalData`, so project those (the top-level `Status` can be a string or a
+number depending on the source, and the top-level `Description` is generic):
 
 ```powershell
 $base = 'C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\Updates\HealthCheck\System'
@@ -322,9 +329,10 @@ appear as either `AzStackHci_DNS_ExternalDnsResolution` or
 `AzStackHci_DNS_Test_External_Hostname_Resolution`, depending on the build and health-check
 path, so keep both filters. The human-readable status and message are under
 `AdditionalData.Status` and `AdditionalData.Detail`; the top-level `Description` is
-generic. The top-level `Status` differs by source: the result file holds a string such as
-`SUCCESS`, and the Event ID 17205 message holds a number such as `0`. Filter on
-`AdditionalData.Status` (`SUCCESS` or `FAILURE`), as the queries in this guide do.
+generic. The top-level `Status` isn't a reliable filter because its form differs by
+source: for example, a string such as `SUCCESS` in the result file, and a number such as
+`0` in the Event ID 17205 message. Filter on `AdditionalData.Status` (`SUCCESS` or
+`FAILURE`), as the queries in this guide do.
 
 When the shared result file is unavailable, use the runnable Event ID 17205 path on the
 affected node. The event message is JSON, so parse it before filtering and project the
@@ -663,6 +671,9 @@ the [Glossary](#glossary) at the end of this guide._
      $dnsSnapshot | ConvertTo-Json -Depth 3
      ```
 
+     **Changes:** replaces the IPv4 DNS servers on this node's management adapter only.
+     Other adapters and other nodes are not changed, and nothing restarts.
+
      Changing the management adapter can interrupt the remote PowerShell session. Use
      local console or out-of-band access, or confirm an alternate management path, before
      applying the new values. The correct `<dns1>`,`<dns2>` are your deployment's
@@ -715,15 +726,16 @@ the [Glossary](#glossary) at the end of this guide._
    netsh winhttp set proxy proxy-server="<captured-proxy>" bypass-list="<captured-bypass-list>"
    ```
 
-   Risk: [MEDIUM RISK]. WinHTTP proxy settings affect node-wide platform traffic,
-   including Arc and update operations. Require the approved-proxy precondition, retain
-   the captured prior state, and confirm rollback before applying the change.
+   **Changes:** sets the WinHTTP proxy for the whole node, which affects all of its
+   platform traffic, including Arc and update operations. It changes only the node where
+   you apply it. Require the approved-proxy precondition, retain the captured prior state,
+   and confirm rollback before applying the change.
 
-Re-pointing a node's DNS client during deployment or add-node work is a [LOW RISK] change:
-it is per-node, immediate, and reversible by restoring the previous servers. On an
+Re-pointing a node's DNS client during deployment or add-node work changes only that
+node, applies immediately, and is reversed by restoring the previous servers. On an
 already-deployed cluster that path is unsupported, so use the upstream DNS server or
-forwarder change, a [MEDIUM RISK] change because it can affect other systems that use it,
-and coordinate with its owner. No node drain or reboot is required for a supported
+forwarder change instead. That change can affect every other system that uses the server,
+so coordinate with its owner. No node drain or reboot is required for a supported
 deployment-time DNS-client change.
 
 ### Pre-deployment environment check
