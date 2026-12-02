@@ -116,7 +116,7 @@ if ($ncNodeNames.Count -eq 0 -or @($ncNodeNames -match '[<>]').Count -gt 0) {
     Write-Host "Nothing was written. Set `$ncNodeNames to your Network Controller VM names first." -ForegroundColor Red
 } else {
     # create the value, or replace it if it exists
-    New-ItemProperty -Path $regPath -Name 'NetworkControllerNodeNames' -Value ([string[]]$ncNodeNames) -PropertyType "MultiString" -Force | Out-Null
+    New-ItemProperty -Path $regPath -Name 'NetworkControllerNodeNames' -Value ([string[]]$ncNodeNames) -PropertyType "MultiString" -Force -ErrorAction Stop | Out-Null
     Write-Host "NetworkControllerNodeNames written, one name per entry: $($ncNodeNames -join ', ')" -ForegroundColor Green
 }
 ```
