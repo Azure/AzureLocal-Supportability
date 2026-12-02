@@ -216,17 +216,17 @@ Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
     }
     foreach ($a in $configured) {
         foreach ($dns in $a.ServerAddresses) {
-            $count = @(Resolve-DnsName -Name $name -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue |
-                Where-Object { $_.Type -eq 'A' }).Count
+            $count = @(Resolve-DnsName -Name $name -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue).Count
             $result = 'PASS'
             if ($count -eq 0) { $result = 'FAILING' }
-            [pscustomobject]@{ Result = $result; Adapter = $a.InterfaceAlias; Server = $dns; Detail = "$name returned $count A record(s)" }
+            [pscustomobject]@{ Result = $result; Adapter = $a.InterfaceAlias; Server = $dns; Detail = "$name returned $count record(s)" }
         }
     }
 } | Sort-Object PSComputerName | Format-Table PSComputerName, Result, Adapter, Server, Detail -AutoSize
 ```
 
-Each node prints one row for each DNS server on an up adapter. A node with a WinHTTP proxy
+Each node prints one row for each DNS server on an up adapter. Like the check, it counts
+every record a server returns for the A query. A node with a WinHTTP proxy
 prints one `SKIPPED` row instead, because the check skips DNS on a node with a proxy (see
 step 2); don't change DNS on that node for this check.
 A node with any `FAILING` row can't resolve external names through that server and needs
@@ -284,22 +284,22 @@ the [Glossary](#glossary) at the end of this guide._
 
 2. Test each DNS server on each up adapter the same way the validator does, resolving
    the external name directly against that server. Set `$externalName` to the name in the
-   failing `Detail`, as in Step 3. The block counts only A records. This step changes
-   nothing:
+   failing `Detail`, as in Step 3. Like the check, the block counts every record a server
+   returns for the A query, so a server that answers with only an SOA record passes. This
+   step changes nothing:
 
    ```powershell
    $externalName = 'management.azure.com'
    $up = @(Get-NetAdapter | Where-Object Status -eq 'Up' | ForEach-Object InterfaceIndex)
    foreach ($a in @(Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -in $up -and $_.ServerAddresses })) {
        foreach ($dns in $a.ServerAddresses) {
-           $count = @(Resolve-DnsName -Name $externalName -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue |
-               Where-Object { $_.Type -eq 'A' }).Count
-           '{0} | {1} | {2}: {3} A record(s)' -f $a.InterfaceAlias, $dns, $externalName, ([int]$count)
+           $count = @(Resolve-DnsName -Name $externalName -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue).Count
+           '{0} | {1} | {2}: {3} record(s)' -f $a.InterfaceAlias, $dns, $externalName, ([int]$count)
        }
    }
    ```
 
-   A server reporting `0 A record(s)` is the failing one: the node reaches it, but it
+   A server reporting `0 record(s)` is the failing one: the node reaches it, but it
    cannot resolve external names. The first column shows which adapter it is set on. If
    the block prints nothing, no up adapter has a DNS server (the
    `No DNS server configured` signature).
@@ -578,8 +578,8 @@ Plain-language definitions of the DNS terms used in this guide. Experienced read
 skip this section; it is here so the steps above stay short.
 
 - **A record:** the basic DNS record that maps a name (such as `microsoft.com`) to an
-  IPv4 address. This check passes only when a configured DNS server returns at least one
-  A record for the external name.
+  IPv4 address. This check asks each configured DNS server for the A record of the
+  external name, and passes a server that returns any record in answer.
 - **DNS server / resolver:** the server a node asks to turn a name into an address. Each
   node lists one or more on its network adapters; this check tests each one.
 - **Forwarder:** a setting on a DNS server that hands off queries it cannot answer itself
