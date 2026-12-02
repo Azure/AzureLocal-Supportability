@@ -148,9 +148,8 @@ if ($base) {
 }
 if (-not $latest) {
     Write-Warning "No HealthCheck result on this node; use Invoke-AzStackHciConnectivityValidation above, or read the AzStackHciEnvironmentChecker event log (Event ID 17205)."
-}
-else {
-    Get-Content $latest.FullName -Raw | ConvertFrom-Json |
+} else {
+    (Get-Content $latest.FullName -Raw | ConvertFrom-Json) |
         Where-Object {
             ($_.Name -like '*Azure_Kubernetes_Service_Azure_Arc*' -or
              $_.Name -like '*Azure_Kubernetes_Service_Cluster_connect*') -and
@@ -201,41 +200,46 @@ Get-ChildItem C:\Users\*\.AzStackHci\AzStackHciEnvironmentChecker.log -ErrorActi
 **Resolve the exact relay hostname before any network test.** Do not construct a
 hostname from a region. Public Azure and Azure Government use different naming
 families. The following reads the newest local Event ID 17205 result and extracts
-the source-emitted Service Bus hostname from `TargetResourceID` or `Detail`:
+the source-emitted Service Bus hostname from `TargetResourceID` or `Detail`. Paste the
+whole block at once: when no result or hostname is found, it stops with an error and
+leaves `$relayHost` empty.
 
 ```powershell
-$clusterConnectResult = Get-WinEvent -LogName AzStackHciEnvironmentChecker `
-    -FilterXPath "*[System[(EventID=17205)]]" -MaxEvents 2000 |
-    ForEach-Object {
-        try { $_.Message | ConvertFrom-Json }
-        catch { $null }
-    } |
-    Where-Object {
-        ($_.Name -like '*Azure_Kubernetes_Service_Azure_Arc*' -or
-         $_.Name -like '*Azure_Kubernetes_Service_Cluster_connect*') -and
-        ("$($_.TargetResourceID) $($_.AdditionalData.Detail)" -match
-            '\.servicebus\.(windows\.net|usgovcloudapi\.net)')
-    } |
-    Sort-Object { $_.Timestamp } -Descending |
-    Select-Object -First 1
+$relayHost = $null
+. {
+    $clusterConnectResult = Get-WinEvent -LogName AzStackHciEnvironmentChecker `
+        -FilterXPath "*[System[(EventID=17205)]]" -MaxEvents 2000 |
+        ForEach-Object {
+            try { $_.Message | ConvertFrom-Json }
+            catch { $null }
+        } |
+        Where-Object {
+            ($_.Name -like '*Azure_Kubernetes_Service_Azure_Arc*' -or
+             $_.Name -like '*Azure_Kubernetes_Service_Cluster_connect*') -and
+            ("$($_.TargetResourceID) $($_.AdditionalData.Detail)" -match
+                '\.servicebus\.(windows\.net|usgovcloudapi\.net)')
+        } |
+        Sort-Object { $_.Timestamp } -Descending |
+        Select-Object -First 1
 
-if (-not $clusterConnectResult) {
-    throw 'No Azure Arc or Cluster connect Event ID 17205 result was found. Run the precheck, then retry.'
-}
+    if (-not $clusterConnectResult) {
+        throw 'No Azure Arc or Cluster connect Event ID 17205 result was found. Run the precheck, then retry.'
+    }
 
-$targetText = @(
-    [string]$clusterConnectResult.TargetResourceID
-    [string]$clusterConnectResult.AdditionalData.Detail
-) -join ' '
-$hostMatch = [regex]::Match(
-    $targetText,
-    '(?i)(?<host>[a-z0-9][a-z0-9.-]*\.servicebus\.(?:windows\.net|usgovcloudapi\.net))'
-)
-if (-not $hostMatch.Success) {
-    throw 'The emitted result did not contain a Service Bus hostname. Preserve the result and escalate.'
+    $targetText = @(
+        [string]$clusterConnectResult.TargetResourceID
+        [string]$clusterConnectResult.AdditionalData.Detail
+    ) -join ' '
+    $hostMatch = [regex]::Match(
+        $targetText,
+        '(?i)(?<host>[a-z0-9][a-z0-9.-]*\.servicebus\.(?:windows\.net|usgovcloudapi\.net))'
+    )
+    if (-not $hostMatch.Success) {
+        throw 'The emitted result did not contain a Service Bus hostname. Preserve the result and escalate.'
+    }
+    $relayHost = $hostMatch.Groups['host'].Value
+    "Exact emitted relay host: $relayHost"
 }
-$relayHost = $hostMatch.Groups['host'].Value
-"Exact emitted relay host: $relayHost"
 ```
 
 If the customer noticed this because a pending update will not start, confirm whether this Critical result is the blocker:
@@ -317,14 +321,18 @@ The TCP connection worked, then the TLS session was torn down mid-handshake. A T
 The check runs per node, so confirm which nodes fail and re-test the endpoint directly from each:
 
 ```powershell
-Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
-    param($ExactRelayHost)
-    $tnc = Test-NetConnection -ComputerName $ExactRelayHost -Port 443 `
-        -InformationLevel Quiet -WarningAction SilentlyContinue
-    [pscustomobject]@{ TcpTo443 = $tnc }
-} -ArgumentList $relayHost |
-    Sort-Object PSComputerName |
-    Select-Object PSComputerName, TcpTo443
+if (-not $relayHost) {
+    Write-Warning 'No relay host in this session. Run the relay-host extraction block in step 1 first; nothing was tested.'
+} else {
+    Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
+        param($ExactRelayHost)
+        $tnc = Test-NetConnection -ComputerName $ExactRelayHost -Port 443 `
+            -InformationLevel Quiet -WarningAction SilentlyContinue
+        [pscustomobject]@{ TcpTo443 = $tnc }
+    } -ArgumentList $relayHost |
+        Sort-Object PSComputerName |
+        Select-Object PSComputerName, TcpTo443
+}
 ```
 
 Nodes returning `True` reach the exact emitted endpoint at the TCP layer (any
@@ -332,6 +340,8 @@ remaining failure is proxy or TLS inspection); nodes returning `False` are
 blocked on the direct path. If an approved WinHTTP proxy is configured, a direct
 `False` routes to the proxy sub-mode rather than proving a firewall or DNS defect.
 Run the relay-host extraction block above in the same session before this test.
+Without it, the block prints a warning and tests nothing, because a test with no
+host name returns `False` on every node and would look like a firewall block.
 
 ### 4. Consequences if you do not fix this
 
@@ -456,15 +466,20 @@ Confirm `HealthState` is `Success` with a current `HealthCheckDate`.
 **Quick lower-layer check (DNS and firewall/TCP sub-modes only).** For sub-modes 1 and 2, `Test-NetConnection` confirms the DNS/TCP layer is now open:
 
 ```powershell
-Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
-    param($ExactRelayHost)
-    Test-NetConnection -ComputerName $ExactRelayHost -Port 443 `
-        -InformationLevel Quiet -WarningAction SilentlyContinue
-} -ArgumentList $relayHost | Sort-Object PSComputerName
+if (-not $relayHost) {
+    Write-Warning 'No relay host in this session. Run the relay-host extraction block in step 1 first; nothing was tested.'
+} else {
+    Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
+        param($ExactRelayHost)
+        Test-NetConnection -ComputerName $ExactRelayHost -Port 443 `
+            -InformationLevel Quiet -WarningAction SilentlyContinue
+    } -ArgumentList $relayHost | Sort-Object PSComputerName
+}
 ```
 
 Every node should return `True` for the exact emitted host. Run the relay-host
-extraction block from step 1 in the same session first. `True` only proves the TCP
+extraction block from step 1 in the same session first; without it, the block prints a
+warning and tests nothing. `True` only proves the TCP
 connection succeeds; for the **proxy** and **TLS-inspection** sub-modes it does
 **not** prove the fix, so confirm those with the refreshed per-target result above.
 
