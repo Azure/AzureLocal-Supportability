@@ -463,7 +463,8 @@ Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
         }
         Detail            = $latestNodeResult.AdditionalData.Detail
     }
-} | Sort-Object Node | Format-Table -AutoSize
+} | Sort-Object Node |
+    Format-List Node, UpAdapters, CurrentDnsServers, ResultName, Status, Detail
 ```
 
 Every node reports its up adapters, the current DNS servers on those adapters, and one of
@@ -523,7 +524,7 @@ place to look for this validator.
           Detail = "No Environment Checker component files found under: $($componentLogRoots -join ', ')"
       }
   } else {
-      $componentFiles | Select-Object FullName, LastWriteTime, Length
+      $componentFiles | Select-Object FullName, LastWriteTime, Length | Format-Table -AutoSize
       Select-String -Path $componentFiles.FullName `
           -Pattern 'ExternalDnsResolution|Test_External_Hostname_Resolution'
   }
