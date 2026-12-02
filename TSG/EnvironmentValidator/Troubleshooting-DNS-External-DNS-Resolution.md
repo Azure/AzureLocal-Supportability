@@ -391,87 +391,45 @@ passing node reports a count of one or more and lists the resolved addresses.
 
 ### Identify every affected node
 
-Run across all cluster nodes so you see the current DNS-client configuration on each
-up adapter and the latest validator state. This prevents a stale result file or a
-different node's configuration from being mistaken for the current state:
+Run the check's test on every node to see which nodes fail and against which DNS server.
+The cluster-wide result doesn't show this reliably: the rolled-up result names every node,
+and only the node that ran the check holds its Event ID 17205 records. First set
+`$externalName` to the source-defined name for the cluster's registration cloud (see the
+table in the Overview). This step changes nothing:
 
 ```powershell
+$externalName = '<source-defined-name-from-the-cloud-table>'
 Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
-    $node = $env:COMPUTERNAME
-    $upAliases = @(Get-NetAdapter -ErrorAction SilentlyContinue |
-        Where-Object Status -eq 'Up' |
-        Select-Object -ExpandProperty Name)
-    $current = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-        Where-Object { $_.InterfaceAlias -in $upAliases -and $_.ServerAddresses } |
-        ForEach-Object {
-            [pscustomobject]@{
-                InterfaceAlias = $_.InterfaceAlias
-                DnsServers     = $_.ServerAddresses -join ', '
-            }
-        })
-    $currentText = if ($current) {
-        ($current | ForEach-Object { "$($_.InterfaceAlias): $($_.DnsServers)" }) -join '; '
+    $name = $using:externalName
+    $line1, $line2, $line3, $advProxy = netsh winhttp show advproxy
+    if ([bool]($advProxy | ConvertFrom-Json -ErrorAction SilentlyContinue).Proxy) {
+        return [pscustomobject]@{ Result = 'SKIPPED'; Adapter = ''; Server = ''; Detail = 'Advanced WinHTTP proxy set: the check skips DNS on this node' }
     }
-    else {
-        '<none on up adapters>'
+    $up = @(Get-NetAdapter | Where-Object Status -eq 'Up' | ForEach-Object InterfaceIndex)
+    $configured = @(Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -in $up -and $_.ServerAddresses })
+    if (-not $configured) {
+        return [pscustomobject]@{ Result = 'FAILING'; Adapter = ''; Server = ''; Detail = 'No DNS server configured on an up adapter' }
     }
-
-    $nodeResults = @(
-        $nodeTokenPattern = '(?<![A-Za-z0-9-]){0}(?![A-Za-z0-9-])' -f
-            [regex]::Escape($node)
-        Get-WinEvent -LogName AzStackHciEnvironmentChecker `
-            -FilterXPath "*[System[(EventID=17205)]]" `
-            -MaxEvents 2000 `
-            -ErrorAction SilentlyContinue |
-            ForEach-Object {
-                try { $_.Message | ConvertFrom-Json }
-                catch { $null }
-            } |
-            Where-Object {
-                (
-                    $_.Name -like '*ExternalDnsResolution*' -or
-                    $_.Name -like '*Test_External_Hostname_Resolution*'
-                ) -and
-                [string]$_.AdditionalData.Detail -match
-                    $nodeTokenPattern
-            } |
-            Sort-Object { $_.Timestamp } -Descending
-    )
-    $latestNodeResult = $nodeResults | Select-Object -First 1
-    if (-not $latestNodeResult) {
-        [pscustomobject]@{
-            Node               = $node
-            UpAdapters         = $upAliases -join ', '
-            CurrentDnsServers  = $currentText
-            ResultName         = ''
-            Status             = 'NO DATA'
-            Detail             = 'No node-local Event ID 17205 result naming this node'
+    foreach ($a in $configured) {
+        foreach ($dns in $a.ServerAddresses) {
+            $count = @(Resolve-DnsName -Name $name -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue).Count
+            $result = 'PASS'
+            if ($count -eq 0) { $result = 'FAILING' }
+            [pscustomobject]@{ Result = $result; Adapter = $a.InterfaceAlias; Server = $dns; Detail = "$name returned $count record(s)" }
         }
-        return
     }
-
-    [pscustomobject]@{
-        Node              = $node
-        UpAdapters        = $upAliases -join ', '
-        CurrentDnsServers = $currentText
-        ResultName        = $latestNodeResult.Name
-        Status            = if ($latestNodeResult.AdditionalData.Status) {
-            $latestNodeResult.AdditionalData.Status
-        }
-        else {
-            $latestNodeResult.Status
-        }
-        Detail            = $latestNodeResult.AdditionalData.Detail
-    }
-} | Sort-Object Node |
-    Format-List Node, UpAdapters, CurrentDnsServers, ResultName, Status, Detail
+} | Sort-Object PSComputerName | Format-Table PSComputerName, Result, Adapter, Server, Detail -AutoSize
 ```
 
-Every node reports its up adapters, the current DNS servers on those adapters, and one of
-three result states: `FAILURE`, `SUCCESS`, or `NO DATA`. The command reads each
-node's local Event ID 17205 stream and accepts only a result whose Detail names that
-node, so a failure for one node cannot be attached to every node's local DNS
-configuration.
+Each node prints one row for each DNS server on an up adapter. Like the check, it counts
+every record a server returns for the A query. A node whose `netsh winhttp show advproxy`
+reports a `Proxy` value prints one `SKIPPED` row instead, because the check skips DNS on
+that node. A node with any `FAILING` row can't resolve the external name through that
+server and needs the fix in [Remediation](#remediation). A node with only `PASS` rows
+resolves it now. A node that prints an error instead of rows was not checked: resolve the
+error and run this step again. If every node passes here but the health-check result
+still shows the failure, the cause may have cleared since the check ran: re-run it as
+described in [Verify the fix](#verify-the-fix).
 
 ### Admin-surface map
 
