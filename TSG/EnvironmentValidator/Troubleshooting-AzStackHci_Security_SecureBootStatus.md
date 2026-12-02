@@ -136,9 +136,9 @@ On Azure Local the 2023 Secure Boot certificates are installed by the **platform
    (Get-CimInstance -Class Win32_BIOS).SMBIOSBIOSVersion
    ```
 
-   Apply Secure Boot updates and BIOS/UEFI firmware updates in separate maintenance steps, not on the same reboot. See the canonical Secure Boot TSG (linked below) for the per-OEM minimum-BIOS table and the firmware-update prerequisites. A firmware update outside the Solution Update needs the node restarted: update one node at a time, with the same storage checks, drain, resume and resync wait as the reboot steps in Case B below.
+   Apply Secure Boot updates and BIOS/UEFI firmware updates in separate maintenance steps, not on the same reboot. See the canonical Secure Boot TSG (linked below) for the per-OEM minimum-BIOS table and the firmware-update prerequisites. A firmware update outside the Solution Update needs the node restarted: update one node at a time, with the same storage checks, drain, Azure Local VM configuration steps, resume and resync wait as the reboot steps in Case B below.
 
-3. **If a node stays incomplete because it needs another reboot (Case B):** the number of reboots required is not deterministic. Wait for the next Solution Update to continue, or, on a cluster of two or more nodes, reboot the nodes yourself, **one node at a time**, as [Failover cluster maintenance procedures](https://learn.microsoft.com/azure/azure-local/manage/maintain-servers) describes. On a single-node system, don't use these steps, because there's no other node to move the workloads to or to run the commands from: wait for the next Solution Update. Run these commands on another node of the cluster, not on the node you restart. For each node, replace `<node>` with its name:
+3. **If a node stays incomplete because it needs another reboot (Case B):** the number of reboots required is not deterministic. Wait for the next Solution Update to continue, or, on a cluster of two or more nodes, reboot the nodes yourself, **one node at a time**, as [Suspend and resume Azure Local machines for planned maintenance operations](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance) describes (that page applies to Azure Local 2311.2 and later, so it covers the releases this article needs). On a single-node system, don't use these steps, because there's no other node to move the workloads to or to run the commands from: wait for the next Solution Update. Run these commands as a local administrator on another node of the cluster, not on the node you restart. For each node, replace `<node>` with its name:
 
    1. Confirm the volumes are healthy. Every volume must show `HealthStatus` `Healthy` and `OperationalStatus` `OK`. If any volume doesn't, stop: don't take a node down until storage is healthy.
 
@@ -153,20 +153,37 @@ On Azure Local the 2023 Secure Boot certificates are installed by the **platform
       Get-ClusterNode -Name '<node>' | Format-Table Name, State, DrainStatus -AutoSize
       ```
 
-   3. Restart the node. The first command returns when the node accepts PowerShell again, or fails after 30 minutes. If it fails because someone is signed in to the node, have them sign out first. Then confirm the node is back in the cluster: its `State` is `Paused`, because a paused node stays paused across a restart. If it shows `Down`, wait a few minutes and run the second command again.
+   3. Once `DrainStatus` is `Completed`, remove the node from the Azure Local VM configuration, so no new VMs are placed on it while it's out. Then list the nodes in that configuration: the node you removed must not be in the list. If it still is, don't restart the node; find out why first.
+
+      ```powershell
+      Remove-MocPhysicalNode -NodeName '<node>'
+      Get-MocPhysicalNode
+      ```
+
+   4. Restart the node. The first command returns when the node accepts PowerShell again, or fails after 30 minutes. If it fails because someone is signed in to the node, have them sign out first. Then confirm the node is back in the cluster: its `State` is `Paused`, because a paused node stays paused across a restart. If it shows `Down`, wait a few minutes and run the second command again.
 
       ```powershell
       Restart-Computer -ComputerName '<node>' -Wait -For PowerShell -Timeout 1800 -Delay 15
       Get-ClusterNode -Name '<node>' | Format-Table Name, State -AutoSize
       ```
 
-   4. Resume the node so it takes workloads again. Its `State` changes to `Up`.
+   5. Resume the node so it takes workloads again. Its `State` changes to `Up`.
 
       ```powershell
       Resume-ClusterNode -Name '<node>'
       ```
 
-   5. Wait for storage to resync before you take the next node down. Run this until it returns nothing, then run step 1 again and confirm every volume is `Healthy` and `OK`. Repair jobs can take from minutes to hours, depending on how much data changed.
+   6. Add the node back to the Azure Local VM configuration, then list the nodes in it: the node must be in the list again. Don't take the next node down until it is.
+
+      ```powershell
+      New-MocPhysicalNode -NodeName '<node>'
+      ```
+
+      ```powershell
+      Get-MocPhysicalNode
+      ```
+
+   7. Wait for storage to resync before you take the next node down. Run this until it returns nothing, then run step 1 again and confirm every volume is `Healthy` and `OK`. Repair jobs can take from minutes to hours, depending on how much data changed.
 
       ```powershell
       Get-StorageJob
@@ -174,9 +191,9 @@ On Azure Local the 2023 Secure Boot certificates are installed by the **platform
 
    Then re-check the node as in [3. Identify the affected nodes](#3-identify-the-affected-nodes).
 
-   **Changes:** restarts one node at a time. Its VMs and other workloads move to the other nodes during the drain and can move back after it's resumed. The other nodes keep running.
+   **Changes:** restarts one node at a time. Its VMs and other workloads move to the other nodes during the drain and can move back after it's resumed. While the node is out of the Azure Local VM configuration (from step 3 to step 6), no new Azure Local VMs are placed on it; the VMs on the other nodes aren't affected. The other nodes keep running.
 
-   **Plan for:** a maintenance window, enough free capacity on the other nodes to run the drained node's VMs, and the node's BitLocker recovery key backed up.
+   **Plan for:** a maintenance window, enough free capacity on the other nodes to run the drained node's VMs, and the node's BitLocker recovery key backed up. Until step 6 adds the node back, Azure Local VMs can't be placed on it, so the cluster has one node less of capacity for new VMs.
 
 **Background and step-by-step remediation (read these):**
 
