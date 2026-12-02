@@ -335,8 +335,11 @@ source: for example, a string such as `SUCCESS` in the result file, and a number
 `FAILURE`), as the queries in this guide do.
 
 When the shared result file is unavailable, use the runnable Event ID 17205 path on the
-affected node. The event message is JSON, so parse it before filtering and project the
-same `AdditionalData` fields:
+node that ran the check. That node holds the records for every node it tested, and the
+other nodes may hold none, so no rows on another node doesn't mean that node passed; to
+test each node directly, use [Identify every affected node](#identify-every-affected-node).
+The event message is JSON, so parse it before filtering and project the same
+`AdditionalData` fields:
 
 ```powershell
 Get-WinEvent -LogName AzStackHciEnvironmentChecker `
@@ -385,93 +388,67 @@ records for the cloud-specific external name after three attempts. A `No DNS ser
 message instead means the node's up adapters have no DNS server configured at all. A
 passing node reports a count of one or more and lists the resolved addresses.
 
-> If a proxy is configured on a node (WinHTTP proxy), the check is skipped on that node
-> and reported as success, with a `Detail` of `Skipping DNS resolution test on <node>
-> because a proxy is configured.` That is expected behavior, not a failure.
+> If the machine that runs the check has a WinHTTP proxy (`netsh winhttp show advproxy`
+> reports a `Proxy` value), the check skips the whole test, for every node, and reports
+> success with a `Detail` of `Skipping DNS resolution test on <machine> because a proxy is
+> configured.` That is expected behavior, not a failure. A proxy on any other node doesn't
+> skip anything: if the result shows the failure, the check tested every node.
 
 ### Identify every affected node
 
-Run across all cluster nodes so you see the current DNS-client configuration on each
-up adapter and the latest validator state. This prevents a stale result file or a
-different node's configuration from being mistaken for the current state:
+Run the check's test on every node to see which nodes fail and against which DNS server.
+The cluster-wide result doesn't show this reliably: the rolled-up result names every node,
+and only the node that ran the check holds its Event ID 17205 records. First set
+`$externalName` to the source-defined name for the cluster's registration cloud (see the
+table in the Overview). This step changes nothing:
 
 ```powershell
+$externalName = '<source-defined-name-from-the-cloud-table>'
 Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
-    $node = $env:COMPUTERNAME
-    $upAliases = @(Get-NetAdapter -ErrorAction SilentlyContinue |
-        Where-Object Status -eq 'Up' |
-        Select-Object -ExpandProperty Name)
-    $current = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-        Where-Object { $_.InterfaceAlias -in $upAliases -and $_.ServerAddresses } |
-        ForEach-Object {
-            [pscustomobject]@{
-                InterfaceAlias = $_.InterfaceAlias
-                DnsServers     = $_.ServerAddresses -join ', '
+    $name = $using:externalName
+    $up = @(Get-NetAdapter -ErrorAction Stop | Where-Object Status -eq 'Up' | ForEach-Object ifIndex)
+    $configured = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Stop | Where-Object { $_.InterfaceIndex -in $up -and $_.ServerAddresses })
+    if (-not $configured) {
+        return [pscustomobject]@{ Result = 'FAILING'; Adapter = ''; Server = ''; Detail = 'No DNS server configured on an up adapter' }
+    }
+    foreach ($a in $configured) {
+        foreach ($dns in $a.ServerAddresses) {
+            $count = 0
+            $tries = 0
+            $queryError = ''
+            while ($tries -lt 3 -and $count -eq 0) {
+                $tries++
+                $queryErr = $null
+                $count = @(Resolve-DnsName -Name $name -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue -ErrorVariable queryErr).Count
+                if ($count -eq 0) {
+                    if ($queryErr) { $queryError = $queryErr[0].Exception.Message }
+                    if ($tries -lt 3) { Start-Sleep -Seconds 5 }
+                }
             }
-        })
-    $currentText = if ($current) {
-        ($current | ForEach-Object { "$($_.InterfaceAlias): $($_.DnsServers)" }) -join '; '
-    }
-    else {
-        '<none on up adapters>'
-    }
-
-    $nodeResults = @(
-        $nodeTokenPattern = '(?<![A-Za-z0-9-]){0}(?![A-Za-z0-9-])' -f
-            [regex]::Escape($node)
-        Get-WinEvent -LogName AzStackHciEnvironmentChecker `
-            -FilterXPath "*[System[(EventID=17205)]]" `
-            -MaxEvents 2000 `
-            -ErrorAction SilentlyContinue |
-            ForEach-Object {
-                try { $_.Message | ConvertFrom-Json }
-                catch { $null }
-            } |
-            Where-Object {
-                (
-                    $_.Name -like '*ExternalDnsResolution*' -or
-                    $_.Name -like '*Test_External_Hostname_Resolution*'
-                ) -and
-                [string]$_.AdditionalData.Detail -match
-                    $nodeTokenPattern
-            } |
-            Sort-Object { $_.Timestamp } -Descending
-    )
-    $latestNodeResult = $nodeResults | Select-Object -First 1
-    if (-not $latestNodeResult) {
-        [pscustomobject]@{
-            Node               = $node
-            UpAdapters         = $upAliases -join ', '
-            CurrentDnsServers  = $currentText
-            ResultName         = ''
-            Status             = 'NO DATA'
-            Detail             = 'No node-local Event ID 17205 result naming this node'
+            $result = 'PASS'
+            $detail = "$name returned $count record(s) (attempt $tries of 3)"
+            if ($count -eq 0) {
+                $result = 'FAILING'
+                if ($queryError) { $detail += ": $queryError" }
+            }
+            [pscustomobject]@{ Result = $result; Adapter = $a.InterfaceAlias; Server = $dns; Detail = $detail }
         }
-        return
     }
-
-    [pscustomobject]@{
-        Node              = $node
-        UpAdapters        = $upAliases -join ', '
-        CurrentDnsServers = $currentText
-        ResultName        = $latestNodeResult.Name
-        Status            = if ($latestNodeResult.AdditionalData.Status) {
-            $latestNodeResult.AdditionalData.Status
-        }
-        else {
-            $latestNodeResult.Status
-        }
-        Detail            = $latestNodeResult.AdditionalData.Detail
-    }
-} | Sort-Object Node |
-    Format-List Node, UpAdapters, CurrentDnsServers, ResultName, Status, Detail
+} | Sort-Object PSComputerName | Format-Table PSComputerName, Result, Adapter, Server, Detail -AutoSize -Wrap
 ```
 
-Every node reports its up adapters, the current DNS servers on those adapters, and one of
-three result states: `FAILURE`, `SUCCESS`, or `NO DATA`. The command reads each
-node's local Event ID 17205 stream and accepts only a result whose Detail names that
-node, so a failure for one node cannot be attached to every node's local DNS
-configuration.
+Each node prints one row for each DNS server on an up adapter. Like the check, it counts
+every record a server returns for the A query and tries a server up to three times,
+5 seconds apart, before it reports `FAILING`. A `FAILING` row also shows the query error,
+such as a timeout or `DNS name does not exist`, which the check's own `Detail` leaves out;
+use it to choose the lane in Remediation step 2. Like the check, it tests every node, with
+or without a proxy: the check skips only when the machine that runs it has a proxy, and then
+it skips every node. A node with any `FAILING` row can't resolve the external name through that
+server and needs the fix in [Remediation](#remediation). A node with only `PASS` rows
+resolves it now. A node that prints an error instead of rows was not checked: resolve the
+error and run this step again. If every node passes here but the health-check result
+still shows the failure, the cause may have cleared since the check ran: re-run it as
+described in [Verify the fix](#verify-the-fix).
 
 ### Admin-surface map
 
@@ -705,7 +682,8 @@ the [Glossary](#glossary) at the end of this guide._
 4. If the approved cluster design intentionally routes outbound traffic through a
    WinHTTP proxy, confirm the approved proxy endpoint and bypass list with the platform
    owner before changing any node. A proxy is node-wide system configuration, and this
-   check self-skips and reports success when a proxy is present. Do not configure a proxy
+   check skips the test for every node and reports success when the machine that runs it
+   has a proxy (`netsh winhttp show advproxy` reports a `Proxy` value). Do not configure a proxy
    only to turn this check green.
 
    Capture the current state on every node before applying the approved setting:
@@ -770,8 +748,8 @@ after deployment.
 
 ## Verify the fix
 
-Re-run the pre-update health check so a fresh result file and fresh event-log entries are
-written on every node:
+Re-run the pre-update health check so a fresh result file is written, and fresh Event ID
+17205 entries on the node that runs it:
 
 ```powershell
 Invoke-SolutionUpdatePrecheck -SystemHealth
@@ -864,8 +842,8 @@ skip this section.
   so the server answers internal lookups but returns nothing for the public name this check
   asks for.
 - **WinHTTP proxy:** a system-level outbound proxy configured on a node. When one is set,
-  the node routes outbound traffic through it, and this DNS check self-skips on that node
-  and reports success.
+  the node routes outbound traffic through it. When the machine that runs this DNS check
+  has one, the check skips the test for every node and reports success.
 
 # Source Articles
 
