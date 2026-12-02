@@ -39,6 +39,7 @@ Before running the following steps, please log into a node with the LCM user cre
 Run the script below on all cluster nodes. Replace the `$lcmUser` variable with your LCM (deployment) user, and fill in `$groupsContainingLCMUser` if not logged in as lcmUser. 
 
 ```Powershell
+& {
 # Set your LCM user
 $lcmUser = 'DOMAIN\LCMUser'
 # If logged in as LCMUser, run script at this point. Otherwise go to next comment
@@ -59,7 +60,7 @@ $groupsContainingLCMUser = (whoami /groups) |
 Write-Output "Checking if the LCM user or any of the specified groups are in the local Administrators group..."
 
 try {
-    $adminGroupMembers = Get-LocalGroupMember -Group 'Administrators'
+    $adminGroupMembers = Get-LocalGroupMember -Group 'Administrators' -ErrorAction Stop
 } catch {
     Write-Error "Failed to retrieve Administrators group members. Error: $_"
     return
@@ -86,9 +87,14 @@ if ($found) {
 } else {
     Write-Output "$lcmUser does NOT have administrative rights via the specified groups or directly."
 }
+}
 ```
 
+If the script prints `Failed to retrieve Administrators group members`, it stops there and checks nothing, so it isn't evidence that the LCM user is missing. Resolve that error first.
+
 If the script shows that the `lcmUser` is not in the local Administrators group, then run the mitigation below:
+
+**Changes:** adds the LCM user to the local Administrators group on this machine only. Run it on each machine where the check reported the user missing. To undo it, run `Remove-LocalGroupMember -Group 'Administrators' -Member <lcm_user>` on that machine.
 
 ```Powershell
 # Replace 'DOMAIN\LCMUser' with your actual LCM username
@@ -165,7 +171,7 @@ The user should have the following permissions on the OU:
 * CreateChild 
 * DeleteChild 
  
-If you do not see all of these ActiveDirectoryRights listed for this user, please follow [instructions to prepare active directory](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-prep-active-directory?view=azloc-2503), including running the `AsHciADArtifactsPreCreationTool` listed in the wiki to ensure all permissions are set appropriately for the user. Ensure these same permissions are applied to all OU objects and their descendents.
+If you do not see all of these ActiveDirectoryRights listed for this user, please follow [instructions to prepare active directory](https://learn.microsoft.com/en-us/azure/azure-local/deploy/deployment-prep-active-directory), including running the `AsHciADArtifactsPreCreationTool` listed in the wiki to ensure all permissions are set appropriately for the user. Ensure these same permissions are applied to all OU objects and their descendents.
 
 ### WinRM Trusted Hosts Configuration
 TrustedHosts should be checked on each node for correct configuration.
@@ -179,6 +185,42 @@ TrustedHosts should include the following:
 - Each cluster node's FQDN
 
 To set TrustedHosts, use one of the commands below and replace the placeholder values with your cluster node hostnames, IPs, and FQDNs.
+
+**Changes:** the WinRM TrustedHosts list on this machine only. The first command replaces the whole list, so any entry you leave out is removed. The second command adds to the existing list. Record the full current value first, so you can set it back. The table that `Get-Item` prints can cut off a long list, so save the `.Value` to a file. Run the save block once, before your first change; running it again later saves the changed list instead.
+
+The save block writes one line that starts with `TRUSTEDHOSTS-SAVED:`, followed by the list (nothing after the colon when the list is empty). If it can't read the list, it stops with an error and writes no file. It prints `SAVED` and the list when it worked. Don't change TrustedHosts until it prints `SAVED`:
+
+```powershell
+& {
+    $file = Join-Path $env:USERPROFILE 'TrustedHosts-before.txt'
+    try {
+        $current = [string](Get-Item WSMan:\localhost\Client\TrustedHosts -ErrorAction Stop).Value
+    } catch {
+        throw "Couldn't read TrustedHosts, so nothing was saved: $($_.Exception.Message)"
+    }
+    Set-Content -Path $file -Value ('TRUSTEDHOSTS-SAVED:' + $current) -Encoding UTF8 -ErrorAction Stop
+    "SAVED: '$current' to $file"
+}
+```
+
+To set it back later, run the following. It restores exactly the saved list, including an empty one. If the saved file is missing, or doesn't hold one `TRUSTEDHOSTS-SAVED:` line, it stops with an error and changes nothing. That happens when the save block didn't print `SAVED` on this machine under this account. It reads the list back after the change and prints `RESTORED` and the list only when it matches the saved one exactly:
+
+```powershell
+& {
+    $file = Join-Path $env:USERPROFILE 'TrustedHosts-before.txt'
+    $lines = @(Get-Content -Path $file -ErrorAction Stop)
+    if ($lines.Count -ne 1 -or $lines[0] -notmatch '^TRUSTEDHOSTS-SAVED:(.*)$') {
+        throw "$file doesn't hold a saved TrustedHosts list, so nothing was changed."
+    }
+    $saved = $Matches[1]
+    Set-Item WSMan:\localhost\Client\TrustedHosts -Value $saved -Force -ErrorAction Stop
+    $now = [string](Get-Item WSMan:\localhost\Client\TrustedHosts -ErrorAction Stop).Value
+    if ($now -cne $saved) {
+        throw "TrustedHosts reads '$now' after the restore, not the saved '$saved'."
+    }
+    "RESTORED: '$now'"
+}
+```
 
 ```PowerShell
 # Setting and overwriting all values
@@ -201,9 +243,10 @@ Validation of the issue is difficult due to multiple changes across different re
 
 ### Step 1: Validate the current password against AD [READ-ONLY]
 
-Run this block first. Replace `<lcm_username>` with your LCM username (without domain prefix). LCM password synchronization can be run from any node.
+Run this block first. Replace `<lcm_username>` with your LCM username (without domain prefix). LCM password synchronization can be run from any node. Paste the whole block at once: it runs as one unit, so a failed check stops the block before `$adPasswordValidated` is set.
 
 ```powershell
+. {
 $lcmUsername = '<lcm_username>'
 $adPasswordValidated = $false
 $ErrorActionPreference = 'Stop'
@@ -234,6 +277,7 @@ finally {
     $ctx.Dispose()
 }
 $adPasswordValidated = $true
+}
 ```
 
 **Expected result:** `AD accepted the password for <domain>\<lcm_username>.`
@@ -242,15 +286,20 @@ $adPasswordValidated = $true
 
 ### Step 2: Write the validated password to ECE
 
-Run this block in the **same session**, only after Step 1 succeeds and you confirm the displayed account is the configured deployment account.
+Run this block in the **same session**, only after Step 1 succeeds and you confirm the displayed account is the configured deployment account. Paste the whole block at once.
 
-**Impact:** Updates the stored LCM credentials used by ECE lifecycle operations. No AD password change, node restart, or VM restart is requested.
+**Changes:** Updates the stored LCM credentials used by ECE lifecycle operations. This changes a deployment setting: the deployment (LCM) user password that ECE stores. The stored password can't be read back, so this step can't record the current value first. No AD password change, node restart, or VM restart is requested.
+
+> [!WARNING]
+> This overwrites the password that ECE stores, and the previous value can't be recovered. Step 1 lets through only a password that AD accepts for this account, so if an operation still fails afterward, run Step 1 and Step 2 again with the account's current AD password; don't try to restore the old value. If you aren't sure that the displayed account is the configured deployment account, stop and contact CSS before you run this step.
 
 ```powershell
+& {
 if ($adPasswordValidated -ne $true) {
     throw 'Complete Step 1 successfully in this session before updating ECE.'
 }
 Set-AzureStackLCMUserPassword -Identity $lcmUsername -NewPassword $pw -ErrorAction Stop
+}
 ```
 
 **Expected result:** The cmdlet completes without errors.
@@ -305,6 +354,97 @@ If the output has something similar to `CN="...protectedusers..."` the LCM user 
 ### Mitigation
 The LCM user must be removed from the "Protected Users" group.
 
+**Changes:** the LCM user's membership in the Protected Users group in AD. This applies to the account everywhere in the domain and removes the extra sign-in protections that group gives it. The password doesn't change.
+
+Run the blocks below on a machine that has the ActiveDirectory PowerShell module, such as a domain controller, as an account that can change the group's membership. Each block finds the group by its well-known SID, so it works when the group name is localized, and uses one domain controller for every read and change.
+
+1. Record the membership before you change it. Replace `<lcm_username>` with the LCM user name, without the domain prefix. The block writes one line that starts with `PROTECTEDUSERS-SAVED:` and prints `SAVED`, the account and `MEMBER` or `NOT-MEMBER` (a direct member or not). If it can't read the account or the group, it stops with an error and writes no file. Don't continue until it prints `SAVED`.
+
+   ```powershell
+   & {
+       $account = '<lcm_username>'
+       if ([string]::IsNullOrWhiteSpace($account) -or $account -match '[<>\\@]') {
+           throw 'Replace <lcm_username> with the LCM user name, without the domain prefix.'
+       }
+       $file = Join-Path $env:USERPROFILE 'ProtectedUsers-before.txt'
+       try {
+           $dc = (Get-ADDomainController -ErrorAction Stop).HostName
+           $group = Get-ADGroup -Identity "$((Get-ADDomain -Server $dc -ErrorAction Stop).DomainSID.Value)-525" -Server $dc -ErrorAction Stop
+           $user = Get-ADUser -Identity $account -Properties MemberOf -Server $dc -ErrorAction Stop
+       } catch {
+           throw "Couldn't read the account or the Protected Users group, so nothing was saved: $($_.Exception.Message)"
+       }
+       $state = if ($user.MemberOf -contains $group.DistinguishedName) { 'MEMBER' } else { 'NOT-MEMBER' }
+       Set-Content -Path $file -Value ('PROTECTEDUSERS-SAVED:' + $user.SamAccountName + ':' + $state) -Encoding UTF8 -ErrorAction Stop
+       "SAVED: $($user.SamAccountName) $state to $file"
+   }
+   ```
+
+   `NOT-MEMBER` means the account isn't a direct member. If Validation Step 2 still showed the group, the account is in it through another group; have the AD administrator review that group instead, and don't run step 2.
+
+2. Remove the account from the group. The block runs only when the saved record says `MEMBER`, removes only that account, reads the membership back, and prints `REMOVED` when the account is no longer a direct member.
+
+   ```powershell
+   & {
+       $file = Join-Path $env:USERPROFILE 'ProtectedUsers-before.txt'
+       $lines = @(Get-Content -Path $file -ErrorAction Stop)
+       if ($lines.Count -ne 1 -or $lines[0] -notmatch '^PROTECTEDUSERS-SAVED:([^:]+):(MEMBER|NOT-MEMBER)$') {
+           throw "$file doesn't hold a saved Protected Users record, so nothing was changed. Run step 1 first."
+       }
+       $account = $Matches[1]
+       if ($Matches[2] -ne 'MEMBER') {
+           throw "$account wasn't a direct member when step 1 ran, so nothing was changed."
+       }
+       $dc = (Get-ADDomainController -ErrorAction Stop).HostName
+       $group = Get-ADGroup -Identity "$((Get-ADDomain -Server $dc -ErrorAction Stop).DomainSID.Value)-525" -Server $dc -ErrorAction Stop
+       Remove-ADGroupMember -Identity $group -Members $account -Server $dc -Confirm:$false -ErrorAction Stop
+       $user = Get-ADUser -Identity $account -Properties MemberOf -Server $dc -ErrorAction Stop
+       if ($user.MemberOf -contains $group.DistinguishedName) {
+           throw "$account is still a member of Protected Users on $dc."
+       }
+       "REMOVED: $account from Protected Users on $dc"
+   }
+   ```
+
+   AD replication can take some time to reach every domain controller.
+
+   The removal doesn't change sign-ins that already exist. According to [Protected Users security group](https://learn.microsoft.com/en-us/windows-server/security/credentials-protection-and-management/protected-users-security-group), the group's protections on a device apply from the member's sign-in, and a member's Kerberos ticket-granting ticket (TGT) lasts at most four hours (240 minutes) and can't be renewed. A session of the LCM user that started before the removal can still carry those restrictions until it ends. Before you retry the failed action, sign the LCM user out of any existing sessions on the nodes, so its next sign-in gets new tickets without the group. Running `klist purge` in such a session isn't a substitute: the same page says Kerberos doesn't keep a member's long-term keys after the first TGT, so that session can't get the new tickets it needs.
+
+   Then retry the failed action.
+
+#### Undo the Protected Users change
+
+Adding the account back restores the restrictions that caused this failure, so a later operation that uses this account the same way, such as an update or adding a node, can fail again. Undo the change only if removing the account didn't fix the failure, or if your security policy requires the account in the group. In the second case, agree the change with your security owner first, because the cluster's lifecycle operations need this account outside the group.
+
+Adding the account back also applies from its next sign-in: [Protected Users security group](https://learn.microsoft.com/en-us/windows-server/security/credentials-protection-and-management/protected-users-security-group) says the protections activate when a new member signs in. Sessions of the LCM user that are already open keep working without them until they end, so sign those sessions out after the undo if the restrictions must apply right away.
+
+**Changes:** adds the LCM user back to the Protected Users group in AD, only if the saved record says it was a direct member.
+
+The block re-adds the account only when the saved record says `MEMBER`, reads the membership back, and prints `RESTORED` when the account is a direct member again. For a `NOT-MEMBER` record it prints `NOTHING-TO-UNDO` and changes nothing.
+
+```powershell
+& {
+    $file = Join-Path $env:USERPROFILE 'ProtectedUsers-before.txt'
+    $lines = @(Get-Content -Path $file -ErrorAction Stop)
+    if ($lines.Count -ne 1 -or $lines[0] -notmatch '^PROTECTEDUSERS-SAVED:([^:]+):(MEMBER|NOT-MEMBER)$') {
+        throw "$file doesn't hold a saved Protected Users record, so nothing was changed."
+    }
+    $account = $Matches[1]
+    if ($Matches[2] -ne 'MEMBER') {
+        "NOTHING-TO-UNDO: $account wasn't a direct member when the record was saved."
+        return
+    }
+    $dc = (Get-ADDomainController -ErrorAction Stop).HostName
+    $group = Get-ADGroup -Identity "$((Get-ADDomain -Server $dc -ErrorAction Stop).DomainSID.Value)-525" -Server $dc -ErrorAction Stop
+    Add-ADGroupMember -Identity $group -Members $account -Server $dc -Confirm:$false -ErrorAction Stop
+    $user = Get-ADUser -Identity $account -Properties MemberOf -Server $dc -ErrorAction Stop
+    if ($user.MemberOf -notcontains $group.DistinguishedName) {
+        throw "$account isn't a member of Protected Users on $dc after the undo."
+    }
+    "RESTORED: $account is a member of Protected Users again on $dc"
+}
+```
+
 
 ## Invoke-Command fails with with Unknown Security Error
 `Note this section applies to errors with Invoke-Command to the <ClusterName> only, not to the <HostName>`
@@ -332,6 +472,9 @@ If you see entries for either `wsman/<ClusterName>` or `wsman/<ClusterName>.<FQD
 `Note - this issue is only for the Cluster's SPN. Nodes with SPN's of wsman/<HostName> is expected`
 ### Mitigation
 Remove the entries for `wsman/<ClusterName>` and `wsman/<ClusterName>.<FQDN>`
+
+**Changes:** removes these two service principal names from the cluster name object in AD, which affects connections to the cluster name from every machine. Nothing else on the object changes. Keep the `setspn -L <ClusterName>` output from above; to put an entry back, run `setspn -S <entry> <ClusterName>`.
+
 ```Powershell
 setspn -D wsman/<ClusterName> <ClusterName>
 setspn -D wsman/<ClusterName>.<FQDN> <ClusterName>
@@ -350,9 +493,10 @@ Type 'AddAsZHostToDomain' of Role 'BareMetal' raised an exception: Unable to con
 When you recently made Group Policy change and applied to Azure Local clusters, your admin account, either local admin or domain account added to node's local `Administrators` group, fails to remotely logon to a node and gets `Access is Denied` error. 
 
 ### Issue Validation
-Please run the following script on your node through BMC console, or through another user that can still remotely connect (i.e., via PowerShell session or RDP) to the impacted node.
+Please run the following script on your node through BMC console, or through another user that can still remotely connect (i.e., via PowerShell session or RDP) to the impacted node. Run it in an elevated session.
 
 ```powershell
+& {
 $ErrorActionPreference = 'Stop'
 
 # SIDs to check
@@ -360,12 +504,15 @@ $Sid_LocalAdminCapability = 'S-1-5-114'
 $Sid_AdministratorsGroup  = 'S-1-5-32-544'
 $isBlocked = $false
 
-$TempCfg = Join-Path $env:TEMP 'secpol.cfg'
+$TempCfg = Join-Path $env:TEMP ('secpol-{0}.cfg' -f [guid]::NewGuid())
 
 Write-Host "=== Checking SeDenyNetworkLogonRight ==="
 
-# Export effective user rights
+# Export effective user rights to a new file, so an old export can't be read by mistake
 secedit /export /areas USER_RIGHTS /cfg $TempCfg | Out-Null
+if (-not (Test-Path $TempCfg)) {
+    throw 'secedit could not export the user rights, so nothing was checked. Run this in an elevated session.'
+}
 
 $denyLine = Select-String -Path $TempCfg `
     -Pattern '^SeDenyNetworkLogonRight\s*=' `
@@ -377,8 +524,7 @@ Remove-Item $TempCfg -Force -ErrorAction SilentlyContinue
 if (-not $denyLine) {
     Write-Host "SeDenyNetworkLogonRight: NOT configured"
     Write-Host "Local admins blocked: NO"
-}
-else {
+} else {
     Write-Host "SeDenyNetworkLogonRight: CONFIGURED"
     Write-Host "Raw value:"
     Write-Host "  $($denyLine.Line)"
@@ -431,8 +577,9 @@ if ($isBlocked)
     }
 }
 Write-Host "=== Done ==="
+}
 ```
-If you see `Local admins blocked: YES` in the output, that means the issue is validated.
+If you see `Local admins blocked: YES` in the output, that means the issue is validated. If the script stops with `secedit could not export the user rights`, it checked nothing; that isn't a `NO` result.
 
 ### Mitigation
 Here is an example output from the validation script that validated the issue.
@@ -451,13 +598,119 @@ GPO that contains the DenyNetworkLogonRight policy: Test-GPO
 === Done ===
 ```
 
+Before you change anything, record the current setting so you can put it back:
+
+1. On each impacted node, record the node's effective `SeDenyNetworkLogonRight` value in an elevated session. The block writes one line that starts with `DENYNETWORKLOGON-SAVED:` and prints `SAVED` and the value (`NOT-CONFIGURED` when the right isn't set, `(set, empty)` when it's set with no accounts). If `secedit` can't export the user rights, it stops with an error and writes no file. This step changes nothing on the node.
+
+   ```powershell
+   & {
+       $file = Join-Path $env:USERPROFILE 'DenyNetworkLogon-before.txt'
+       $cfg = Join-Path $env:TEMP ('secpol-{0}.cfg' -f [guid]::NewGuid())
+       secedit /export /areas USER_RIGHTS /cfg $cfg | Out-Null
+       if (-not (Test-Path $cfg)) {
+           throw 'secedit could not export the user rights, so nothing was saved. Run this in an elevated session.'
+       }
+       try {
+           $line = Select-String -Path $cfg -Pattern '^SeDenyNetworkLogonRight\s*=' -ErrorAction Stop | Select-Object -First 1
+       } finally {
+           Remove-Item $cfg -Force -ErrorAction SilentlyContinue
+       }
+       $value = if ($line) { ($line.Line -split '=', 2)[1].Trim() } else { 'NOT-CONFIGURED' }
+       Set-Content -Path $file -Value ('DENYNETWORKLOGON-SAVED:' + $value) -Encoding UTF8 -ErrorAction Stop
+       $shown = if ($value -eq '') { '(set, empty)' } else { $value }
+       "SAVED: SeDenyNetworkLogonRight = $shown to $file"
+   }
+   ```
+
+2. Back up the GPO before you edit it. The GPO is usually a domain GPO that applies to other computers too. If you don't own it, don't run this step or edit the GPO yourself: give the GPO owner the validation output and the saved value from step 1, and ask them to make the change and keep their own backup. If you do own it, run this on a machine with the GroupPolicy PowerShell module, replacing `<GPO name>` with the name from the validation output. It writes one line that starts with `GPOBACKUP-SAVED:` and prints `SAVED` with the backup ID. If the backup fails, it stops with an error and writes no record.
+
+   ```powershell
+   & {
+       $gpoName = '<GPO name>'
+       if ([string]::IsNullOrWhiteSpace($gpoName) -or $gpoName -match '^<.*>$') {
+           throw 'Replace <GPO name> with the GPO name from the validation output.'
+       }
+       $file = Join-Path $env:USERPROFILE 'GpoBackup-before.txt'
+       $path = Join-Path $env:USERPROFILE 'GpoBackup-DenyNetworkLogon'
+       New-Item -ItemType Directory -Path $path -Force -ErrorAction Stop | Out-Null
+       $backup = Backup-GPO -Name $gpoName -Path $path -Comment 'Before the DenyNetworkLogonRight change' -ErrorAction Stop
+       Set-Content -Path $file -Value ('GPOBACKUP-SAVED:' + $backup.GpoId + ':' + $backup.Id) -Encoding UTF8 -ErrorAction Stop
+       "SAVED: GPO $($backup.DisplayName) ($($backup.GpoId)) backup $($backup.Id) in $path"
+   }
+   ```
+
 Please check the last section and find the GPO name that contains this  `DenyNetworkLogonRight` policy. In Group Policy console it is displayed as `Deny Access to this computer from the network`. Go to the Group Policy management console and find the GPO with that name. Either uncheck the `Define these policy settings` checkbox for this policy, or remove `Administrators` group from the policy value. 
 
 Location where you can find the policy: 
 ![Image](./images/access-denied-gpo-location.png)
+
+**Changes:** the GPO setting applies to every computer the GPO is linked to, not only the cluster machines. `gpupdate /force` reapplies all Group Policy settings on the machine where you run it.
 
 Once finished, run
 ```powershell
 gpupdate /force
 ```
 on each impacted node. This will help mitigate the issue. Once this is done on all impacted nodes, you can then retry the failed action.
+
+### Undo the GPO change
+
+Undo the change only if it didn't fix the failure, or if your security owner requires the old setting. Putting the setting back makes the remote sign-in failure in this section return.
+
+If the GPO owner made the change, ask them to put the setting back from their backup. If you made it, restore the backup you saved in step 2.
+
+**Plan for:** console access to every impacted node. Before you restore, confirm that you can sign in to each node through its BMC or a local console, and use that console for `gpupdate /force` and the check below.
+
+> [!WARNING]
+> If the backup denies network sign-in to administrators, restoring it blocks remote PowerShell and remote desktop for administrators on every computer the GPO applies to again, as soon as Group Policy refreshes there. Without console access you can't reach those computers to fix it.
+
+**Changes:** `Restore-GPO` puts every setting in that GPO back to how it was when the backup was taken, on every computer the GPO is linked to. If anyone else changed the GPO since your backup, their changes are lost too; in that case, have the GPO owner set this one policy back by hand instead.
+
+The block restores exactly the backup in the saved record, and prints `RESTORED` with the backup ID. If the record is missing or isn't valid, it stops and changes nothing.
+
+```powershell
+& {
+    $file = Join-Path $env:USERPROFILE 'GpoBackup-before.txt'
+    $path = Join-Path $env:USERPROFILE 'GpoBackup-DenyNetworkLogon'
+    $lines = @(Get-Content -Path $file -ErrorAction Stop)
+    if ($lines.Count -ne 1 -or $lines[0] -notmatch '^GPOBACKUP-SAVED:([0-9a-fA-F-]{36}):([0-9a-fA-F-]{36})$') {
+        throw "$file doesn't hold a saved GPO backup record, so nothing was changed."
+    }
+    $gpoId = $Matches[1]
+    $backupId = $Matches[2]
+    Restore-GPO -BackupId $backupId -Path $path -Confirm:$false -ErrorAction Stop | Out-Null
+    "RESTORED: GPO $gpoId from backup $backupId"
+}
+```
+
+Then run `gpupdate /force` on each impacted node, and run the following check on each one. It compares the node's effective `SeDenyNetworkLogonRight` value with the one you saved in step 1, and prints `MATCHES-SAVED` or `DIFFERS` with both values. If the saved record is missing or isn't valid, or `secedit` can't export the user rights, it stops with an error.
+
+```powershell
+& {
+    $file = Join-Path $env:USERPROFILE 'DenyNetworkLogon-before.txt'
+    $lines = @(Get-Content -Path $file -ErrorAction Stop)
+    if ($lines.Count -ne 1 -or $lines[0] -notmatch '^DENYNETWORKLOGON-SAVED:(.*)$') {
+        throw "$file doesn't hold a saved SeDenyNetworkLogonRight record."
+    }
+    $saved = $Matches[1]
+    $cfg = Join-Path $env:TEMP ('secpol-{0}.cfg' -f [guid]::NewGuid())
+    secedit /export /areas USER_RIGHTS /cfg $cfg | Out-Null
+    if (-not (Test-Path $cfg)) {
+        throw 'secedit could not export the user rights, so nothing was checked. Run this in an elevated session.'
+    }
+    try {
+        $line = Select-String -Path $cfg -Pattern '^SeDenyNetworkLogonRight\s*=' -ErrorAction Stop | Select-Object -First 1
+    } finally {
+        Remove-Item $cfg -Force -ErrorAction SilentlyContinue
+    }
+    $current = if ($line) { ($line.Line -split '=', 2)[1].Trim() } else { 'NOT-CONFIGURED' }
+    $savedSet = @($saved -split ',' | ForEach-Object { $_.Trim() })
+    $currentSet = @($current -split ',' | ForEach-Object { $_.Trim() })
+    $shownNow = if ($current -eq '') { '(set, empty)' } else { $current }
+    $shownSaved = if ($saved -eq '') { '(set, empty)' } else { $saved }
+    if (@(Compare-Object $savedSet $currentSet).Count -eq 0) {
+        "MATCHES-SAVED: SeDenyNetworkLogonRight = $shownNow"
+    } else {
+        "DIFFERS: SeDenyNetworkLogonRight is now $shownNow; saved $shownSaved"
+    }
+}
+```
