@@ -385,9 +385,11 @@ records for the cloud-specific external name after three attempts. A `No DNS ser
 message instead means the node's up adapters have no DNS server configured at all. A
 passing node reports a count of one or more and lists the resolved addresses.
 
-> If a proxy is configured on a node (WinHTTP proxy), the check is skipped on that node
-> and reported as success, with a `Detail` of `Skipping DNS resolution test on <node>
-> because a proxy is configured.` That is expected behavior, not a failure.
+> If the machine that runs the check has a WinHTTP proxy (`netsh winhttp show advproxy`
+> reports a `Proxy` value), the check skips the whole test, for every node, and reports
+> success with a `Detail` of `Skipping DNS resolution test on <machine> because a proxy is
+> configured.` That is expected behavior, not a failure. A proxy on any other node doesn't
+> skip anything: if the result shows the failure, the check tested every node.
 
 ### Identify every affected node
 
@@ -401,11 +403,7 @@ table in the Overview). This step changes nothing:
 $externalName = '<source-defined-name-from-the-cloud-table>'
 Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
     $name = $using:externalName
-    $line1, $line2, $line3, $advProxy = netsh winhttp show advproxy
-    if ([bool]($advProxy | ConvertFrom-Json -ErrorAction SilentlyContinue).Proxy) {
-        return [pscustomobject]@{ Result = 'SKIPPED'; Adapter = ''; Server = ''; Detail = 'Advanced WinHTTP proxy set: the check skips DNS on this node' }
-    }
-    $up = @(Get-NetAdapter -ErrorAction Stop | Where-Object Status -eq 'Up' | ForEach-Object InterfaceIndex)
+    $up = @(Get-NetAdapter -ErrorAction Stop | Where-Object Status -eq 'Up' | ForEach-Object ifIndex)
     $configured = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Stop | Where-Object { $_.InterfaceIndex -in $up -and $_.ServerAddresses })
     if (-not $configured) {
         return [pscustomobject]@{ Result = 'FAILING'; Adapter = ''; Server = ''; Detail = 'No DNS server configured on an up adapter' }
@@ -440,9 +438,9 @@ Each node prints one row for each DNS server on an up adapter. Like the check, i
 every record a server returns for the A query and tries a server up to three times,
 5 seconds apart, before it reports `FAILING`. A `FAILING` row also shows the query error,
 such as a timeout or `DNS name does not exist`, which the check's own `Detail` leaves out;
-use it to choose the lane in Remediation step 2. A node whose `netsh winhttp show advproxy`
-reports a `Proxy` value prints one `SKIPPED` row instead, because the check skips DNS on
-that node. A node with any `FAILING` row can't resolve the external name through that
+use it to choose the lane in Remediation step 2. Like the check, it tests every node, with
+or without a proxy: the check skips only when the machine that runs it has a proxy, and then
+it skips every node. A node with any `FAILING` row can't resolve the external name through that
 server and needs the fix in [Remediation](#remediation). A node with only `PASS` rows
 resolves it now. A node that prints an error instead of rows was not checked: resolve the
 error and run this step again. If every node passes here but the health-check result
@@ -681,7 +679,8 @@ the [Glossary](#glossary) at the end of this guide._
 4. If the approved cluster design intentionally routes outbound traffic through a
    WinHTTP proxy, confirm the approved proxy endpoint and bypass list with the platform
    owner before changing any node. A proxy is node-wide system configuration, and this
-   check self-skips and reports success when a proxy is present. Do not configure a proxy
+   check skips the test for every node and reports success when the machine that runs it
+   has a proxy (`netsh winhttp show advproxy` reports a `Proxy` value). Do not configure a proxy
    only to turn this check green.
 
    Capture the current state on every node before applying the approved setting:
@@ -840,8 +839,8 @@ skip this section.
   so the server answers internal lookups but returns nothing for the public name this check
   asks for.
 - **WinHTTP proxy:** a system-level outbound proxy configured on a node. When one is set,
-  the node routes outbound traffic through it, and this DNS check self-skips on that node
-  and reports success.
+  the node routes outbound traffic through it. When the machine that runs this DNS check
+  has one, the check skips the test for every node and reports success.
 
 # Source Articles
 
