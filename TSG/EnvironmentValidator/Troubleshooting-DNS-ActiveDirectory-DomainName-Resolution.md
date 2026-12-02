@@ -218,7 +218,8 @@ Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
 
 Each node prints one row for each DNS server on an up adapter. Like the check, it counts
 every record a server returns for the A query, so a server that answers with only an SOA
-record passes. This step runs on a deployed cluster; before deployment, use Remediation
+record passes. `PASS` means the check accepts that server; it doesn't prove that the name
+has an A record. This step runs on a deployed cluster; before deployment, use Remediation
 step 2 on each machine.
 A node with any `FAILING` row can't resolve the AD domain name through that server and needs
 the fix in Step 5 (Remediation). A node with only `PASS` rows resolves it now. A node that prints an
@@ -285,7 +286,8 @@ split-horizon)? See the [Glossary](#glossary) at the end of this guide._
    ```
 
    Like the check, the block counts every record a server returns for the A query, so a
-   server that answers with only an SOA record passes. A server reporting `0 record(s)`
+   server that answers with only an SOA record passes, even though the name then has no A
+   record. A server reporting `0 record(s)`
    is the failing one: the node reaches it, but it cannot resolve the AD domain name.
 
 3. Set the node back to the deployment's DNS servers, only if it differs from them.
