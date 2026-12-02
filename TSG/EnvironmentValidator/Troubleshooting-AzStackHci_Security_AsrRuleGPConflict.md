@@ -155,10 +155,10 @@ Collect the distinct `SOMID` scopes: those are the Group Policy objects (or the 
 **Resolve a domain scope to the owning Group Policy object.** The `SOMID` is the scope (an organizational-unit or domain distinguished name), not the GPO display name. To find the exact GPO that set the ASR rule at that scope, generate a Resultant Set of Policy report on an affected node and read the winning GPO for the ASR setting:
 
 ```powershell
-gpresult /scope computer /h C:\rsop.html
+gpresult /scope computer /h C:\rsop.html /f
 ```
 
-Open `C:\rsop.html` and, under Computer Configuration, find the Attack Surface Reduction setting; the report lists the **winning GPO** name. Edit that GPO in Step 5. (For a `Local` scope there is no domain GPO: the setting is the node's local group policy, edited with `gpedit.msc`.)
+`/f` overwrites a report left by an earlier run; without it, gpresult refuses and the old report stays in place. Open `C:\rsop.html` and, under Computer Configuration, find the Attack Surface Reduction setting; the report lists the **winning GPO** name. Edit that GPO in Step 5. (For a `Local` scope there is no domain GPO: the setting is the node's local group policy, edited with `gpedit.msc`.)
 
 ### 4. Consequences if you do not fix this
 
