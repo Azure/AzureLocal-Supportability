@@ -233,8 +233,9 @@ every record a server returns for the A query. A node whose `netsh winhttp show 
 reports a `Proxy` value prints one `SKIPPED` row instead, because the check skips DNS on
 that node (see step 2); don't change DNS on that node for this check.
 A node with any `FAILING` row can't resolve external names through that server and needs
-the fix in Step 5 (Remediation). A node with only `PASS` rows resolves it now. A node that prints an
-error instead of rows was not checked: resolve the error and run this step again. If
+the fix in Step 5 (Remediation). A node with only `PASS` rows resolves it now. A server that
+doesn't answer shows as `FAILING`. A node that can't be reached prints a remoting error
+instead of rows and was not checked: resolve the error and run this step again. If
 every node passes here but the health-check result still shows the failure, the cause
 may have cleared since the check ran: re-run it as described in
 [Verification](#6-verification-prove-the-failure-cleared).
