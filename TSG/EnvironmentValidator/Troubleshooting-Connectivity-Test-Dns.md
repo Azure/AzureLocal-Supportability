@@ -85,19 +85,25 @@ if ($base) {
 
 if (-not $latest) {
     Write-Warning "No HealthCheck result file found on this node (the folder is missing or no health check has run yet). Use Option B, C, or D, or run this on a different node."
-}
-else {
+} else {
     Write-Host "Reading: $($latest.FullName)"
-    Get-Content $latest.FullName -Raw | ConvertFrom-Json |
-        Where-Object { $_.Name -eq 'AzStackHci_Connectivity_Test_Dns' -and $_.Status -ne 0 -and $_.Status -ne 'SUCCESS' } |
-        Select-Object Severity,
+    (Get-Content $latest.FullName -Raw | ConvertFrom-Json) |
+        Where-Object {
+            $_.Name -in @('AzStackHci_Connectivity_Test_Dns', 'AzStackHci_DNS_ExternalDnsResolution',
+                          'AzStackHci_DNS_Test_External_Hostname_Resolution') -and
+            $_.Status -ne 0 -and $_.Status -ne 'SUCCESS'
+        } |
+        Select-Object Name, Severity,
             @{ n = 'Source';      e = { $_.AdditionalData.Source } },
             @{ n = 'Detail';      e = { $_.AdditionalData.Detail } },
             Remediation
 }
 ```
 
-Each row is one currently-failing DNS server on one node. The `Detail` column is the
+The blocks in this guide match the legacy name and both newer names (see "Newer
+builds" in the overview), and the `Name` column shows which one your build emitted.
+Each row is one failing result: a legacy row covers one DNS server on one node, and a
+newer row lists each failing node as its own bullet. The `Detail` column is the
 precise error string; the `Remediation` column points at the public
 [Azure Local network requirements](https://learn.microsoft.com/azure/azure-local/concepts/firewall-requirements)
 documentation.
@@ -126,9 +132,12 @@ Event ID 17205, or from PowerShell:
 Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath "*[System[(EventID=17205)]]" -MaxEvents 2000 |
     ForEach-Object {
         try { $r = $_.Message | ConvertFrom-Json } catch { return }
-        if ($r.Name -eq 'AzStackHci_Connectivity_Test_Dns' -and $r.Status -ne 0 -and $r.Status -ne 'SUCCESS') {
+        if ($r.Name -in @('AzStackHci_Connectivity_Test_Dns', 'AzStackHci_DNS_ExternalDnsResolution',
+                        'AzStackHci_DNS_Test_External_Hostname_Resolution') -and
+            $r.Status -ne 0 -and $r.Status -ne 'SUCCESS') {
             [pscustomobject]@{
                 TimeCreated = $_.TimeCreated
+                Name        = $r.Name
                 Source      = $r.AdditionalData.Source
                 Detail      = $r.AdditionalData.Detail
             }
@@ -163,10 +172,20 @@ node's up adapters have no DNS server configured at all.
 A passing node, for contrast, reports a count of one or more and lists the resolved
 addresses, for example `Result returned 1 A records: <address>, expected at least 1.`
 
-> If a proxy is configured on a node (WinHTTP proxy), the check is skipped on that
-> node and reported as success, with a `Detail` of
-> `Skipping DNS resolution test on <node> because a proxy is configured.` That is
-> expected behavior, not a failure.
+> A proxy can make the check skip DNS and report success, with a `Detail` of
+> `Skipping DNS resolution test on <machine> because a proxy is configured.` That is
+> expected behavior, not a failure. The check reads only the advanced WinHTTP proxy
+> (`netsh winhttp show advproxy` reports a `Proxy` value); a proxy set only with
+> `netsh winhttp set proxy` doesn't make it skip. What it skips depends on the result name:
+>
+> - `AzStackHci_DNS_ExternalDnsResolution` and
+>   `AzStackHci_DNS_Test_External_Hostname_Resolution`: the check reads the proxy once,
+>   on the machine that runs it. If that machine has one, it skips the test for every
+>   node. A proxy on any other node doesn't skip anything, so if the result shows the
+>   failure, the check tested every node.
+> - `AzStackHci_Connectivity_Test_Dns` (older builds): the check reads each node's own
+>   proxy and skips only a node that has one; that node reports success. A node whose
+>   `netsh winhttp show advproxy` reports a `Proxy` value was not tested by the check.
 
 On builds that use the dedicated DNS validator (see "Newer builds" in the overview),
 the same failure reads slightly differently: it resolves `management.azure.com`,
@@ -183,38 +202,49 @@ the per-node bullet layout differ.
 
 ### 3. Identify the affected nodes
 
-Run across all nodes to see exactly which ones are failing and against which DNS
-server:
+The health-check result file is cluster-wide: every node reads the same file from the
+cluster shared volume, so the file alone doesn't show which node is failing now. Use
+Option A to see the failing result, then run the check's test on every node to see which
+nodes fail and against which DNS server. First set `$externalName` to the name in the
+failing `Detail`. On builds that use the dedicated DNS validator it depends on the
+cluster's registration cloud: `management.azure.com` for Azure public cloud,
+`management.usgovcloudapi.net` for Azure Government, and `management.chinacloudapi.cn`
+for Azure China. The legacy check queries `microsoft.com`. This step changes nothing:
 
 ```powershell
+$externalName = 'management.azure.com'
 Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
-    $base = 'C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\Updates\HealthCheck\System'
-    if (-not (Test-Path $base)) {
-        # Same fallback as Step 1 Option A: walk all ClusterStorage volumes.
-        $base = Get-ChildItem 'C:\ClusterStorage' -Directory -ErrorAction SilentlyContinue |
-            ForEach-Object { Join-Path $_.FullName 'Shares\SU1_Infrastructure_1\Updates\HealthCheck\System' } |
-            Where-Object { Test-Path $_ } | Select-Object -First 1
+    $name = $using:externalName
+    $up = @(Get-NetAdapter | Where-Object Status -eq 'Up' | ForEach-Object InterfaceIndex)
+    $configured = @(Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -in $up -and $_.ServerAddresses })
+    if (-not $configured) {
+        return [pscustomobject]@{ Result = 'FAILING'; Adapter = ''; Server = ''; Detail = 'No DNS server configured on an up adapter' }
     }
-    $latest = $null
-    if ($base) {
-        $latest = Get-ChildItem $base -Filter 'HealthCheckResult.EnvironmentChecker.*.json' -ErrorAction SilentlyContinue |
-            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    foreach ($a in $configured) {
+        foreach ($dns in $a.ServerAddresses) {
+            $count = @(Resolve-DnsName -Name $name -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue).Count
+            $result = 'PASS'
+            if ($count -eq 0) { $result = 'FAILING' }
+            [pscustomobject]@{ Result = $result; Adapter = $a.InterfaceAlias; Server = $dns; Detail = "$name returned $count record(s)" }
+        }
     }
-    if (-not $latest) {
-        # Emit an explicit NO DATA row so this node is never silently treated as passing.
-        return [pscustomobject]@{ Detail = 'NO DATA: no HealthCheck result file on this node (use Option C, the event log)' }
-    }
-    $failing = Get-Content $latest.FullName -Raw | ConvertFrom-Json |
-        Where-Object { $_.Name -eq 'AzStackHci_Connectivity_Test_Dns' -and $_.Status -ne 0 -and $_.Status -ne 'SUCCESS' } |
-        Select-Object @{ n = 'Detail'; e = { $_.AdditionalData.Detail } }
-    if ($failing) { $failing }
-    else { [pscustomobject]@{ Detail = 'PASS: no failing DNS result in the latest health check' } }
-} | Sort-Object PSComputerName | Select-Object PSComputerName, Detail
+} | Sort-Object PSComputerName | Format-Table PSComputerName, Result, Adapter, Server, Detail -AutoSize
 ```
 
-Every node now reports one of three things: a failing `Detail` (the node is failing,
-fix it), `PASS` (the check passed on that node), or `NO DATA` (the result could not be
-read on that node, so confirm it with Option C rather than assuming it passed).
+Each node prints one row for each DNS server on an up adapter. Like the check, it counts
+every record a server returns for the A query. It tests every node, with or without a
+proxy. For the `AzStackHci_DNS_*` result names that matches the check, which skips only
+when the machine that runs it has an advanced WinHTTP proxy, and then skips every node.
+For `AzStackHci_Connectivity_Test_Dns` (older builds), the check skipped any node whose
+own `netsh winhttp show advproxy` reports a `Proxy` value (see step 2): that node's rows
+here are not this failure, so don't change its DNS for this check. A node with any
+`FAILING` row can't resolve external names through that server and needs the fix in
+Step 5 (Remediation). A node with only `PASS` rows resolves it now. A server that
+doesn't answer shows as `FAILING`. A node that can't be reached prints a remoting error
+instead of rows and was not checked: resolve the error and run this step again. If
+every node passes here but the health-check result still shows the failure, the cause
+may have cleared since the check ran: re-run it as described in
+[Verification](#6-verification-prove-the-failure-cleared).
 
 ### 4. Consequences if you do not fix this
 
@@ -237,62 +267,238 @@ DNS-client configuration or on the upstream DNS server. Work through this on eac
 identified in Step 3.
 
 **Most common fix (start here).** The usual cause is a node pointed at a DNS server that
-cannot resolve external names. Re-point that node's management adapter at a DNS server
-that can (step 2 below), or add an external-resolving forwarder on the current server
-(step 4 below). The numbered steps confirm which of these applies; most failures are
-resolved by one of the two.
+cannot resolve external names. If the node's DNS servers differ from the ones entered at
+deployment, set them back (items 3 and 4 below). If the node already uses the
+deployment's servers, add an external-resolving forwarder on the failing server (item 5
+below). The numbered steps confirm which of these applies; most failures are resolved
+by one of the two.
 
 _New to any DNS term used below (A record, forwarder, split-horizon, WinHTTP proxy)? See
 the [Glossary](#glossary) at the end of this guide._
 
-1. List the DNS servers currently configured on the node:
+1. List the DNS servers currently configured on each adapter of the node, including an
+   adapter that has none:
 
    ```powershell
    Get-DnsClientServerAddress -AddressFamily IPv4 |
-       Where-Object ServerAddresses |
        Select-Object InterfaceAlias, @{ n = 'DnsServers'; e = { $_.ServerAddresses -join ', ' } }
    ```
 
-2. Confirm these are the DNS servers the cluster is supposed to use, comparing against
-   your documented management DNS servers. If the node has no DNS server on its
-   management adapter (the `No DNS server configured` signature), or the configured
-   servers are wrong, set the correct ones (per node, applies immediately, no reboot).
-
-   First identify which adapter is the management adapter, so the placeholders below are
-   concrete. It is the up adapter whose IPv4 address is the node's management IP; match
-   that IP to an `InterfaceAlias` here, then reuse the same `InterfaceAlias` from Step 1
-   to see the DNS servers currently on it:
+   Then identify which adapter is the management adapter. It is the up adapter whose IPv4
+   address is the node's management IP; match that IP to an `InterfaceAlias` here:
 
    ```powershell
    Get-NetIPConfiguration | Where-Object { $_.IPv4Address } |
        Select-Object InterfaceAlias, @{ n = 'IPv4'; e = { $_.IPv4Address.IPAddress -join ', ' } }
    ```
 
-   The correct `<dns1>`,`<dns2>` are your deployment's documented management DNS servers
-   (the same ones the healthy nodes resolve against). Record the original values first so
-   the change can be rolled back, then set them on the management adapter:
+2. Test each DNS server on each up adapter the same way the validator does, resolving
+   the external name directly against that server. Set `$externalName` to the name in the
+   failing `Detail`, as in Step 3. Like the check, the block counts every record a server
+   returns for the A query, so a server that answers with only an SOA record (a name that
+   exists but has no A record) passes. A name that doesn't exist returns nothing and fails.
+   This step changes nothing:
+
+   ```powershell
+   $externalName = 'management.azure.com'
+   $up = @(Get-NetAdapter | Where-Object Status -eq 'Up' | ForEach-Object InterfaceIndex)
+   foreach ($a in @(Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -in $up -and $_.ServerAddresses })) {
+       foreach ($dns in $a.ServerAddresses) {
+           $count = @(Resolve-DnsName -Name $externalName -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue).Count
+           '{0} | {1} | {2}: {3} record(s)' -f $a.InterfaceAlias, $dns, $externalName, ([int]$count)
+       }
+   }
+   ```
+
+   A server reporting `0 record(s)` is the failing one: the node reaches it, but it
+   cannot resolve external names. The first column shows which adapter it is set on. If
+   the block prints nothing, no up adapter has a DNS server (the
+   `No DNS server configured` signature).
+
+3. **Stop here and confirm** which case applies before you change anything. Compare the
+   management adapter's servers with the DNS servers entered when the cluster was
+   deployed (the healthy nodes use the same ones). The Azure Local
+   [DNS server considerations](https://learn.microsoft.com/azure/azure-local/plan/cloud-deployment-network-considerations#dns-server-considerations)
+   state that every node must use the same DNS servers and that changing the DNS servers
+   after deployment isn't supported.
+
+   - **The management adapter has no DNS server, or servers that differ from the ones
+     entered at deployment.** Setting this node back to the deployment's servers is the
+     fix. Continue with item 4.
+   - **The failing server from item 2 is on an adapter other than the management
+     adapter.** Deployment sets DNS servers on the management adapter only, so find out
+     with the network owner why that server is there. If it should not be, continue with
+     item 4 on that adapter.
+   - **The management adapter already has the servers entered at deployment, and item 2
+     shows one of them failing.** Don't replace it with a different server, and leave the
+     node unchanged. Fix that DNS server instead (item 5). If the server itself must be
+     replaced, open a Microsoft support case before you change any node.
+   - **The cluster isn't deployed yet** (the readiness check before deployment). Set the
+     servers you'll enter in the deployment configuration. Continue with item 4.
+
+4. Change the node's DNS servers only in a case item 3 sends here. First record the
+   current DNS servers of every adapter, including an adapter that has none, and whether
+   each list was set by hand (`static`) or supplied automatically (`automatic`). The block
+   saves the record to `dns-servers-before-change.json` in your profile folder and never
+   overwrites an earlier record, so run it before the change. It changes no network
+   setting:
+
+   ```powershell
+   & {
+       $recordFile = Join-Path $env:USERPROFILE 'dns-servers-before-change.json'
+       $sourceOf = {
+           param($ifIndex)
+           $guid = (Get-NetAdapter -InterfaceIndex $ifIndex -ErrorAction SilentlyContinue).InterfaceGuid
+           if (-not $guid) { return 'unknown' }
+           try {
+               $p = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid" -ErrorAction Stop
+           } catch { return 'unknown' }
+           if ($p.NameServer) { 'static' } else { 'automatic' }
+       }
+       $current = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Stop | ForEach-Object {
+           [pscustomobject]@{
+               InterfaceAlias  = $_.InterfaceAlias
+               ServerAddresses = [string[]]@($_.ServerAddresses | Where-Object { $_ })
+               Source          = & $sourceOf $_.InterfaceIndex
+           }
+       })
+       if (-not $current) { throw 'No adapter DNS settings were read, so nothing was recorded.' }
+       $current | Select-Object InterfaceAlias, @{ n = 'ServerAddresses'; e = { $_.ServerAddresses -join ', ' } }, Source |
+           Format-Table -AutoSize
+       if (Test-Path $recordFile) {
+           Write-Warning "A record saved $((Get-Item $recordFile).LastWriteTime) already exists at $recordFile and was not overwritten."
+       } else {
+           ConvertTo-Json -InputObject $current -Depth 3 | Set-Content -Path $recordFile -Encoding UTF8 -ErrorAction Stop
+           Write-Host "Recorded to $recordFile"
+       }
+   }
+   ```
+
+   Expect one row per adapter, with `static` or `automatic` in `Source`. If an adapter you
+   plan to change shows `unknown`, stop: the undo block can't put it back. If the block
+   prints an error instead of `Recorded to`, the record was not saved, so don't change
+   anything. If it warns that a record already exists, check the time it was saved: keep it
+   if it is from before this change, because it holds the values to undo. If it is from an
+   earlier change that is finished, rename that file (for example, add the date to its
+   name) and run the block again.
+
+   Then set the deployment's servers on the management adapter. Replace
+   `<ManagementAdapter>` with the adapter you identified in item 1, and `<dns1>`,`<dns2>`
+   with the DNS servers entered at deployment.
+
+   **Changes:** replaces the DNS servers on this node's management adapter. It applies at
+   once to every name lookup on the node, including Active Directory and cluster name
+   resolution, with no reboot. Other adapters, running VMs, and the other nodes are not
+   affected.
 
    ```powershell
    Set-DnsClientServerAddress -InterfaceAlias '<ManagementAdapter>' -ServerAddresses '<dns1>','<dns2>'
    ```
 
-3. Test each configured DNS server the same way the validator does, resolving the
-   external name directly against that server:
+   To remove a stale server from another adapter instead (item 3), run
+   `Get-DnsClientServerAddress -InterfaceAlias '<Adapter>' -AddressFamily IPv4 |
+   Set-DnsClientServerAddress -ResetServerAddresses` on that adapter. It removes only servers set by hand; a server supplied automatically comes
+   from that network's DHCP server and must be fixed there.
+
+   Compare every adapter with the record. An adapter recorded as `static` must have the
+   same source and the same servers in the same order. An adapter recorded as `automatic`
+   only has to still be automatic, because its servers come from the network. This step
+   changes nothing:
 
    ```powershell
-   foreach ($dns in ((Get-DnsClientServerAddress -AddressFamily IPv4).ServerAddresses | Sort-Object -Unique)) {
-       $count = (Resolve-DnsName -Name microsoft.com -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue).Count
-       '{0}: {1} A record(s)' -f $dns, ([int]$count)
+   & {
+       $recordFile = Join-Path $env:USERPROFILE 'dns-servers-before-change.json'
+       $sourceOf = {
+           param($ifIndex)
+           $guid = (Get-NetAdapter -InterfaceIndex $ifIndex -ErrorAction SilentlyContinue).InterfaceGuid
+           if (-not $guid) { return 'unknown' }
+           try {
+               $p = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid" -ErrorAction Stop
+           } catch { return 'unknown' }
+           if ($p.NameServer) { 'static' } else { 'automatic' }
+       }
+       $record = Get-Content -Path $recordFile -Raw -ErrorAction Stop | ConvertFrom-Json
+       foreach ($r in $record) {
+           $now = Get-DnsClientServerAddress -InterfaceAlias $r.InterfaceAlias -AddressFamily IPv4 -ErrorAction SilentlyContinue
+           $was = @($r.ServerAddresses | Where-Object { $_ }) -join ', '
+           $is = ''
+           $src = 'unknown'
+           if ($now) {
+               $is = @($now.ServerAddresses | Where-Object { $_ }) -join ', '
+               $src = & $sourceOf $now.InterfaceIndex
+           }
+           if (-not $now) {
+               $state = 'MISSING'
+           } elseif ($r.Source -eq 'unknown' -or $src -eq 'unknown') {
+               $state = 'UNKNOWN'
+               if ($was -eq $is) { $state = 'SAME' }
+           } elseif ($r.Source -ne $src -or ($src -eq 'static' -and $was -ne $is)) {
+               $state = 'CHANGED'
+           } else {
+               $state = 'SAME'
+           }
+           '{0,-8} {1}: recorded {2} [{3}], now {4} [{5}]' -f $state, $r.InterfaceAlias, $r.Source, $was, $src, $is
+       }
    }
    ```
 
-   A server reporting `0 A record(s)` is the failing one: the node reaches it, but it
-   cannot resolve external names.
+   After the change, expect `CHANGED` only for the adapter you changed, with the new
+   servers, and `SAME` for every other adapter. If another adapter shows `CHANGED` or
+   `MISSING` or `UNKNOWN`, or if domain or cluster name lookups start to fail, stop and undo the change
+   as below. Otherwise, confirm the fix with item 2 and
+   [Verification](#6-verification-prove-the-failure-cleared).
 
-4. Fix the failing DNS server, choosing the option that matches the environment:
+   To undo the change, put back the recorded servers. An adapter recorded as `static`
+   gets its recorded list back. An adapter recorded as `automatic` (including one that had
+   no DNS server) gets its static list removed, so it uses automatic servers again. The
+   block changes only the IPv4 DNS servers, which is what the record holds.
 
-   - If the configured server is wrong or stale, re-point the node at a DNS server
-     that can resolve external names (Step 2).
+   **Changes:** puts back the recorded DNS servers on each adapter of this node whose list
+   differs from the record. Adapters that match the record are not touched. It applies
+   immediately, with no reboot.
+
+   ```powershell
+   & {
+       $recordFile = Join-Path $env:USERPROFILE 'dns-servers-before-change.json'
+       $sourceOf = {
+           param($ifIndex)
+           $guid = (Get-NetAdapter -InterfaceIndex $ifIndex -ErrorAction SilentlyContinue).InterfaceGuid
+           if (-not $guid) { return 'unknown' }
+           try {
+               $p = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid" -ErrorAction Stop
+           } catch { return 'unknown' }
+           if ($p.NameServer) { 'static' } else { 'automatic' }
+       }
+       $record = Get-Content -Path $recordFile -Raw -ErrorAction Stop | ConvertFrom-Json
+       foreach ($r in $record) {
+           $now = Get-DnsClientServerAddress -InterfaceAlias $r.InterfaceAlias -AddressFamily IPv4 -ErrorAction SilentlyContinue
+           if (-not $now) { Write-Warning "$($r.InterfaceAlias): adapter not found, not restored."; continue }
+           $src = & $sourceOf $now.InterfaceIndex
+           $was = @($r.ServerAddresses | Where-Object { $_ })
+           $sameList = (@($now.ServerAddresses | Where-Object { $_ }) -join ',') -eq ($was -join ',')
+           if ($r.Source -eq 'unknown' -or $src -eq 'unknown') {
+               if ($sameList) { continue }
+               Write-Warning "$($r.InterfaceAlias): source unknown, not restored. Recorded: $($r.Source) [$($was -join ', ')]"
+               continue
+           }
+           if ($r.Source -eq $src -and ($src -eq 'automatic' -or $sameList)) { continue }
+           if ($r.Source -eq 'static') {
+               $now | Set-DnsClientServerAddress -ServerAddresses $was -ErrorAction Stop
+           } else {
+               $now | Set-DnsClientServerAddress -ResetServerAddresses -ErrorAction Stop
+           }
+           "Restored $($r.InterfaceAlias) to $($r.Source) [$($was -join ', ')]"
+       }
+   }
+   ```
+
+   Then run the compare block again. Every adapter must show `SAME`. If one still shows
+   `CHANGED` or `UNKNOWN`, set it by hand to the recorded servers and contact support.
+
+5. Fix the failing DNS server, choosing the option that matches the environment:
+
+   - If the configured server differs from the ones entered at deployment, or is a stale
+     server on another adapter, change the node as items 3 and 4 describe.
    - If the configured server is correct but internal-only, add a forwarder on that
      DNS server to a resolver that can answer external queries, or otherwise enable
      external resolution on it. This change is made on the DNS server, not on the
@@ -303,15 +509,37 @@ the [Glossary](#glossary) at the end of this guide._
    - Confirm that DNS traffic on port 53 from the nodes to the DNS servers is not
      blocked by a firewall.
 
-5. If the cluster intentionally has no direct outbound name resolution and uses a
-   proxy for all outbound traffic, configure the WinHTTP proxy on each node. When a
-   proxy is present, this check self-skips and reports success. Only do this if a
-   proxy is genuinely part of the design.
+6. If the cluster's deployment design routes outbound traffic through a proxy, record the
+   node's current WinHTTP proxy settings. A proxy changes only whether this check runs on a
+   node (see step 2), and the check reads only the advanced WinHTTP proxy. This step
+   changes nothing:
 
-Re-pointing a node's DNS client is a [LOW RISK] change: it is per-node, immediate, and
-reversible by restoring the previous servers. Changing an upstream DNS server is a
-[MEDIUM RISK] change, because it can affect other systems that use it, so coordinate with
-its owner. No node drain or reboot is required for DNS-client changes.
+   ```powershell
+   netsh winhttp show proxy
+   netsh winhttp show advproxy
+   $perUser = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue).ProxySettingsPerUser
+   if ($null -eq $perUser) { 'ProxySettingsPerUser: not set' } else { "ProxySettingsPerUser: $perUser" }
+   ```
+
+   Keep the output with your change record.
+
+7. **Stop here and confirm.** A missing proxy does not cause this failure, and adding a
+   proxy only makes this check skip, so it hides a DNS problem rather than fixing it. Fix
+   DNS with items 2 to 5. Don't configure the host proxy by hand: the Azure Local
+   [proxy requirements](https://learn.microsoft.com/azure/azure-local/plan/cloud-deployment-network-considerations#proxy-requirements)
+   say that since Azure Local 2506 the host proxy isn't configured manually, because Arc
+   registration sets it across WinINET, WinHTTP and the environment variables. If the
+   deployment design has a proxy that item 6 shows is missing on this node:
+
+   - On Azure Local 2610 or later, use `Update-AzureLocalProxy` as described in
+     [Update proxy settings](https://learn.microsoft.com/azure/azure-local/manage/update-proxy-settings).
+     It updates the proxy on the machines and Azure Arc resource bridge together.
+   - On earlier versions, open a Microsoft support case.
+
+Setting a node's DNS client back to the deployment's servers is per-node and immediate,
+and the undo block in item 4 puts the recorded servers back. Changing an upstream DNS
+server can affect other systems that use it, so coordinate with its owner. No node drain
+or reboot is required for DNS-client changes.
 
 ### 6. Verification: prove the failure cleared
 
@@ -346,8 +574,9 @@ Plain-language definitions of the DNS terms used in this guide. Experienced read
 skip this section; it is here so the steps above stay short.
 
 - **A record:** the basic DNS record that maps a name (such as `microsoft.com`) to an
-  IPv4 address. This check passes only when a configured DNS server returns at least one
-  A record for the external name.
+  IPv4 address. This check asks each configured DNS server for the A record of the
+  external name, and passes a server whose response contains any record, including an SOA
+  record when the name exists but has no A record.
 - **DNS server / resolver:** the server a node asks to turn a name into an address. Each
   node lists one or more on its network adapters; this check tests each one.
 - **Forwarder:** a setting on a DNS server that hands off queries it cannot answer itself
@@ -361,5 +590,8 @@ skip this section; it is here so the steps above stay short.
   external name, so the server answers internal lookups but returns nothing for the
   public name this check asks for.
 - **WinHTTP proxy:** a system-level outbound proxy configured on a node. When one is set,
-  the node routes outbound traffic through it, and this DNS check self-skips on that node
-  and reports success.
+  the node routes outbound traffic through it. This check reads only the advanced WinHTTP
+  proxy (`netsh winhttp show advproxy` reports a `Proxy` value). For the `AzStackHci_DNS_*`
+  result names, a proxy on the machine that runs the check skips the test for every node.
+  For `AzStackHci_Connectivity_Test_Dns`, it skips only the node that has it. A skipped
+  test reports success.
