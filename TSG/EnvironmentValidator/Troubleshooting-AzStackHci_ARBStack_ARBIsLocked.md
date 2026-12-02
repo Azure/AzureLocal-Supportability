@@ -74,7 +74,7 @@ if (-not $latest) {
 
 The same record is on the Windows event log as Event ID 17205 in `AzStackHciEnvironmentChecker`, and in the Azure portal on the cluster's **Updates** tab when a pre-update health check fails.
 
-**Where else you'll see this.** The check writes its result on the machine that ran the health check. If you're not sure which machine that was, check each one. Where the result appears, and where it doesn't:
+**Where else you'll see this.** The event and the report files below are written only on the machine that ran the health check, so if you're not sure which machine that was, check each one. Where the result appears, and where it doesn't:
 
 | Surface | Status | Evidence |
 | --- | --- | --- |
