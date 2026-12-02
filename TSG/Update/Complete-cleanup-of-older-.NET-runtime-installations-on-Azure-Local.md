@@ -268,6 +268,8 @@ Invoke-Command -ComputerName $servers -ScriptBlock {
 }
 ```
 
+If the block reports on a node that a `runonce` process "is not stopped in the specified time-out", RunOnce processing on that node was still running after 30 minutes, and closing the session ended it. RunOnce deletes each entry before it runs the command, so that cleanup won't run again by itself. Don't process RunOnce on that node again. Run the check on it, verify its runtime inventory, and contact Microsoft Support with both outputs.
+
 Command completion alone does not establish that .NET cleanup succeeded. Verify the runtime inventory and remaining artifacts on every target node.
 
 ## Option 3: Delete .NET Folders (last resort)
