@@ -244,6 +244,8 @@ Run [Check for pending .NET uninstall entries](#check-for-pending-net-uninstall-
 
 **Changes:** runs every pending RunOnce command on each node in `$servers`, including the .NET uninstall commands, which remove those .NET versions. Nodes not in `$servers` are not changed.
 
+`runonce.exe` returns before the commands it starts have finished, and closing the remote session ends them, so the block waits until RunOnce processing on each node is done.
+
 Replace the example names with your approved target nodes:
 
 ```powershell
@@ -259,6 +261,10 @@ Invoke-Command -ComputerName $servers -ScriptBlock {
     if (Test-Path -LiteralPath $runOnce32 -PathType Leaf) {
         & $runOnce32 /Explorer
     }
+
+    # Wait for RunOnce processing in this session to finish before the session closes.
+    $session = (Get-Process -Id $PID).SessionId
+    Get-Process -Name runonce -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session } | Wait-Process -Timeout 1800
 }
 ```
 
