@@ -291,8 +291,9 @@ the [Glossary](#glossary) at the end of this guide._
 2. Test each DNS server on each up adapter the same way the validator does, resolving
    the external name directly against that server. Set `$externalName` to the name in the
    failing `Detail`, as in Step 3. Like the check, the block counts every record a server
-   returns for the A query, so a server that answers with only an SOA record passes. This
-   step changes nothing:
+   returns for the A query, so a server that answers with only an SOA record (a name that
+   exists but has no A record) passes. A name that doesn't exist returns nothing and fails.
+   This step changes nothing:
 
    ```powershell
    $externalName = 'management.azure.com'
@@ -604,7 +605,8 @@ skip this section; it is here so the steps above stay short.
 
 - **A record:** the basic DNS record that maps a name (such as `microsoft.com`) to an
   IPv4 address. This check asks each configured DNS server for the A record of the
-  external name, and passes a server that returns any record in answer.
+  external name, and passes a server whose response contains any record, including an SOA
+  record when the name exists but has no A record.
 - **DNS server / resolver:** the server a node asks to turn a name into an address. Each
   node lists one or more on its network adapters; this check tests each one.
 - **Forwarder:** a setting on a DNS server that hands off queries it cannot answer itself
