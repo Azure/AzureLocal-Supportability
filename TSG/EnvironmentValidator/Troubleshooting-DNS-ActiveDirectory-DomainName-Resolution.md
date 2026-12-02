@@ -222,8 +222,9 @@ record passes. `PASS` means the check accepts that server; it doesn't prove that
 has an A record. This step runs on a deployed cluster; before deployment, use Remediation
 step 2 on each machine.
 A node with any `FAILING` row can't resolve the AD domain name through that server and needs
-the fix in Step 5 (Remediation). A node with only `PASS` rows resolves it now. A node that prints an
-error instead of rows was not checked: resolve the error and run this step again. If
+the fix in Step 5 (Remediation). A node with only `PASS` rows resolves it now. A server
+that doesn't answer shows as `FAILING`. A node that can't be reached prints a remoting
+error instead of rows and was not checked: resolve the error and run this step again. If
 every node passes here but the health-check result still shows the failure, the cause
 may have cleared since the check ran: re-run it as described in
 [Verification](#6-verification-prove-the-failure-cleared).
@@ -269,8 +270,8 @@ split-horizon)? See the [Glossary](#glossary) at the end of this guide._
        Select-Object InterfaceAlias, @{ n = 'DnsServers'; e = { $_.ServerAddresses -join ', ' } }
    ```
 
-2. Test each configured DNS server the same way the validator does, resolving the AD
-   domain name directly against that server. On a machine that is joined to the domain,
+2. Test each DNS server on each up adapter the same way the validator does, resolving
+   the AD domain name directly against that server. On a machine that is joined to the domain,
    the block uses its domain. On a machine that isn't joined yet, replace
    `<AD domain FQDN>` with the AD domain name entered in the deployment configuration,
    which is the name the deployment check resolves:
@@ -279,7 +280,9 @@ split-horizon)? See the [Glossary](#glossary) at the end of this guide._
    $cs = Get-CimInstance Win32_ComputerSystem
    $adDomain = $cs.Domain
    if (-not $cs.PartOfDomain) { $adDomain = '<AD domain FQDN>' }
-   foreach ($dns in ((Get-DnsClientServerAddress -AddressFamily IPv4).ServerAddresses | Sort-Object -Unique)) {
+   $up = @(Get-NetAdapter | Where-Object Status -eq 'Up' | ForEach-Object InterfaceIndex)
+   $servers = @(Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -in $up }).ServerAddresses
+   foreach ($dns in ($servers | Sort-Object -Unique)) {
        $count = @(Resolve-DnsName -Name $adDomain -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue).Count
        '{0}: {1} record(s) for {2}' -f $dns, ([int]$count), $adDomain
    }
