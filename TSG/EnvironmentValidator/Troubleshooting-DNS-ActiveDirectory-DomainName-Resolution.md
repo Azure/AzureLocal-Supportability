@@ -218,7 +218,8 @@ Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
 
 Each node prints one row for each DNS server on an up adapter. Like the check, it counts
 every record a server returns for the A query, so a server that answers with only an SOA
-record passes. `PASS` means the check accepts that server; it doesn't prove that the name
+record (a name that exists but has no A record) passes. A name that doesn't exist returns
+nothing and fails. `PASS` means the check accepts that server; it doesn't prove that the name
 has an A record. This step runs on a deployed cluster; before deployment, use Remediation
 step 2 on each machine.
 A node with any `FAILING` row can't resolve the AD domain name through that server and needs
@@ -274,25 +275,28 @@ split-horizon)? See the [Glossary](#glossary) at the end of this guide._
    the AD domain name directly against that server. On a machine that is joined to the domain,
    the block uses its domain. On a machine that isn't joined yet, replace
    `<AD domain FQDN>` with the AD domain name entered in the deployment configuration,
-   which is the name the deployment check resolves:
+   which is the name the deployment check resolves. Paste or run the block at once; it
+   stops if the placeholder is still there:
 
    ```powershell
-   $cs = Get-CimInstance Win32_ComputerSystem
-   $adDomain = $cs.Domain
-   if (-not $cs.PartOfDomain) { $adDomain = '<AD domain FQDN>' }
-   $up = @(Get-NetAdapter | Where-Object Status -eq 'Up' | ForEach-Object InterfaceIndex)
-   $servers = @(@(Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -in $up }).ServerAddresses | Where-Object { $_ })
-   if (-not $servers) { 'No DNS server configured on an up adapter' }
-   foreach ($dns in ($servers | Sort-Object -Unique)) {
-       $count = @(Resolve-DnsName -Name $adDomain -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue).Count
-       '{0}: {1} record(s) for {2}' -f $dns, ([int]$count), $adDomain
+   & {
+       $cs = Get-CimInstance Win32_ComputerSystem
+       $adDomain = $cs.Domain
+       if (-not $cs.PartOfDomain) { $adDomain = '<AD domain FQDN>' }
+       if ($adDomain -match '^<') { throw 'Replace <AD domain FQDN> with the AD domain name from the deployment configuration.' }
+       $up = @(Get-NetAdapter | Where-Object Status -eq 'Up' | ForEach-Object InterfaceIndex)
+       $servers = @(@(Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -in $up }).ServerAddresses | Where-Object { $_ })
+       if (-not $servers) { 'No DNS server configured on an up adapter' }
+       foreach ($dns in ($servers | Sort-Object -Unique)) {
+           $count = @(Resolve-DnsName -Name $adDomain -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue).Count
+           '{0}: {1} record(s) for {2}' -f $dns, ([int]$count), $adDomain
+       }
    }
    ```
 
    Like the check, the block counts every record a server returns for the A query, so a
-   server that answers with only an SOA record passes, even though the name then has no A
-   record. A server reporting `0 record(s)`
-   is the failing one: the node reaches it, but it cannot resolve the AD domain name. If
+   server that answers with only an SOA record (a name that exists but has no A record)
+   passes. A server reporting `0 record(s)` is the failing one: the node reaches it, but it cannot resolve the AD domain name. If
    the block prints `No DNS server configured on an up adapter`, the node has the
    `No DNS server configured` signature; continue with step 3.
 
@@ -532,7 +536,8 @@ skip this section; it is here so the steps above stay short.
 
 - **A record:** the basic DNS record that maps a name (such as `contoso.local`) to an
   IPv4 address. This check asks each configured DNS server for the A record of the
-  Active Directory domain name, and passes a server that returns any record in answer.
+  Active Directory domain name, and passes a server whose response contains any record,
+  including an SOA record when the name exists but has no A record.
 - **DNS server / resolver:** the server a node asks to turn a name into an address. Each
   node lists one or more on its network adapters; this check tests each one.
 - **Active Directory DNS zone / domain controller:** the DNS zone that holds the records
