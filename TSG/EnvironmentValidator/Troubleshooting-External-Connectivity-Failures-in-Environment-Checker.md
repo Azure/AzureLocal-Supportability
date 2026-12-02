@@ -21,7 +21,7 @@
 - [Where this failure appears](#where-this-failure-appears)
 - [Collect results from every node](#collect-results-from-every-node)
 - [Classify the failure](#classify-the-failure)
-- [Current high-incidence examples](#current-high-incidence-examples)
+- [Examples of failing targets](#examples-of-failing-targets)
 - [Mitigation](#mitigation)
 - [Verify the fix](#verify-the-fix)
 - [Escalation and handoff](#escalation-and-handoff)
@@ -32,7 +32,7 @@
 
 | Date | Version | Summary |
 | --- | --- | --- |
-| 2026-09-30 | 3.0 | Modernized the public article and added emitted-target examples for the highest current fleet failure families. |
+| 2026-09-30 | 3.0 | Modernized the public article and added emitted-target examples for common failure families. |
 | 2026-09-17 | 2.0 | Added current diagnosis, verification, and evidence collection guidance. |
 
 # AzStackHci_Connectivity_ExternalConnectivityFailures
@@ -440,10 +440,10 @@ identify the failing layer.
 | The requested host succeeds, then a redirected host fails | Missing redirect destination in the allow list | Record every `Location` and final URL. Allow the required redirected host, not only the short link. |
 | The destination is reachable with `curl`, but the validator still fails or tests an unexpected retired target | Product target or validator drift | Record the module version, manifest final URL, target definition, validator result, and raw log. Escalate to Microsoft support or the Environment Validator product group. |
 
-## Current high-incidence examples
+## Examples of failing targets
 
-These examples were selected from a fleet snapshot on September 30, 2026. They show
-common result families and diagnostic shapes, not a permanent endpoint allow list.
+These examples show common result families and diagnostic shapes, not a permanent
+endpoint allow list.
 Result names, target hosts, ports, and applicable operations can change by release,
 cloud, Arc Gateway state, and manifest version. Always use the current failed result's
 `Name`, `DisplayName`, `TargetResourceName`, `AdditionalData.Status`, and
@@ -459,12 +459,10 @@ cloud, Arc Gateway state, and manifest version. Always use the current failed re
 | Common evidence | `Unable to connect`, timeout, HTTP 403, or a TLS send failure |
 | Required distinction | The same result name can represent several Azure Arc endpoint families. Filter on the exact emitted target URI. |
 
-The global manifest resolved from `https://aka.ms/hciconnectivitytargets` on
-October 1, 2026 emits `gbl.his.arc.azure.com` for this Azure Arc target. A
-September 30, 2026 fleet snapshot also contained older, fleet-observed
-`https://<region>.obo.arc.azure.com:8084` results. That older family is historical
-evidence, not a current allow-list value. In every case, parse and test the URI emitted
-by the affected build rather than copying either example.
+The global manifest resolved from `https://aka.ms/hciconnectivitytargets` on October 1,
+2026 emits `gbl.his.arc.azure.com` for this Azure Arc target. A result can also name a
+regional `https://<region>.obo.arc.azure.com:8084` target. In every case, parse and test
+the URI emitted by the affected build rather than copying either example.
 
 **[READ-ONLY]** Parse and test the exact target:
 
@@ -537,8 +535,7 @@ Mitigation direction:
 $targetUri = [uri]'<paste-TargetResourceName>'
 $targetPort = if ($targetUri.IsDefaultPort) {
     if ($targetUri.Scheme -eq 'http') { 80 } else { 443 }
-}
-else {
+} else {
     $targetUri.Port
 }
 
@@ -565,8 +562,7 @@ Mitigation direction:
 $targetUri = [uri]'<paste-TargetResourceName>'
 $targetPort = if ($targetUri.IsDefaultPort) {
     if ($targetUri.Scheme -eq 'http') { 80 } else { 443 }
-}
-else {
+} else {
     $targetUri.Port
 }
 
