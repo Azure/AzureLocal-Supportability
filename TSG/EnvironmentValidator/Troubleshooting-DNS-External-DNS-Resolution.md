@@ -405,24 +405,42 @@ Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
     if ([bool]($advProxy | ConvertFrom-Json -ErrorAction SilentlyContinue).Proxy) {
         return [pscustomobject]@{ Result = 'SKIPPED'; Adapter = ''; Server = ''; Detail = 'Advanced WinHTTP proxy set: the check skips DNS on this node' }
     }
-    $up = @(Get-NetAdapter | Where-Object Status -eq 'Up' | ForEach-Object InterfaceIndex)
-    $configured = @(Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -in $up -and $_.ServerAddresses })
+    $up = @(Get-NetAdapter -ErrorAction Stop | Where-Object Status -eq 'Up' | ForEach-Object InterfaceIndex)
+    $configured = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Stop | Where-Object { $_.InterfaceIndex -in $up -and $_.ServerAddresses })
     if (-not $configured) {
         return [pscustomobject]@{ Result = 'FAILING'; Adapter = ''; Server = ''; Detail = 'No DNS server configured on an up adapter' }
     }
     foreach ($a in $configured) {
         foreach ($dns in $a.ServerAddresses) {
-            $count = @(Resolve-DnsName -Name $name -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue).Count
+            $count = 0
+            $tries = 0
+            $queryError = ''
+            while ($tries -lt 3 -and $count -eq 0) {
+                $tries++
+                $queryErr = $null
+                $count = @(Resolve-DnsName -Name $name -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue -ErrorVariable queryErr).Count
+                if ($count -eq 0) {
+                    if ($queryErr) { $queryError = $queryErr[0].Exception.Message }
+                    if ($tries -lt 3) { Start-Sleep -Seconds 5 }
+                }
+            }
             $result = 'PASS'
-            if ($count -eq 0) { $result = 'FAILING' }
-            [pscustomobject]@{ Result = $result; Adapter = $a.InterfaceAlias; Server = $dns; Detail = "$name returned $count record(s)" }
+            $detail = "$name returned $count record(s) (attempt $tries of 3)"
+            if ($count -eq 0) {
+                $result = 'FAILING'
+                if ($queryError) { $detail += ": $queryError" }
+            }
+            [pscustomobject]@{ Result = $result; Adapter = $a.InterfaceAlias; Server = $dns; Detail = $detail }
         }
     }
-} | Sort-Object PSComputerName | Format-Table PSComputerName, Result, Adapter, Server, Detail -AutoSize
+} | Sort-Object PSComputerName | Format-Table PSComputerName, Result, Adapter, Server, Detail -AutoSize -Wrap
 ```
 
 Each node prints one row for each DNS server on an up adapter. Like the check, it counts
-every record a server returns for the A query. A node whose `netsh winhttp show advproxy`
+every record a server returns for the A query and tries a server up to three times,
+5 seconds apart, before it reports `FAILING`. A `FAILING` row also shows the query error,
+such as a timeout or `DNS name does not exist`, which the check's own `Detail` leaves out;
+use it to choose the lane in Remediation step 2. A node whose `netsh winhttp show advproxy`
 reports a `Proxy` value prints one `SKIPPED` row instead, because the check skips DNS on
 that node. A node with any `FAILING` row can't resolve the external name through that
 server and needs the fix in [Remediation](#remediation). A node with only `PASS` rows
