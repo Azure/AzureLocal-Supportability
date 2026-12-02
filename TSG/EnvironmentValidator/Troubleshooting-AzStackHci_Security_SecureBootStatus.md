@@ -201,7 +201,7 @@ On Azure Local the 2023 Secure Boot certificates are installed by the **platform
 
    **Changes:** restarts one node at a time. Its VMs and other workloads move to the other nodes during the drain; resuming the node doesn't move them back unless a group is set to fail back. While the node is out of the Azure Local VM configuration (from step 3 to step 6), no new Azure Local VMs are placed on it; the VMs on the other nodes aren't affected. The other nodes keep running.
 
-   **Plan for:** a maintenance window, enough free capacity on the other nodes to run the drained node's VMs, and the node's BitLocker recovery key backed up. Until step 6 adds the node back, Azure Local VMs can't be placed on it, so the cluster has one node less of capacity for new VMs.
+   **Plan for:** a maintenance window, enough free capacity on the other nodes to run the drained node's VMs, and the node's BitLocker recovery key backed up. Until step 6 adds the node back, Azure Local VMs can't be placed on it, so new VMs can use only the capacity of the other nodes.
 
 **Background and step-by-step remediation (read these):**
 
