@@ -206,18 +206,20 @@ Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
     foreach ($a in $configured) {
         foreach ($dns in $a.ServerAddresses) {
             foreach ($name in @($adDomain)) {
-                $count = @(Resolve-DnsName -Name $name -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue |
-                    Where-Object { $_.Type -eq 'A' }).Count
+                $count = @(Resolve-DnsName -Name $name -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue).Count
                 $result = 'PASS'
                 if ($count -eq 0) { $result = 'FAILING' }
-                [pscustomobject]@{ Result = $result; Adapter = $a.InterfaceAlias; Server = $dns; Detail = "$name returned $count A record(s)" }
+                [pscustomobject]@{ Result = $result; Adapter = $a.InterfaceAlias; Server = $dns; Detail = "$name returned $count record(s)" }
             }
         }
     }
 } | Sort-Object PSComputerName | Format-Table PSComputerName, Result, Adapter, Server, Detail -AutoSize
 ```
 
-Each node prints one row for each DNS server on an up adapter.
+Each node prints one row for each DNS server on an up adapter. Like the check, it counts
+every record a server returns for the A query, so a server that answers with only an SOA
+record passes. This step runs on a deployed cluster; before deployment, use Remediation
+step 2 on each machine.
 A node with any `FAILING` row can't resolve the AD domain name through that server and needs
 the fix in Step 5 (Remediation). A node with only `PASS` rows resolves it now. A node that prints an
 error instead of rows was not checked: resolve the error and run this step again. If
@@ -255,7 +257,9 @@ _New to any DNS term used below (A record, forwarder, conditional forwarder,
 split-horizon)? See the [Glossary](#glossary) at the end of this guide._
 
 1. Determine the AD domain name to resolve, and list the DNS servers currently
-   configured on the node:
+   configured on the node. On a machine that isn't joined to the domain yet (before
+   deployment), `Domain` is the workgroup name; the name to resolve is then the AD domain
+   name entered in the deployment configuration:
 
    ```powershell
    "AD domain: " + (Get-CimInstance Win32_ComputerSystem).Domain
@@ -265,19 +269,24 @@ split-horizon)? See the [Glossary](#glossary) at the end of this guide._
    ```
 
 2. Test each configured DNS server the same way the validator does, resolving the AD
-   domain name directly against that server:
+   domain name directly against that server. On a machine that is joined to the domain,
+   the block uses its domain. On a machine that isn't joined yet, replace
+   `<AD domain FQDN>` with the AD domain name entered in the deployment configuration,
+   which is the name the deployment check resolves:
 
    ```powershell
-   $adDomain = (Get-CimInstance Win32_ComputerSystem).Domain
+   $cs = Get-CimInstance Win32_ComputerSystem
+   $adDomain = $cs.Domain
+   if (-not $cs.PartOfDomain) { $adDomain = '<AD domain FQDN>' }
    foreach ($dns in ((Get-DnsClientServerAddress -AddressFamily IPv4).ServerAddresses | Sort-Object -Unique)) {
-       $count = @(Resolve-DnsName -Name $adDomain -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue |
-           Where-Object { $_.Type -eq 'A' }).Count
-       '{0}: {1} A record(s)' -f $dns, ([int]$count)
+       $count = @(Resolve-DnsName -Name $adDomain -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue).Count
+       '{0}: {1} record(s) for {2}' -f $dns, ([int]$count), $adDomain
    }
    ```
 
-   A server reporting `0 A record(s)` is the failing one: the node reaches it, but it
-   cannot resolve the AD domain name.
+   Like the check, the block counts every record a server returns for the A query, so a
+   server that answers with only an SOA record passes. A server reporting `0 record(s)`
+   is the failing one: the node reaches it, but it cannot resolve the AD domain name.
 
 3. Set the node back to the deployment's DNS servers, only if it differs from them.
    Compare the servers from step 1 with the DNS servers entered when the cluster was
@@ -295,7 +304,10 @@ split-horizon)? See the [Glossary](#glossary) at the end of this guide._
      Bridge can't be changed. Fix that DNS server instead (step 4). If the server itself
      must be replaced, open a Microsoft support case before you change any node.
    - **The cluster isn't deployed yet** (the readiness check before deployment). Set the
-     servers you'll enter in the deployment configuration. Continue with this step.
+     servers you'll enter in the deployment configuration. Continue with this step, and
+     afterwards confirm with step 2 (with the AD domain name from the deployment
+     configuration) and by running the deployment validation again, not with
+     Verification, which applies to a deployed cluster.
 
    Identify the management adapter, so the placeholders below are concrete. It is the up
    adapter whose IPv4 address is the node's management IP; match that IP to an
@@ -406,8 +418,9 @@ split-horizon)? See the [Glossary](#glossary) at the end of this guide._
 
    After the change, expect `CHANGED` for the management adapter only, with the new
    servers, and `SAME` for every other adapter. If another adapter shows `CHANGED` or
-   `MISSING` or `UNKNOWN`, stop and undo the change as below. Then confirm the fix with step 2 and
-   [Verification](#6-verification-prove-the-failure-cleared).
+   `MISSING` or `UNKNOWN`, stop and undo the change as below. Then confirm the fix with step 2
+   and [Verification](#6-verification-prove-the-failure-cleared) (before deployment, with
+   step 2 and the deployment validation).
 
    To undo the change, put back the recorded servers. An adapter recorded as `static`
    gets its recorded list back. An adapter recorded as `automatic` (including one that had
@@ -510,8 +523,8 @@ Plain-language definitions of the DNS terms used in this guide. Experienced read
 skip this section; it is here so the steps above stay short.
 
 - **A record:** the basic DNS record that maps a name (such as `contoso.local`) to an
-  IPv4 address. This check passes only when a configured DNS server returns at least one
-  A record for the Active Directory domain name.
+  IPv4 address. This check asks each configured DNS server for the A record of the
+  Active Directory domain name, and passes a server that returns any record in answer.
 - **DNS server / resolver:** the server a node asks to turn a name into an address. Each
   node lists one or more on its network adapters; this check tests each one.
 - **Active Directory DNS zone / domain controller:** the DNS zone that holds the records
