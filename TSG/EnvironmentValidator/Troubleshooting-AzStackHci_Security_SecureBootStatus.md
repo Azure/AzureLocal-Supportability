@@ -53,10 +53,11 @@ if (-not $latest) {
         ForEach-Object {
             $d = $_.AdditionalData.Detail
             [pscustomobject]@{
+                Node = $_.TargetResourceName
                 NeedsAttention = ($d -match 'Installed:\s*False') -or ($d -notmatch 'BootManagerUpdatedAndInUse')
                 Detail = $d
             }
-        }
+        } | Format-List
 }
 ```
 
@@ -135,9 +136,47 @@ On Azure Local the 2023 Secure Boot certificates are installed by the **platform
    (Get-CimInstance -Class Win32_BIOS).SMBIOSBIOSVersion
    ```
 
-   Apply Secure Boot updates and BIOS/UEFI firmware updates in separate maintenance steps, not on the same reboot. See the canonical Secure Boot TSG (linked below) for the per-OEM minimum-BIOS table and the firmware-update prerequisites.
+   Apply Secure Boot updates and BIOS/UEFI firmware updates in separate maintenance steps, not on the same reboot. See the canonical Secure Boot TSG (linked below) for the per-OEM minimum-BIOS table and the firmware-update prerequisites. A firmware update outside the Solution Update needs the node restarted: update one node at a time, with the same storage checks, drain, resume and resync wait as the reboot steps in Case B below.
 
-3. **If a node stays incomplete because it needs another reboot (Case B):** the number of reboots required is not deterministic. Drain the node, reboot it, then resume it with `Resume-ClusterNode` (a drained node comes back `Paused` after the reboot), and re-check. Or wait for the next Solution Update to continue.
+3. **If a node stays incomplete because it needs another reboot (Case B):** the number of reboots required is not deterministic. Wait for the next Solution Update to continue, or reboot the nodes yourself, **one node at a time**, as [Failover cluster maintenance procedures](https://learn.microsoft.com/azure/azure-local/manage/maintain-servers) describes. Run these commands on another node of the cluster, not on the node you restart. For each node, replace `<node>` with its name:
+
+   1. Confirm the volumes are healthy. Every volume must show `HealthStatus` `Healthy` and `OperationalStatus` `OK`. If any volume doesn't, stop: don't take a node down until storage is healthy.
+
+      ```powershell
+      Get-VirtualDisk | Format-Table FriendlyName, HealthStatus, OperationalStatus -AutoSize
+      ```
+
+   2. Pause the node and move its workloads to the other nodes. When the drain finishes, the node's `State` is `Paused` and its `DrainStatus` is `Completed`. While `DrainStatus` is `InProgress`, run the second command again. If the drain stops because storage is unhealthy, or `DrainStatus` is `Failed`, don't restart the node: resume it with `Resume-ClusterNode -Name '<node>'` and fix the cause first.
+
+      ```powershell
+      $null = Suspend-ClusterNode -Name '<node>' -Drain
+      Get-ClusterNode -Name '<node>' | Format-Table Name, State, DrainStatus -AutoSize
+      ```
+
+   3. Restart the node. The first command returns when the node accepts PowerShell again, or fails after 30 minutes. If it fails because someone is signed in to the node, have them sign out first. Then confirm the node is back in the cluster: its `State` is `Paused`, because a paused node stays paused across a restart. If it shows `Down`, wait a few minutes and run the second command again.
+
+      ```powershell
+      Restart-Computer -ComputerName '<node>' -Wait -For PowerShell -Timeout 1800 -Delay 15
+      Get-ClusterNode -Name '<node>' | Format-Table Name, State -AutoSize
+      ```
+
+   4. Resume the node so it takes workloads again. Its `State` changes to `Up`.
+
+      ```powershell
+      Resume-ClusterNode -Name '<node>'
+      ```
+
+   5. Wait for storage to resync before you take the next node down. Run this until it returns nothing, then run step 1 again and confirm every volume is `Healthy` and `OK`. Repair jobs can take from minutes to hours, depending on how much data changed.
+
+      ```powershell
+      Get-StorageJob
+      ```
+
+   Then re-check the node as in [3. Identify the affected nodes](#3-identify-the-affected-nodes).
+
+   **Changes:** restarts one node at a time. Its VMs and other workloads move to the other nodes during the drain and can move back after it's resumed. The other nodes keep running.
+
+   **Plan for:** a maintenance window, enough free capacity on the other nodes to run the drained node's VMs, and the node's BitLocker recovery key backed up. On a single-node system there's nowhere to move the VMs, so they stop while the node restarts.
 
 **Background and step-by-step remediation (read these):**
 
