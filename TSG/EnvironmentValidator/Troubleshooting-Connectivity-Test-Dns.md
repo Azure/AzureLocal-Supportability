@@ -525,7 +525,8 @@ the [Glossary](#glossary) at the end of this guide._
    items 2 to 5.
 
    **Changes:** sets the node's machine-wide advanced WinHTTP proxy, a setting chosen at
-   deployment, and the `ProxySettingsPerUser` policy value. Outbound web traffic from the
+   deployment. With `setting-scope=machine`, `netsh` also writes the `ProxySettingsPerUser`
+   policy value, which is why item 6 records it. Outbound web traffic from the
    node that uses WinHTTP, including Azure Arc and update traffic, then goes through the
    proxy. Other nodes are not changed.
 
@@ -545,6 +546,10 @@ the [Glossary](#glossary) at the end of this guide._
    **Changes:** clears the node's machine-wide advanced WinHTTP proxy, and removes the
    `ProxySettingsPerUser` value if it wasn't set before.
 
+   The command below puts back `"AutoDetect": true`, the value item 6 shows on a node with
+   no advanced proxy. If item 6 showed `"AutoDetect": false`, change `true` to `false` at
+   the end of the command before you run it.
+
    ```powershell
    netsh --% winhttp set advproxy setting-scope=machine settings="{\"Proxy\":\"\",\"ProxyBypass\":\"\",\"AutoconfigUrl\":\"\",\"AutoDetect\":true}"
    ```
@@ -556,7 +561,7 @@ the [Glossary](#glossary) at the end of this guide._
    ```
 
    Then run the item 6 block again. Its output must match what you recorded. If it
-   doesn't, for example if `AutoDetect` differs, contact Microsoft Support.
+   doesn't, contact Microsoft Support.
 
 Setting a node's DNS client back to the deployment's servers is per-node and immediate,
 and the undo block in item 4 puts the recorded servers back. Changing an upstream DNS
