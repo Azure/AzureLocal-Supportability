@@ -327,7 +327,7 @@ the [Glossary](#glossary) at the end of this guide._
      fix. Continue with item 4.
    - **The failing server from item 2 is on an adapter other than the management
      adapter.** Deployment sets DNS servers on the management adapter only, so find out
-     with the network owner why that server is there. If it should not be, remove it with
+     with the network owner why that server is there. If it should not be, continue with
      item 4 on that adapter.
    - **The management adapter already has the servers entered at deployment, and item 2
      shows one of them failing.** Don't replace it with a different server, and leave the
