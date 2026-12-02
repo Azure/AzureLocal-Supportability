@@ -202,32 +202,48 @@ $EvidenceRoot = Join-Path $env:SystemDrive (
 New-Item -ItemType Directory -Path $EvidenceRoot `
     -ErrorAction Stop | Out-Null
 
-$EventStart = (Get-Date).AddMinutes(-30)
+$EventStart = (Get-Date).ToUniversalTime().AddMinutes(-30)
 
+# Query each log by name, so a log that cannot be read prints a warning that
+# names the node and log instead of reading as no events.
 $ClusterEvents = Invoke-Command -ComputerName $Nodes.Name `
     -ArgumentList $EventStart -ScriptBlock {
         param($StartTime)
-        Get-WinEvent -FilterHashtable @{
-            LogName = 'System'
-            ProviderName = 'Microsoft-Windows-FailoverClustering'
-            Id = 1069, 1135, 1177, 5120, 5142
-            StartTime = $StartTime
-        } -ErrorAction SilentlyContinue |
-            Select-Object MachineName, TimeCreated, Id, LevelDisplayName, Message
+        $Since = $StartTime.ToUniversalTime().ToString(
+            'o', [System.Globalization.CultureInfo]::InvariantCulture)
+        try {
+            Get-WinEvent -LogName 'System' -FilterXPath (
+                "*[System[Provider[@Name='Microsoft-Windows-FailoverClustering'] and " +
+                "(EventID=1069 or EventID=1135 or EventID=1177 or EventID=5120 or " +
+                "EventID=5142) and TimeCreated[@SystemTime>='$Since']]]"
+            ) -ErrorAction Stop |
+                Select-Object MachineName, TimeCreated, Id, LevelDisplayName, Message
+        } catch {
+            if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') {
+                Write-Warning "$env:COMPUTERNAME could not read the System log: $($_.Exception.Message)"
+            }
+        }
     }
 
 $SmbRdmaEvents = Invoke-Command -ComputerName $Nodes.Name `
     -ArgumentList $EventStart -ScriptBlock {
         param($StartTime)
+        $Since = $StartTime.ToUniversalTime().ToString(
+            'o', [System.Globalization.CultureInfo]::InvariantCulture)
         foreach ($Log in @(Get-WinEvent -ListLog '*SMB*' -ErrorAction SilentlyContinue |
             Where-Object IsEnabled)) {
-            Get-WinEvent -FilterHashtable @{
-                LogName = $Log.LogName
-                StartTime = $StartTime
-            } -ErrorAction SilentlyContinue |
-                Where-Object { "$($_.Message)" -match '(?i)RDMA' } |
-                Select-Object MachineName, LogName, TimeCreated, Id,
-                    LevelDisplayName, Message
+            try {
+                Get-WinEvent -LogName $Log.LogName -FilterXPath (
+                    "*[System[TimeCreated[@SystemTime>='$Since']]]"
+                ) -ErrorAction Stop |
+                    Where-Object { "$($_.Message)" -match '(?i)RDMA' } |
+                    Select-Object MachineName, LogName, TimeCreated, Id,
+                        LevelDisplayName, Message
+            } catch {
+                if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') {
+                    Write-Warning "$env:COMPUTERNAME could not read the $($Log.LogName) log: $($_.Exception.Message)"
+                }
+            }
         }
     }
 
@@ -237,6 +253,8 @@ $SmbRdmaEvents | Sort-Object TimeCreated |
     Export-Csv -NoTypeInformation -Path (Join-Path $EvidenceRoot 'smb-rdma-events.csv')
 }
 ```
+
+If the block prints a warning that a node could not read a log, the timeline is missing that log for that node. Fix the access problem and run the block again before you rely on the timeline.
 
 The decisive correlation is a common UTC interval that includes both:
 
@@ -5278,7 +5296,7 @@ record the explicit disposition, and rename the original with a
 `-dispositioned-<UTC timestamp>` suffix before a new attempt. Never delete or
 overwrite the original failure evidence. The recording block below does the rename.
 
-First list the events for review. This block is read-only. It re-runs the event queries from the original validation start, shows every event that the check returns now, and prints an `EventSetSha256` value that identifies exactly that set. It also defines the helper functions that the recording block uses.
+First list the events for review. This block is read-only. It runs the same event queries as the checks, from the original validation start, shows every event that the checks return now, and prints an `EventSetSha256` value that identifies exactly that set. It also defines the helper functions that the recording block uses. If it stops with an error because a node cannot read one of the logs, fix that access problem and run it again; the checks stop on the same error.
 
 **Paste or run the whole block at once, not line by line.** It runs as one unit so that a failed check stops everything after it. It starts with `. {` so that the functions it defines remain in the session for the recording block.
 
@@ -5323,13 +5341,16 @@ function Get-ActiveValidationEventSet {
     $Events = @(Invoke-Command -ComputerName $Nodes.Name `
         -ArgumentList $WindowStartUtc -ScriptBlock {
             param($StartTime)
+            # The same queries and start time as the checks, so the listing
+            # shows exactly the events that the checks return.
+            $Since = $StartTime.ToUniversalTime().ToString(
+                'o', [System.Globalization.CultureInfo]::InvariantCulture)
             try {
-                Get-WinEvent -FilterHashtable @{
-                    LogName = 'System'
-                    ProviderName = 'Microsoft-Windows-FailoverClustering'
-                    Id = 1069, 1135, 1177, 5120, 5142
-                    StartTime = $StartTime
-                } -ErrorAction Stop |
+                Get-WinEvent -LogName 'System' -FilterXPath (
+                    "*[System[Provider[@Name='Microsoft-Windows-FailoverClustering'] and " +
+                    "(EventID=1069 or EventID=1135 or EventID=1177 or EventID=5120 or " +
+                    "EventID=5142) and TimeCreated[@SystemTime>='$Since']]]"
+                ) -ErrorAction Stop |
                     Select-Object MachineName, LogName, RecordId,
                         ProviderName, Id, TimeCreated, Message
             } catch {
@@ -5340,10 +5361,9 @@ function Get-ActiveValidationEventSet {
             foreach ($Log in @(Get-WinEvent -ListLog '*SMB*' `
                 -ErrorAction Stop | Where-Object IsEnabled)) {
                 try {
-                    Get-WinEvent -FilterHashtable @{
-                        LogName = $Log.LogName
-                        StartTime = $StartTime
-                    } -ErrorAction Stop |
+                    Get-WinEvent -LogName $Log.LogName -FilterXPath (
+                        "*[System[TimeCreated[@SystemTime>='$Since']]]"
+                    ) -ErrorAction Stop |
                         Where-Object {
                             $_.Level -le 3 -and $_.Message -match 'RDMA'
                         } |
