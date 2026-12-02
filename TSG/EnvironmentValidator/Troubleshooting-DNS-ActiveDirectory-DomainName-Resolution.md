@@ -281,7 +281,8 @@ split-horizon)? See the [Glossary](#glossary) at the end of this guide._
    $adDomain = $cs.Domain
    if (-not $cs.PartOfDomain) { $adDomain = '<AD domain FQDN>' }
    $up = @(Get-NetAdapter | Where-Object Status -eq 'Up' | ForEach-Object InterfaceIndex)
-   $servers = @(Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -in $up }).ServerAddresses
+   $servers = @(@(Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -in $up }).ServerAddresses | Where-Object { $_ })
+   if (-not $servers) { 'No DNS server configured on an up adapter' }
    foreach ($dns in ($servers | Sort-Object -Unique)) {
        $count = @(Resolve-DnsName -Name $adDomain -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue).Count
        '{0}: {1} record(s) for {2}' -f $dns, ([int]$count), $adDomain
@@ -291,7 +292,9 @@ split-horizon)? See the [Glossary](#glossary) at the end of this guide._
    Like the check, the block counts every record a server returns for the A query, so a
    server that answers with only an SOA record passes, even though the name then has no A
    record. A server reporting `0 record(s)`
-   is the failing one: the node reaches it, but it cannot resolve the AD domain name.
+   is the failing one: the node reaches it, but it cannot resolve the AD domain name. If
+   the block prints `No DNS server configured on an up adapter`, the node has the
+   `No DNS server configured` signature; continue with step 3.
 
 3. Set the node back to the deployment's DNS servers, only if it differs from them.
    Compare the servers from step 1 with the DNS servers entered when the cluster was
