@@ -97,7 +97,7 @@ if ($null -eq $regValue) {
 }
 ```
 
-The check prints `MISSING` both when the `NetworkControllerNodeNames` value doesn't exist and when the `NcHostAgent\Parameters` key itself doesn't exist. The NcHostAgent service creates that key, so if `Test-Path` on the `$regPath` above returns `False`, this host doesn't have the Network Controller host agent configured: stop here and check the host's SDN configuration instead of creating the key by hand.
+The check prints the red `MISSING` line both when the `NetworkControllerNodeNames` value doesn't exist and when the `NcHostAgent\Parameters` key itself doesn't exist. The NcHostAgent service creates that key, so if `Test-Path` on the `$regPath` above returns `False`, this host doesn't have the Network Controller host agent configured: stop here and check the host's SDN configuration instead of creating the key by hand.
 
 If the check prints anything other than the VM names in green, populate the value with the Network Controller VM names. The value is a multi-string value with one VM name per entry, the format SDN Express writes. The certificate rotation connects to each entry as a separate computer name, so several names in one entry separated by commas don't work. An earlier version of this article wrote the names that way, so a value in that format must be rewritten with one name per entry; the block below does that.
 
