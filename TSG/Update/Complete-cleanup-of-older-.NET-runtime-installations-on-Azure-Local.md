@@ -107,7 +107,7 @@ $pendingDotNetCheck = {
             if ($command -notmatch '(?i)dotnet|aspnetcore|windowsdesktop|\.NET|Package Cache') { continue }
             $found++
             $isUninstall = $command -match '(?i)(^|\s)[/-]uninstall(\s|$)'
-            $result = 'REVIEW: not a recognized .NET runtime uninstall; do not process RunOnce until it is identified'
+            $result = "REVIEW: not a recognized .NET runtime uninstall; don't sign in to the node or process RunOnce. Contact Microsoft Support"
             if ($isUninstall -and $command -match '(?i)(dotnet-runtime|aspnetcore-runtime|windowsdesktop-runtime|dotnet-hosting|dotnet-sdk)-(\d+)\.(\d+)\.(\d+)(-win-([a-z0-9]+))?') {
                 $family = $Matches[1].ToLowerInvariant()
                 $version = [version]"$($Matches[2]).$($Matches[3]).$($Matches[4])"
@@ -197,7 +197,7 @@ Act on the result for each node:
 | `No pending .NET uninstall entries` | Nothing is waiting for an administrator sign-in. Options 1 and 2 don't remove any .NET version on this node. | Leave the older version in place, or follow [Option 3](#option-3-delete-net-folders-last-resort). |
 | `OK` only | Each entry uninstalls an older version of .NET 10 or earlier with an installer that isn't affected by the known issue, and a newer version of each runtime it removes is installed for the same architecture. | Continue with Option 1 or Option 2. |
 | `STOP` | The entry runs an affected .NET 10 installer, or it would remove the newest installed version of a runtime for that architecture. | Don't sign in to the node, don't process RunOnce, and don't delete folders. Remove the `STOP` entries as described next, then run the check again. If an older .NET 10 version that you want removed is still installed, contact Microsoft Support. |
-| `REVIEW` | The check can't show that the entry is safe. For example: the command doesn't run a .NET installer with `/uninstall`; no newer version of that runtime and architecture is installed; the installer is for .NET 11 or later, or for an architecture the check doesn't cover, such as Arm64; it's a .NET SDK installer; or it's an ASP.NET Core Hosting Bundle, which also installs the ASP.NET Core Module for Internet Information Services (IIS). | Don't process RunOnce on this node until you confirm that the entry is safe to run, for example that a newer version of what it removes is installed. If you can't confirm it, contact Microsoft Support. |
+| `REVIEW` | The check can't show that the entry is safe. For example: the command doesn't run a .NET installer with `/uninstall`; no newer version of that runtime and architecture is installed; the installer is for .NET 11 or later, or for an architecture the check doesn't cover, such as Arm64; it's a .NET SDK installer; or it's an ASP.NET Core Hosting Bundle, which also installs the ASP.NET Core Module for Internet Information Services (IIS). | Don't sign in to the node, don't process RunOnce, and don't delete folders. Contact Microsoft Support. The check labels the entry `REVIEW` on every run, and the removal step doesn't remove it, so Options 1, 2 and 3 stay closed on this node. |
 
 If the check can't reach a node, or can't read a RunOnce key on it, it prints an error for that node instead of a result, and that node is not checked. Resolve the error and run the check again.
 
@@ -227,7 +227,7 @@ Expected result: a `REMOVED, was STOP` line for each deleted value, the `OK` and
    **Changes:** the sign-in runs every pending RunOnce command on this node, including the .NET uninstall commands, which remove those .NET versions. Other nodes are not changed.
 4. Allow the pending RunOnce cleanup action to execute.
 5. Verify that the intended obsolete patch-version artifacts have been removed and required runtimes remain installed.
-6. Run the check again before anyone signs in to the node again. If it reports a `STOP` line, remove that entry as described in [Remove pending STOP entries](#remove-pending-stop-entries) before the next sign-in. A runtime inventory alone doesn't show this case, because the newest version stays installed until that next sign-in.
+6. Run the check again before anyone signs in to the node again. If it reports a `STOP` line, remove that entry as described in [Remove pending STOP entries](#remove-pending-stop-entries) before the next sign-in. If it reports a `REVIEW` line, don't sign in to the node or process RunOnce again, and contact Microsoft Support. A runtime inventory alone doesn't show this case, because the newest version stays installed until that next sign-in.
 7. Validate the health of affected services and applications.
 
 Repeat these steps on each affected node. Signing in to one node does not process RunOnce on other nodes.
@@ -236,7 +236,7 @@ Repeat these steps on each affected node. Signing in to one node does not proces
 
 For environments with many nodes, interactive sign-in to every node may be impractical. The following procedure invokes the 64-bit RunOnce executable and, when present, the 32-bit executable through PowerShell remoting. This invokes RunOnce processing remotely without performing a full interactive administrator sign-in.
 
-Run [Check for pending .NET uninstall entries](#check-for-pending-net-uninstall-entries) first, and target only nodes that report no `STOP` or `REVIEW` line. After this procedure, run the check again before you run the procedure a second time or anyone signs in to the node. Each run processes pending entries again.
+Run [Check for pending .NET uninstall entries](#check-for-pending-net-uninstall-entries) first, and target only nodes that report no `STOP` or `REVIEW` line. After this procedure, run the check again before you run the procedure a second time or anyone signs in to the node. Each run processes pending entries again. If it reports a `STOP` line, remove that entry as described in [Remove pending STOP entries](#remove-pending-stop-entries). If it reports a `REVIEW` line, don't sign in to the node or process RunOnce again, and contact Microsoft Support.
 
 > **Caution:** RunOnce processing is not limited to .NET cleanup. Other eligible pending RunOnce actions may also execute. User-specific actions run in the remote session's account context, which may differ from an interactive sign-in.
 >
@@ -280,7 +280,7 @@ If you know the exact version that is impacting you then you can use this to fin
 
 Before removing a version folder:
 
-1. Run [Check for pending .NET uninstall entries](#check-for-pending-net-uninstall-entries). If it reports `STOP`, remove those entries first. Deleting a folder doesn't remove a pending entry, which still runs at the next administrator sign-in.
+1. Run [Check for pending .NET uninstall entries](#check-for-pending-net-uninstall-entries). If it reports `STOP`, remove those entries first. If it reports `REVIEW`, stop and contact Microsoft Support. Deleting a folder doesn't remove a pending entry, which still runs at the next administrator sign-in.
 2. Confirm that a newer patch is installed within the same major/minor version line, runtime family, and architecture.
 3. Confirm that applications and platform components no longer require the exact older version, including applications configured not to roll forward.
 4. Confirm that the runtime is not currently in use.
