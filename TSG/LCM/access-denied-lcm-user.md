@@ -192,10 +192,10 @@ To set TrustedHosts, use one of the commands below and replace the placeholder v
 (Get-Item WSMan:\localhost\Client\TrustedHosts).Value | Set-Content "$env:USERPROFILE\TrustedHosts-before.txt"
 ```
 
-To set it back later, run the following. If the list was empty when you saved it, this sets it back to empty.
+To set it back later, run the following. If the list was empty when you saved it, this sets it back to empty. If the saved file is missing or can't be read, the command stops with an error and changes nothing.
 
 ```powershell
-Set-Item WSMan:\localhost\Client\TrustedHosts -Value ("$(Get-Content "$env:USERPROFILE\TrustedHosts-before.txt" -Raw)".Trim()) -Force
+Set-Item WSMan:\localhost\Client\TrustedHosts -Value ("$(Get-Content "$env:USERPROFILE\TrustedHosts-before.txt" -Raw -ErrorAction Stop)".Trim()) -Force
 ```
 
 ```PowerShell
