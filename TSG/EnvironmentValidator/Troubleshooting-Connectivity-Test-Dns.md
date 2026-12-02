@@ -231,7 +231,9 @@ Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
 Each node prints one row for each DNS server on an up adapter. Like the check, it counts
 every record a server returns for the A query. A node whose `netsh winhttp show advproxy`
 reports a `Proxy` value prints one `SKIPPED` row instead, because the check skips DNS on
-that node (see step 2); don't change DNS on that node for this check.
+that node (see step 2); don't change DNS on that node for this check. The block reads that
+value the same way the check does: `show advproxy` prints three header lines and then the
+settings as JSON.
 A node with any `FAILING` row can't resolve external names through that server and needs
 the fix in Step 5 (Remediation). A node with only `PASS` rows resolves it now. A server that
 doesn't answer shows as `FAILING`. A node that can't be reached prints a remoting error
