@@ -60,9 +60,8 @@ if ($base) {
 }
 if (-not $latest) {
     Write-Warning "No HealthCheck result on this node; use the az lock query below or read the AzStackHciEnvironmentChecker event log (Event ID 17205)."
-}
-else {
-    Get-Content $latest.FullName -Raw | ConvertFrom-Json |
+} else {
+    (Get-Content $latest.FullName -Raw | ConvertFrom-Json) | ForEach-Object { $_ } |
         Where-Object { $_.Name -like '*ARBIsLocked*' } |
         ForEach-Object {
             [pscustomobject]@{
@@ -163,7 +162,7 @@ For the full background on the update-time failure this prevents (including the 
 - [ARB upgrade fails with ApplianceResourceScopeLocked (appliance scope lock)](../Update/UpgradeArbAndExtensions_fails_ApplianceResourceScopeLocked.md)
 - [Known issue: ScopeLockedError during ARB Upgrade](../Upgrade/Known-issue-ScopeLockedError-ARB-Upgrade.md)
 
-Removing an Azure resource lock is a [LOW RISK] metadata change that does not affect the running ARB. Confirm with the lock's owner first, since the lock may have been applied deliberately to protect the resource.
+**Changes:** deletes one Azure resource lock at the scope where it is defined. A lock on the appliance protects the ARB appliance resource and the extensions installed on it. A lock on the resource group or subscription also protects every other resource in that scope, so deleting it removes that protection from all of them, not only from the ARB. Nothing changes on the cluster machines, the ARB VM, or running VMs and AKS workloads. Confirm with the lock's owner first, since the lock may have been applied deliberately, and ask them whether to re-create it after the update finishes.
 
 ### 6. Verification: prove the failure cleared
 
@@ -187,5 +186,5 @@ Confirm `HealthState` is `Success` with a current `HealthCheckDate`. A healthy n
 ## Glossary
 
 - **ARB (Arc Resource Bridge):** the on-cluster management appliance that projects Azure Local's Arc-enabled resources into Azure. It is represented in Azure as a `Microsoft.ResourceConnector/appliances` resource.
-- **Resource lock:** an Azure Resource Manager control that prevents changes to a resource. A `CanNotDelete` lock blocks deletion; a `ReadOnly` lock blocks all writes. Locks are inherited, so a lock on a subscription or resource group also applies to the ARB inside it.
+- **Resource lock:** an Azure Resource Manager control that prevents changes to a resource. A `CanNotDelete` lock blocks deletion; a `ReadOnly` lock blocks all writes. Locks are inherited, so a lock on a subscription or resource group also applies to the ARB inside it, and a lock on the ARB also applies to the extensions installed on it.
 - **`ApplianceResourceScopeLocked`:** the error the ARB upgrade raises during a solution update when the appliance is locked; this check surfaces that lock ahead of the update.
