@@ -299,31 +299,41 @@ If there is uncertainty about a version or its dependencies, contact Microsoft S
 
 The script does not determine whether removal is safe. Complete the dependency and maintenance checks before enabling deletion.
 
-**Changes:** as written, nothing, because the `Remove-Item` line is commented out. With that line uncommented, it deletes the `$version` folder of each of the three shared runtimes on each node in `$servers` where the folder exists. Nodes not in `$servers` are not changed.
+**Changes:** as written, nothing, because the `Remove-Item` line is commented out. With that line uncommented, it deletes the `$version` folder of each of the three shared runtimes on each node in `$servers` where the folder exists. Nodes not in `$servers` are not changed. Paste or run the whole block at once: it is wrapped in `& { }`, so a missing or malformed `$version` stops all of it, and each node refuses to act without an exact version or on a runtime folder itself.
 
 > [!WARNING]
 > A deleted runtime folder can't be recovered from the node. To restore that version, reinstall it.
 
 ```powershell
-$version = "<Exact version you want to check. example: 10.0.15>"
+& {
+    $version = "<Exact version you want to check. example: 10.0.15>"
 
-if ($version -notmatch '^\d+\.\d+\.\d+$') {
-    throw 'Specify an exact stable runtime version, such as 10.0.14.'
-}
+    if ($version -notmatch '^\d+\.\d+\.\d+$') {
+        throw 'Specify an exact stable runtime version, such as 10.0.14.'
+    }
 
-# Replace these
-$servers = @("ServerA", "ServerB")
+    # Replace these
+    $servers = @("ServerA", "ServerB")
 
-[string[]]$folders = @(
-    "C:\Program Files\dotnet\shared\Microsoft.NETCore.App\$($version)",
-    "C:\Program Files\dotnet\shared\Microsoft.AspNetCore.App\$($version)",
-    "C:\Program Files\dotnet\shared\Microsoft.WindowsDesktop.App\$($version)"
-)
+    [string[]]$roots = @(
+        "C:\Program Files\dotnet\shared\Microsoft.NETCore.App",
+        "C:\Program Files\dotnet\shared\Microsoft.AspNetCore.App",
+        "C:\Program Files\dotnet\shared\Microsoft.WindowsDesktop.App"
+    )
 
-Invoke-Command -ComputerName $servers -ScriptBlock {
-    param([string[]]$folders)
-        Write-Verbose "Checking folders on $($env:COMPUTERNAME) ; Folders to check: $($folders -join ', ')" -Verbose
-        foreach($folder in $folders) {
+    Invoke-Command -ComputerName $servers -ScriptBlock {
+        param([string[]]$roots, [string]$version)
+        # Second guard: never act without an exact version, or on a runtime folder itself.
+        if ([string]::IsNullOrWhiteSpace($version) -or $version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "$($env:COMPUTERNAME): no exact version was given, so nothing was checked or removed."
+        }
+        foreach ($root in $roots) {
+            $folder = Join-Path $root $version
+            if ((Split-Path -Leaf $folder) -ne $version -or $folder.TrimEnd('\') -eq $root.TrimEnd('\')) {
+                Write-Warning "$($env:COMPUTERNAME): $folder is not a version folder, so it was skipped."
+                continue
+            }
+            Write-Verbose "Checking $folder on $($env:COMPUTERNAME)" -Verbose
             if (Test-Path -LiteralPath $folder -PathType Container) {
                 Write-Verbose "$($env:COMPUTERNAME) contains the specified version folder: $($folder)" -Verbose
 
@@ -331,7 +341,8 @@ Invoke-Command -ComputerName $servers -ScriptBlock {
                 # Remove-Item -LiteralPath $folder -Recurse -Force
             }
         }
-} -ArgumentList @(,$folders)
+    } -ArgumentList $roots, $version
+}
 ```
 
 ## Verify installed runtimes
