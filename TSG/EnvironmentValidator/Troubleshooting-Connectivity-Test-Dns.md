@@ -172,13 +172,13 @@ node's up adapters have no DNS server configured at all.
 A passing node, for contrast, reports a count of one or more and lists the resolved
 addresses, for example `Result returned 1 A records: <address>, expected at least 1.`
 
-> If a node has an advanced WinHTTP proxy, which `netsh winhttp show advproxy` reports
-> with a `Proxy` value, the check is skipped on that node and reported as success, with
-> a `Detail` of
-> `Skipping DNS resolution test on <node> because a proxy is configured.` That is
-> expected behavior, not a failure.
-> A proxy set only with `netsh winhttp set proxy`, which `netsh winhttp show proxy`
-> reports, doesn't make the check skip.
+> If the machine that runs the check has an advanced WinHTTP proxy (`netsh winhttp show
+> advproxy` reports a `Proxy` value), the check skips the whole test, for every node, and
+> reports success with a `Detail` of
+> `Skipping DNS resolution test on <machine> because a proxy is configured.` That is
+> expected behavior, not a failure. A proxy on any other node doesn't skip anything, and a
+> proxy set only with `netsh winhttp set proxy` doesn't either: if the result shows the
+> failure, the check tested every node.
 
 On builds that use the dedicated DNS validator (see "Newer builds" in the overview),
 the same failure reads slightly differently: it resolves `management.azure.com`,
@@ -208,10 +208,6 @@ for Azure China. The legacy check queries `microsoft.com`. This step changes not
 $externalName = 'management.azure.com'
 Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
     $name = $using:externalName
-    $line1, $line2, $line3, $advProxy = netsh winhttp show advproxy
-    if ([bool]($advProxy | ConvertFrom-Json -ErrorAction SilentlyContinue).Proxy) {
-        return [pscustomobject]@{ Result = 'SKIPPED'; Adapter = ''; Server = ''; Detail = 'Advanced WinHTTP proxy set: the check skips DNS on this node' }
-    }
     $up = @(Get-NetAdapter | Where-Object Status -eq 'Up' | ForEach-Object InterfaceIndex)
     $configured = @(Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -in $up -and $_.ServerAddresses })
     if (-not $configured) {
@@ -229,12 +225,9 @@ Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
 ```
 
 Each node prints one row for each DNS server on an up adapter. Like the check, it counts
-every record a server returns for the A query. A node whose `netsh winhttp show advproxy`
-reports a `Proxy` value prints one `SKIPPED` row instead, because the check skips DNS on
-that node (see step 2); don't change DNS on that node for this check. The block reads that
-value the same way the check does: `show advproxy` prints three header lines and then the
-settings as JSON.
-A node with any `FAILING` row can't resolve external names through that server and needs
+every record a server returns for the A query, and it tests every node, with or without a
+proxy: the check skips only when the machine that runs it has an advanced WinHTTP proxy,
+and then it skips every node. A node with any `FAILING` row can't resolve external names through that server and needs
 the fix in Step 5 (Remediation). A node with only `PASS` rows resolves it now. A server that
 doesn't answer shows as `FAILING`. A node that can't be reached prints a remoting error
 instead of rows and was not checked: resolve the error and run this step again. If
@@ -507,8 +500,9 @@ the [Glossary](#glossary) at the end of this guide._
 
 6. If the cluster intentionally has no direct outbound name resolution and uses a
    proxy for all outbound traffic, the node needs the proxy from the deployment design.
-   The check skips DNS on a node only when `netsh winhttp show advproxy` reports a
-   `Proxy` value. A proxy set only with `netsh winhttp set proxy` doesn't make it skip.
+   The check skips the test for every node when the machine that runs it has an advanced
+   WinHTTP proxy (`netsh winhttp show advproxy` reports a `Proxy` value). A proxy set only
+   with `netsh winhttp set proxy` doesn't make it skip.
    Record the node's current WinHTTP proxy settings first. This step changes nothing:
 
    ```powershell
@@ -620,6 +614,6 @@ skip this section; it is here so the steps above stay short.
   external name, so the server answers internal lookups but returns nothing for the
   public name this check asks for.
 - **WinHTTP proxy:** a system-level outbound proxy configured on a node. When one is set,
-  the node routes outbound traffic through it. This DNS check skips a node, and reports
-  success, only when the node's advanced WinHTTP proxy (`netsh winhttp show advproxy`)
-  has a `Proxy` value.
+  the node routes outbound traffic through it. When the machine that runs this DNS check
+  has an advanced WinHTTP proxy (`netsh winhttp show advproxy` reports a `Proxy` value),
+  the check skips the test for every node and reports success.
