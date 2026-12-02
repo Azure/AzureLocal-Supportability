@@ -88,24 +88,40 @@ if ($null -eq $regValue) {
     Write-Host "NetworkControllerNodeNames registry key is MISSING." -ForegroundColor Red
 } elseif ([string]::IsNullOrWhiteSpace($regValue.NetworkControllerNodeNames)) {
     Write-Host "NetworkControllerNodeNames registry key EXISTS but is EMPTY." -ForegroundColor Yellow
+} elseif (@($regValue.NetworkControllerNodeNames) -like '*,*') {
+    Write-Host "NetworkControllerNodeNames has more than one name in an entry (the old comma-separated format): $($regValue.NetworkControllerNodeNames)" -ForegroundColor Yellow
+} elseif (@($regValue.NetworkControllerNodeNames) -match '[<>]') {
+    Write-Host "NetworkControllerNodeNames still holds a placeholder name: $($regValue.NetworkControllerNodeNames)" -ForegroundColor Yellow
 } else {
     Write-Host "NetworkControllerNodeNames: $($regValue.NetworkControllerNodeNames)" -ForegroundColor Green
 }
 ```
 
-If the key is missing or empty, populate it with the Network Controller VM names. The value is a multi-string value with one VM name per entry, the format SDN Express writes. The certificate rotation connects to each entry as a separate computer name, so don't put several names in one entry separated by commas.
+If the check prints anything other than the VM names in green, populate the value with the Network Controller VM names. The value is a multi-string value with one VM name per entry, the format SDN Express writes. The certificate rotation connects to each entry as a separate computer name, so several names in one entry separated by commas don't work. An earlier version of this article wrote the names that way, so a value in that format must be rewritten with one name per entry; the block below does that.
 
 **Changes:** creates the `NetworkControllerNodeNames` value on this host, or replaces it if it exists. Nothing else changes: the NcHostAgent service is not restarted, and running VMs are not affected. The check above shows the value before the change.
 
 ```powershell
-# Replace <NC-VM1>, <NC-VM2>, <NC-VM3> with your actual NC VM names, one per entry
-$ncNodeNames = @('<NC-VM1>', '<NC-VM2>', '<NC-VM3>')
+$regPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\NcHostAgent\Parameters'
 
-# create the value, or replace it if it exists
-New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\NcHostAgent\Parameters' -Name 'NetworkControllerNodeNames' -Value $ncNodeNames -PropertyType "MultiString" -Force
+# Replace <NC-VM1>, <NC-VM2>, <NC-VM3> with your actual NC VM names, one per entry.
+$ncNodeNames = @('<NC-VM1>', '<NC-VM2>', '<NC-VM3>')
+# To convert a value in the old comma-separated format instead, remove the # from the next line to reuse the names it holds.
+# $ncNodeNames = @((Get-ItemProperty -Path $regPath -Name 'NetworkControllerNodeNames' -ErrorAction Stop).NetworkControllerNodeNames)
+
+# One name per entry: split any entry that holds several comma-separated names.
+$ncNodeNames = @($ncNodeNames | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+
+if ($ncNodeNames.Count -eq 0 -or @($ncNodeNames -match '[<>]').Count -gt 0) {
+    Write-Host "Nothing was written. Set `$ncNodeNames to your Network Controller VM names first." -ForegroundColor Red
+} else {
+    # create the value, or replace it if it exists
+    New-ItemProperty -Path $regPath -Name 'NetworkControllerNodeNames' -Value ([string[]]$ncNodeNames) -PropertyType "MultiString" -Force | Out-Null
+    Write-Host "NetworkControllerNodeNames written, one name per entry: $($ncNodeNames -join ', ')" -ForegroundColor Green
+}
 ```
 
-Run the check above again. It should print the VM names.
+Run the check above again. It should print the VM names in green, separated by spaces.
 
 > **Important:** Repeat this step on every Hyper-V host in the cluster.
 
