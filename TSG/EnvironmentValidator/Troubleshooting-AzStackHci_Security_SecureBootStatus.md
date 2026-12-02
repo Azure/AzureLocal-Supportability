@@ -153,7 +153,7 @@ On Azure Local the 2023 Secure Boot certificates are installed by the **platform
       Get-ClusterNode -Name '<node>' | Format-Table Name, State, DrainStatus -AutoSize
       ```
 
-   3. Once `DrainStatus` is `Completed`, remove the node from the Azure Local VM configuration, so no new VMs are placed on it while it's out. The block then lists the nodes in that configuration and checks the node you removed. The name check is case-insensitive. The last line must read `<node> is NOT listed`. If it reads `<node> is still listed` or `<node>: UNKNOWN` (the configuration couldn't be read), don't restart the node. Put it back the way it was with `New-MocPhysicalNode -NodeName '<node>'`, then `Resume-ClusterNode -Name '<node>'`, and find out why before you try again.
+   3. Once `DrainStatus` is `Completed`, remove the node from the Azure Local VM configuration, so no new VMs are placed on it while it's out. The block then lists the nodes in that configuration and checks the node you removed. The name check is case-insensitive. The last line must read `<node> is NOT listed`. If it reads `<node> is still listed` or `<node>: UNKNOWN` (the configuration couldn't be read), don't restart the node. Put it back in this order, because `New-MocPhysicalNode` fails while the node is `Paused`: resume it with `Resume-ClusterNode -Name '<node>'`, then run the check block in step 6. If the check doesn't read `<node> is listed`, follow step 6 to add the node back until it does. Then find out why before you try again.
 
       ```powershell
       $node = '<node>'
@@ -182,7 +182,7 @@ On Azure Local the 2023 Secure Boot certificates are installed by the **platform
       New-MocPhysicalNode -NodeName '<node>'
       ```
 
-      Then list the nodes in that configuration and check the node. The last line must read `<node> is listed`. If it reads `<node> is NOT listed` or `<node>: UNKNOWN`, run `New-MocPhysicalNode` again or contact support, and don't take the next node down until it reads `<node> is listed`.
+      Then list the nodes in that configuration and check the node. The last line must read `<node> is listed`. If it reads `<node> is NOT listed`, run `New-MocPhysicalNode -NodeName '<node>'` again, then this check again. If it reads `<node>: UNKNOWN`, the configuration couldn't be read: resolve the error it shows, then run this check again. `New-MocPhysicalNode` fails if the node is already listed, or if the node isn't `Up`. Don't take the next node down until the check reads `<node> is listed`; if it won't, contact support.
 
       ```powershell
       $node = '<node>'
