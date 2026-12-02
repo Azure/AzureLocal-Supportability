@@ -230,8 +230,14 @@ $SmbRdmaEvents = Invoke-Command -ComputerName $Nodes.Name `
         param($StartTime)
         $Since = $StartTime.ToUniversalTime().ToString(
             'o', [System.Globalization.CultureInfo]::InvariantCulture)
-        foreach ($Log in @(Get-WinEvent -ListLog '*SMB*' -ErrorAction SilentlyContinue |
-            Where-Object IsEnabled)) {
+        # -ListLog skips a log whose information it cannot read and reports it only as an
+        # error, so warn on each of those errors too.
+        $SmbLogs = @(Get-WinEvent -ListLog '*SMB*' -ErrorAction SilentlyContinue `
+            -ErrorVariable ListLogErrors | Where-Object IsEnabled)
+        foreach ($ListLogError in $ListLogErrors) {
+            Write-Warning "$env:COMPUTERNAME could not read an SMB log: $($ListLogError.Exception.Message)"
+        }
+        foreach ($Log in $SmbLogs) {
             try {
                 Get-WinEvent -LogName $Log.LogName -FilterXPath (
                     "*[System[TimeCreated[@SystemTime>='$Since']]]"
