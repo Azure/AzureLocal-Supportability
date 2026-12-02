@@ -335,8 +335,11 @@ source: for example, a string such as `SUCCESS` in the result file, and a number
 `FAILURE`), as the queries in this guide do.
 
 When the shared result file is unavailable, use the runnable Event ID 17205 path on the
-affected node. The event message is JSON, so parse it before filtering and project the
-same `AdditionalData` fields:
+node that ran the check. That node holds the records for every node it tested, and the
+other nodes may hold none, so no rows on another node doesn't mean that node passed; to
+test each node directly, use [Identify every affected node](#identify-every-affected-node).
+The event message is JSON, so parse it before filtering and project the same
+`AdditionalData` fields:
 
 ```powershell
 Get-WinEvent -LogName AzStackHciEnvironmentChecker `
@@ -745,8 +748,8 @@ after deployment.
 
 ## Verify the fix
 
-Re-run the pre-update health check so a fresh result file and fresh event-log entries are
-written on every node:
+Re-run the pre-update health check so a fresh result file is written, and fresh Event ID
+17205 entries on the node that runs it:
 
 ```powershell
 Invoke-SolutionUpdatePrecheck -SystemHealth
