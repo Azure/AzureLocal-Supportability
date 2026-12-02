@@ -203,7 +203,7 @@ The save block writes one line that starts with `TRUSTEDHOSTS-SAVED:`, followed 
 }
 ```
 
-To set it back later, run the following. It restores exactly the saved list, including an empty one. If the saved file is missing, or doesn't hold one `TRUSTEDHOSTS-SAVED:` line, it stops with an error and changes nothing. That happens when the save block didn't print `SAVED` on this machine under this account. It prints `RESTORED` and the list read back after the change:
+To set it back later, run the following. It restores exactly the saved list, including an empty one. If the saved file is missing, or doesn't hold one `TRUSTEDHOSTS-SAVED:` line, it stops with an error and changes nothing. That happens when the save block didn't print `SAVED` on this machine under this account. It reads the list back after the change and prints `RESTORED` and the list only when it matches the saved one exactly:
 
 ```powershell
 & {
@@ -214,7 +214,11 @@ To set it back later, run the following. It restores exactly the saved list, inc
     }
     $saved = $Matches[1]
     Set-Item WSMan:\localhost\Client\TrustedHosts -Value $saved -Force -ErrorAction Stop
-    "RESTORED: '$((Get-Item WSMan:\localhost\Client\TrustedHosts).Value)'"
+    $now = [string](Get-Item WSMan:\localhost\Client\TrustedHosts -ErrorAction Stop).Value
+    if ($now -cne $saved) {
+        throw "TrustedHosts reads '$now' after the restore, not the saved '$saved'."
+    }
+    "RESTORED: '$now'"
 }
 ```
 
