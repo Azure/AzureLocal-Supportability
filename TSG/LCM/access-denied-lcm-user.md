@@ -406,11 +406,17 @@ Run the blocks below on a machine that has the ActiveDirectory PowerShell module
    }
    ```
 
-   AD replication can take some time to reach every domain controller. Then retry the failed action.
+   AD replication can take some time to reach every domain controller.
+
+   The removal doesn't change sign-ins that already exist. According to [Protected Users security group](https://learn.microsoft.com/en-us/windows-server/security/credentials-protection-and-management/protected-users-security-group), the group's protections on a device apply from the member's sign-in, and a member's Kerberos ticket-granting ticket (TGT) lasts at most four hours (240 minutes) and can't be renewed. A session of the LCM user that started before the removal can still carry those restrictions until it ends. Before you retry the failed action, sign the LCM user out of any existing sessions on the nodes, so its next sign-in gets new tickets without the group. Running `klist purge` in such a session isn't a substitute: the same page says Kerberos doesn't keep a member's long-term keys after the first TGT, so that session can't get the new tickets it needs.
+
+   Then retry the failed action.
 
 #### Undo the Protected Users change
 
 Adding the account back restores the restrictions that caused this failure, so a later operation that uses this account the same way, such as an update or adding a node, can fail again. Undo the change only if removing the account didn't fix the failure, or if your security policy requires the account in the group. In the second case, agree the change with your security owner first, because the cluster's lifecycle operations need this account outside the group.
+
+Adding the account back also applies from its next sign-in: [Protected Users security group](https://learn.microsoft.com/en-us/windows-server/security/credentials-protection-and-management/protected-users-security-group) says the protections activate when a new member signs in. Sessions of the LCM user that are already open keep working without them until they end, so sign those sessions out after the undo if the restrictions must apply right away.
 
 **Changes:** adds the LCM user back to the Protected Users group in AD, only if the saved record says it was a direct member.
 
