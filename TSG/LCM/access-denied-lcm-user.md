@@ -198,7 +198,7 @@ The save block writes one line that starts with `TRUSTEDHOSTS-SAVED:`, followed 
     } catch {
         throw "Couldn't read TrustedHosts, so nothing was saved: $($_.Exception.Message)"
     }
-    Set-Content -Path $file -Value ('TRUSTEDHOSTS-SAVED:' + $current) -ErrorAction Stop
+    Set-Content -Path $file -Value ('TRUSTEDHOSTS-SAVED:' + $current) -Encoding UTF8 -ErrorAction Stop
     "SAVED: '$current' to $file"
 }
 ```
@@ -375,7 +375,7 @@ Run the blocks below on a machine that has the ActiveDirectory PowerShell module
            throw "Couldn't read the account or the Protected Users group, so nothing was saved: $($_.Exception.Message)"
        }
        $state = if ($user.MemberOf -contains $group.DistinguishedName) { 'MEMBER' } else { 'NOT-MEMBER' }
-       Set-Content -Path $file -Value ('PROTECTEDUSERS-SAVED:' + $user.SamAccountName + ':' + $state) -ErrorAction Stop
+       Set-Content -Path $file -Value ('PROTECTEDUSERS-SAVED:' + $user.SamAccountName + ':' + $state) -Encoding UTF8 -ErrorAction Stop
        "SAVED: $($user.SamAccountName) $state to $file"
    }
    ```
@@ -594,7 +594,7 @@ GPO that contains the DenyNetworkLogonRight policy: Test-GPO
 
 Before you change anything, record the current setting so you can put it back:
 
-1. On each impacted node, record the node's effective `SeDenyNetworkLogonRight` value in an elevated session. The block writes one line that starts with `DENYNETWORKLOGON-SAVED:` and prints `SAVED` and the value (`NOT-CONFIGURED` when the right isn't set). If `secedit` can't export the user rights, it stops with an error and writes no file. This step changes nothing on the node.
+1. On each impacted node, record the node's effective `SeDenyNetworkLogonRight` value in an elevated session. The block writes one line that starts with `DENYNETWORKLOGON-SAVED:` and prints `SAVED` and the value (`NOT-CONFIGURED` when the right isn't set, `(set, empty)` when it's set with no accounts). If `secedit` can't export the user rights, it stops with an error and writes no file. This step changes nothing on the node.
 
    ```powershell
    & {
@@ -610,8 +610,9 @@ Before you change anything, record the current setting so you can put it back:
            Remove-Item $cfg -Force -ErrorAction SilentlyContinue
        }
        $value = if ($line) { ($line.Line -split '=', 2)[1].Trim() } else { 'NOT-CONFIGURED' }
-       Set-Content -Path $file -Value ('DENYNETWORKLOGON-SAVED:' + $value) -ErrorAction Stop
-       "SAVED: SeDenyNetworkLogonRight = $value to $file"
+       Set-Content -Path $file -Value ('DENYNETWORKLOGON-SAVED:' + $value) -Encoding UTF8 -ErrorAction Stop
+       $shown = if ($value -eq '') { '(set, empty)' } else { $value }
+       "SAVED: SeDenyNetworkLogonRight = $shown to $file"
    }
    ```
 
@@ -627,7 +628,7 @@ Before you change anything, record the current setting so you can put it back:
        $path = Join-Path $env:USERPROFILE 'GpoBackup-DenyNetworkLogon'
        New-Item -ItemType Directory -Path $path -Force -ErrorAction Stop | Out-Null
        $backup = Backup-GPO -Name $gpoName -Path $path -Comment 'Before the DenyNetworkLogonRight change' -ErrorAction Stop
-       Set-Content -Path $file -Value ('GPOBACKUP-SAVED:' + $backup.GpoId + ':' + $backup.Id) -ErrorAction Stop
+       Set-Content -Path $file -Value ('GPOBACKUP-SAVED:' + $backup.GpoId + ':' + $backup.Id) -Encoding UTF8 -ErrorAction Stop
        "SAVED: GPO $($backup.DisplayName) ($($backup.GpoId)) backup $($backup.Id) in $path"
    }
    ```
@@ -650,6 +651,11 @@ on each impacted node. This will help mitigate the issue. Once this is done on a
 Undo the change only if it didn't fix the failure, or if your security owner requires the old setting. Putting the setting back makes the remote sign-in failure in this section return.
 
 If the GPO owner made the change, ask them to put the setting back from their backup. If you made it, restore the backup you saved in step 2.
+
+**Plan for:** console access to every impacted node. Before you restore, confirm that you can sign in to each node through its BMC or a local console, and use that console for `gpupdate /force` and the check below.
+
+> [!WARNING]
+> If the backup denies network sign-in to administrators, restoring it blocks remote PowerShell and remote desktop for administrators on every computer the GPO applies to again, as soon as Group Policy refreshes there. Without console access you can't reach those computers to fix it.
 
 **Changes:** `Restore-GPO` puts every setting in that GPO back to how it was when the backup was taken, on every computer the GPO is linked to. If anyone else changed the GPO since your backup, their changes are lost too; in that case, have the GPO owner set this one policy back by hand instead.
 
@@ -676,7 +682,7 @@ Then run `gpupdate /force` on each impacted node, and run the following check on
 & {
     $file = Join-Path $env:USERPROFILE 'DenyNetworkLogon-before.txt'
     $lines = @(Get-Content -Path $file -ErrorAction Stop)
-    if ($lines.Count -ne 1 -or $lines[0] -notmatch '^DENYNETWORKLOGON-SAVED:(.+)$') {
+    if ($lines.Count -ne 1 -or $lines[0] -notmatch '^DENYNETWORKLOGON-SAVED:(.*)$') {
         throw "$file doesn't hold a saved SeDenyNetworkLogonRight record."
     }
     $saved = $Matches[1]
@@ -693,10 +699,12 @@ Then run `gpupdate /force` on each impacted node, and run the following check on
     $current = if ($line) { ($line.Line -split '=', 2)[1].Trim() } else { 'NOT-CONFIGURED' }
     $savedSet = @($saved -split ',' | ForEach-Object { $_.Trim() })
     $currentSet = @($current -split ',' | ForEach-Object { $_.Trim() })
+    $shownNow = if ($current -eq '') { '(set, empty)' } else { $current }
+    $shownSaved = if ($saved -eq '') { '(set, empty)' } else { $saved }
     if (@(Compare-Object $savedSet $currentSet).Count -eq 0) {
-        "MATCHES-SAVED: SeDenyNetworkLogonRight = $current"
+        "MATCHES-SAVED: SeDenyNetworkLogonRight = $shownNow"
     } else {
-        "DIFFERS: SeDenyNetworkLogonRight is now $current; saved $saved"
+        "DIFFERS: SeDenyNetworkLogonRight is now $shownNow; saved $shownSaved"
     }
 }
 ```
