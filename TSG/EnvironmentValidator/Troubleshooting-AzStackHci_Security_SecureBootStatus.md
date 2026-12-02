@@ -138,7 +138,7 @@ On Azure Local the 2023 Secure Boot certificates are installed by the **platform
 
    Apply Secure Boot updates and BIOS/UEFI firmware updates in separate maintenance steps, not on the same reboot. See the canonical Secure Boot TSG (linked below) for the per-OEM minimum-BIOS table and the firmware-update prerequisites. A firmware update outside the Solution Update needs the node restarted: update one node at a time, with the same storage checks, drain, resume and resync wait as the reboot steps in Case B below.
 
-3. **If a node stays incomplete because it needs another reboot (Case B):** the number of reboots required is not deterministic. Wait for the next Solution Update to continue, or reboot the nodes yourself, **one node at a time**, as [Failover cluster maintenance procedures](https://learn.microsoft.com/azure/azure-local/manage/maintain-servers) describes. Run these commands on another node of the cluster, not on the node you restart. For each node, replace `<node>` with its name:
+3. **If a node stays incomplete because it needs another reboot (Case B):** the number of reboots required is not deterministic. Wait for the next Solution Update to continue, or, on a cluster of two or more nodes, reboot the nodes yourself, **one node at a time**, as [Failover cluster maintenance procedures](https://learn.microsoft.com/azure/azure-local/manage/maintain-servers) describes. On a single-node system, don't use these steps, because there's no other node to move the workloads to or to run the commands from: wait for the next Solution Update. Run these commands on another node of the cluster, not on the node you restart. For each node, replace `<node>` with its name:
 
    1. Confirm the volumes are healthy. Every volume must show `HealthStatus` `Healthy` and `OperationalStatus` `OK`. If any volume doesn't, stop: don't take a node down until storage is healthy.
 
@@ -176,7 +176,7 @@ On Azure Local the 2023 Secure Boot certificates are installed by the **platform
 
    **Changes:** restarts one node at a time. Its VMs and other workloads move to the other nodes during the drain and can move back after it's resumed. The other nodes keep running.
 
-   **Plan for:** a maintenance window, enough free capacity on the other nodes to run the drained node's VMs, and the node's BitLocker recovery key backed up. On a single-node system there's nowhere to move the VMs, so they stop while the node restarts.
+   **Plan for:** a maintenance window, enough free capacity on the other nodes to run the drained node's VMs, and the node's BitLocker recovery key backed up.
 
 **Background and step-by-step remediation (read these):**
 
