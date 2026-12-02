@@ -74,6 +74,19 @@ if (-not $latest) {
 
 The same record is on the Windows event log as Event ID 17205 in `AzStackHciEnvironmentChecker`, and in the Azure portal on the cluster's **Updates** tab when a pre-update health check fails.
 
+**Where else you'll see this.** The event and the report files below are written only on the machine that ran the health check, so if you're not sure which machine that was, check each one. Where the result appears, and where it doesn't:
+
+| Surface | Status | Evidence |
+| --- | --- | --- |
+| PowerShell on an Azure Local node | shown | The block above prints the check's `Status` and `Detail` from the newest health-check result file. |
+| Azure portal | shown | When a pre-update health check fails on this check, the cluster's **Updates** tab shows the failure, as described above. |
+| Windows event logs | shown | Log `AzStackHciEnvironmentChecker`, provider `AzStackHciEnvironmentChecker/Telemetry`, Event ID 17205: one event each time the check runs. The message is the check's result record in JSON, with `"Name": "AzStackHci_ARBStack_ARBIsLocked"` and the resource ID of the ARB appliance it checked. |
+| Cluster logs (`Get-ClusterLog`) | not-evident | The cluster log of every machine, for a period that includes a health check, has no line about this check. A resource lock is set in Azure, not on a cluster resource. |
+| Windows Failover Cluster Manager | not-evident | While a health check runs, no role, resource or node changes state because of it, and no failover clustering event is logged for it. |
+| Windows Admin Center (standalone host) | absent | Not characterized. |
+| Windows Admin Center in the Azure portal | absent | Not characterized. |
+| Component / tool log files (on disk) | shown | Each health check writes a report pair, `C:\CloudContent\MASLogs\AzStackHciEnvironmentReport_<yyyyMMdd-HHmmss>.json` and `.xml`. The report holds the same result record under `ARBStack`, with its `Status` and `Detail`. |
+
 **Confirm directly against Azure (authoritative).** List the locks on the ARB appliance. First find the appliance, then list its locks:
 
 ```powershell
