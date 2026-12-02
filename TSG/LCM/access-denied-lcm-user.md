@@ -186,16 +186,36 @@ TrustedHosts should include the following:
 
 To set TrustedHosts, use one of the commands below and replace the placeholder values with your cluster node hostnames, IPs, and FQDNs.
 
-**Changes:** the WinRM TrustedHosts list on this machine only. The first command replaces the whole list, so any entry you leave out is removed. The second command adds to the existing list. Record the full current value first, so you can set it back. The table that `Get-Item` prints can cut off a long list, so save the `.Value` to a file. Run it once, before your first change; running it again later saves the changed list instead:
+**Changes:** the WinRM TrustedHosts list on this machine only. The first command replaces the whole list, so any entry you leave out is removed. The second command adds to the existing list. Record the full current value first, so you can set it back. The table that `Get-Item` prints can cut off a long list, so save the `.Value` to a file. Run the save block once, before your first change; running it again later saves the changed list instead.
+
+The save block writes one line that starts with `TRUSTEDHOSTS-SAVED:`, followed by the list (nothing after the colon when the list is empty). If it can't read the list, it stops with an error and writes no file. It prints `SAVED` and the list when it worked. Don't change TrustedHosts until it prints `SAVED`:
 
 ```powershell
-(Get-Item WSMan:\localhost\Client\TrustedHosts).Value | Set-Content "$env:USERPROFILE\TrustedHosts-before.txt"
+& {
+    $file = Join-Path $env:USERPROFILE 'TrustedHosts-before.txt'
+    try {
+        $current = [string](Get-Item WSMan:\localhost\Client\TrustedHosts -ErrorAction Stop).Value
+    } catch {
+        throw "Couldn't read TrustedHosts, so nothing was saved: $($_.Exception.Message)"
+    }
+    Set-Content -Path $file -Value ('TRUSTEDHOSTS-SAVED:' + $current) -ErrorAction Stop
+    "SAVED: '$current' to $file"
+}
 ```
 
-To set it back later, run the following. If the list was empty when you saved it, this sets it back to empty. If the saved file is missing or can't be read, the command stops with an error and changes nothing.
+To set it back later, run the following. It restores exactly the saved list, including an empty one. If the saved file is missing, or doesn't hold one `TRUSTEDHOSTS-SAVED:` line, it stops with an error and changes nothing. That happens when the save block didn't print `SAVED` on this machine under this account. It prints `RESTORED` and the list read back after the change:
 
 ```powershell
-Set-Item WSMan:\localhost\Client\TrustedHosts -Value ("$(Get-Content "$env:USERPROFILE\TrustedHosts-before.txt" -Raw -ErrorAction Stop)".Trim()) -Force
+& {
+    $file = Join-Path $env:USERPROFILE 'TrustedHosts-before.txt'
+    $lines = @(Get-Content -Path $file -ErrorAction Stop)
+    if ($lines.Count -ne 1 -or $lines[0] -notmatch '^TRUSTEDHOSTS-SAVED:(.*)$') {
+        throw "$file doesn't hold a saved TrustedHosts list, so nothing was changed."
+    }
+    $saved = $Matches[1]
+    Set-Item WSMan:\localhost\Client\TrustedHosts -Value $saved -Force -ErrorAction Stop
+    "RESTORED: '$((Get-Item WSMan:\localhost\Client\TrustedHosts).Value)'"
+}
 ```
 
 ```PowerShell
