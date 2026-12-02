@@ -172,13 +172,20 @@ node's up adapters have no DNS server configured at all.
 A passing node, for contrast, reports a count of one or more and lists the resolved
 addresses, for example `Result returned 1 A records: <address>, expected at least 1.`
 
-> If the machine that runs the check has an advanced WinHTTP proxy (`netsh winhttp show
-> advproxy` reports a `Proxy` value), the check skips the whole test, for every node, and
-> reports success with a `Detail` of
+> A proxy can make the check skip DNS and report success, with a `Detail` of
 > `Skipping DNS resolution test on <machine> because a proxy is configured.` That is
-> expected behavior, not a failure. A proxy on any other node doesn't skip anything, and a
-> proxy set only with `netsh winhttp set proxy` doesn't either: if the result shows the
-> failure, the check tested every node.
+> expected behavior, not a failure. The check reads only the advanced WinHTTP proxy
+> (`netsh winhttp show advproxy` reports a `Proxy` value); a proxy set only with
+> `netsh winhttp set proxy` doesn't make it skip. What it skips depends on the result name:
+>
+> - `AzStackHci_DNS_ExternalDnsResolution` and
+>   `AzStackHci_DNS_Test_External_Hostname_Resolution`: the check reads the proxy once,
+>   on the machine that runs it. If that machine has one, it skips the test for every
+>   node. A proxy on any other node doesn't skip anything, so if the result shows the
+>   failure, the check tested every node.
+> - `AzStackHci_Connectivity_Test_Dns` (older builds): the check reads each node's own
+>   proxy and skips only a node that has one; that node reports success. A node whose
+>   `netsh winhttp show advproxy` reports a `Proxy` value was not tested by the check.
 
 On builds that use the dedicated DNS validator (see "Newer builds" in the overview),
 the same failure reads slightly differently: it resolves `management.azure.com`,
@@ -225,10 +232,14 @@ Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
 ```
 
 Each node prints one row for each DNS server on an up adapter. Like the check, it counts
-every record a server returns for the A query, and it tests every node, with or without a
-proxy: the check skips only when the machine that runs it has an advanced WinHTTP proxy,
-and then it skips every node. A node with any `FAILING` row can't resolve external names through that server and needs
-the fix in Step 5 (Remediation). A node with only `PASS` rows resolves it now. A server that
+every record a server returns for the A query. It tests every node, with or without a
+proxy. For the `AzStackHci_DNS_*` result names that matches the check, which skips only
+when the machine that runs it has an advanced WinHTTP proxy, and then skips every node.
+For `AzStackHci_Connectivity_Test_Dns` (older builds), the check skipped any node whose
+own `netsh winhttp show advproxy` reports a `Proxy` value (see step 2): that node's rows
+here are not this failure, so don't change its DNS for this check. A node with any
+`FAILING` row can't resolve external names through that server and needs the fix in
+Step 5 (Remediation). A node with only `PASS` rows resolves it now. A server that
 doesn't answer shows as `FAILING`. A node that can't be reached prints a remoting error
 instead of rows and was not checked: resolve the error and run this step again. If
 every node passes here but the health-check result still shows the failure, the cause
@@ -498,12 +509,10 @@ the [Glossary](#glossary) at the end of this guide._
    - Confirm that DNS traffic on port 53 from the nodes to the DNS servers is not
      blocked by a firewall.
 
-6. If the cluster intentionally has no direct outbound name resolution and uses a
-   proxy for all outbound traffic, the node needs the proxy from the deployment design.
-   The check skips the test for every node when the machine that runs it has an advanced
-   WinHTTP proxy (`netsh winhttp show advproxy` reports a `Proxy` value). A proxy set only
-   with `netsh winhttp set proxy` doesn't make it skip.
-   Record the node's current WinHTTP proxy settings first. This step changes nothing:
+6. If the cluster's deployment design routes outbound traffic through a proxy, record the
+   node's current WinHTTP proxy settings. A proxy changes only whether this check runs on a
+   node (see step 2), and the check reads only the advanced WinHTTP proxy. This step
+   changes nothing:
 
    ```powershell
    netsh winhttp show proxy
@@ -515,50 +524,17 @@ the [Glossary](#glossary) at the end of this guide._
    Keep the output with your change record.
 
 7. **Stop here and confirm.** A missing proxy does not cause this failure, and adding a
-   proxy only makes this check skip, so it hides a DNS problem rather than fixing it.
-   Configure a proxy only when the deployment design specifies one and this node is
-   missing it (item 6 shows no `Proxy` value under `show advproxy`), and confirm the
-   proxy address and bypass list with the platform owner first. Otherwise, fix DNS with
-   items 2 to 5.
+   proxy only makes this check skip, so it hides a DNS problem rather than fixing it. Fix
+   DNS with items 2 to 5. Don't configure the host proxy by hand: the Azure Local
+   [proxy requirements](https://learn.microsoft.com/azure/azure-local/plan/cloud-deployment-network-considerations#proxy-requirements)
+   say that since Azure Local 2506 the host proxy isn't configured manually, because Arc
+   registration sets it across WinINET, WinHTTP and the environment variables. If the
+   deployment design has a proxy that item 6 shows is missing on this node:
 
-   **Changes:** sets the node's machine-wide advanced WinHTTP proxy, a setting chosen at
-   deployment. With `setting-scope=machine`, `netsh` also writes the `ProxySettingsPerUser`
-   policy value, which is why item 6 records it. Outbound web traffic from the
-   node that uses WinHTTP, including Azure Arc and update traffic, then goes through the
-   proxy. Other nodes are not changed.
-
-   In Windows PowerShell 5.1, replace `<proxy>:<port>` and `<bypass list>` (or leave the
-   bypass list empty), and keep `--%` and the escaped quotes exactly as shown:
-
-   ```powershell
-   netsh --% winhttp set advproxy setting-scope=machine settings="{\"Proxy\":\"<proxy>:<port>\",\"ProxyBypass\":\"<bypass list>\",\"AutoconfigUrl\":\"\",\"AutoDetect\":false}"
-   ```
-
-   When it is done, `netsh winhttp show advproxy` shows the proxy in its `Proxy` value.
-
-   To undo it, put back the state item 6 recorded. This undoes the advanced WinHTTP proxy
-   only; if you also set other proxy settings, undo them the same way you set them.
-   There is no `netsh winhttp reset advproxy` command.
-
-   **Changes:** clears the node's machine-wide advanced WinHTTP proxy, and removes the
-   `ProxySettingsPerUser` value if it wasn't set before.
-
-   The command below puts back `"AutoDetect": true`, the value item 6 shows on a node with
-   no advanced proxy. If item 6 showed `"AutoDetect": false`, change `true` to `false` at
-   the end of the command before you run it.
-
-   ```powershell
-   netsh --% winhttp set advproxy setting-scope=machine settings="{\"Proxy\":\"\",\"ProxyBypass\":\"\",\"AutoconfigUrl\":\"\",\"AutoDetect\":true}"
-   ```
-
-   If item 6 showed `ProxySettingsPerUser: not set`, also remove that value:
-
-   ```powershell
-   Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\Internet Settings' -Name ProxySettingsPerUser
-   ```
-
-   Then run the item 6 block again. Its output must match what you recorded. If it
-   doesn't, contact Microsoft Support.
+   - On Azure Local 2610 or later, use `Update-AzureLocalProxy` as described in
+     [Update proxy settings](https://learn.microsoft.com/azure/azure-local/manage/update-proxy-settings).
+     It updates the proxy on the machines and Azure Arc resource bridge together.
+   - On earlier versions, open a Microsoft support case.
 
 Setting a node's DNS client back to the deployment's servers is per-node and immediate,
 and the undo block in item 4 puts the recorded servers back. Changing an upstream DNS
@@ -614,6 +590,8 @@ skip this section; it is here so the steps above stay short.
   external name, so the server answers internal lookups but returns nothing for the
   public name this check asks for.
 - **WinHTTP proxy:** a system-level outbound proxy configured on a node. When one is set,
-  the node routes outbound traffic through it. When the machine that runs this DNS check
-  has an advanced WinHTTP proxy (`netsh winhttp show advproxy` reports a `Proxy` value),
-  the check skips the test for every node and reports success.
+  the node routes outbound traffic through it. This check reads only the advanced WinHTTP
+  proxy (`netsh winhttp show advproxy` reports a `Proxy` value). For the `AzStackHci_DNS_*`
+  result names, a proxy on the machine that runs the check skips the test for every node.
+  For `AzStackHci_Connectivity_Test_Dns`, it skips only the node that has it. A skipped
+  test reports success.
