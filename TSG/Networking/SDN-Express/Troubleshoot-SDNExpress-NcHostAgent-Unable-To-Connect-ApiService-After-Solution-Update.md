@@ -80,14 +80,14 @@ There is a known defect in the certificate rotation logic where incorrect name v
 On each Hyper-V host, verify that the `NetworkControllerNodeNames` registry key exists and contains the Network Controller VM names.
 
 ```powershell
-# Check if the registry key exists and has a value
+# Check if the registry value exists and has the VM names
 $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\NcHostAgent\Parameters"
 $regValue = Get-ItemProperty -Path $regPath -Name "NetworkControllerNodeNames" -ErrorAction SilentlyContinue
 
 if ($null -eq $regValue) {
-    Write-Host "NetworkControllerNodeNames registry key is MISSING." -ForegroundColor Red
+    Write-Host "NetworkControllerNodeNames registry value is MISSING (or the NcHostAgent Parameters key is missing)." -ForegroundColor Red
 } elseif ([string]::IsNullOrWhiteSpace($regValue.NetworkControllerNodeNames)) {
-    Write-Host "NetworkControllerNodeNames registry key EXISTS but is EMPTY." -ForegroundColor Yellow
+    Write-Host "NetworkControllerNodeNames registry value EXISTS but is EMPTY." -ForegroundColor Yellow
 } elseif (@($regValue.NetworkControllerNodeNames) -like '*,*') {
     Write-Host "NetworkControllerNodeNames has more than one name in an entry (the old comma-separated format): $($regValue.NetworkControllerNodeNames)" -ForegroundColor Yellow
 } elseif (@($regValue.NetworkControllerNodeNames) -match '[<>]') {
