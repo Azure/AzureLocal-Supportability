@@ -31,9 +31,9 @@ Azure Local applies its Microsoft Defender Antivirus configuration (including At
 
 The check inspects the node's **Resultant Set of Policy (RSoP)** for any of the known ASR rule GUIDs applied under the ASR policy registry key, and reports each rule it finds together with the **scope** that applied it (the Group Policy scope of management, such as an Active Directory organizational unit, or `Local` for a local group policy).
 
-- **Severity:** Informational status. The check does not fail with an error status; it reports posture. A node needs attention when the severity is **WARNING**. See the detection note.
+- **Severity:** Informational status. The check does not fail with an error status; it reports posture. A node with Group Policy-managed ASR settings reports severity **WARNING**. Decide from the Detail, as the detection note says.
 - **When it runs:** the Environment Checker runs this check as part of the **Security** readiness checks, during **pre-deployment readiness** and during the **pre-update health check**. Because the conflict specifically risks a Solution Update failure, you will most often see it surface in a pre-update readiness run.
-- **Read the Detail and Severity, not the Status (IMPORTANT).** This validator always reports a SUCCESS status, so a filter that looks for a non-success status finds nothing. A node needs attention when its **Detail** reads `Group Policy-managed ASR settings were found` (severity WARNING). The steps below read the Detail.
+- **Read the Detail and Severity, not the Status (IMPORTANT).** This validator always reports a SUCCESS status, so a filter that looks for a non-success status finds nothing. A node needs attention when its **Detail** reads `Group Policy-managed ASR settings were found` (severity WARNING), or reports that the check or its RSoP query failed. Only the exact Detail `No Group Policy-managed ASR settings were found.` means the node is clean. That healthy Detail contains the words of the warning, so don't search the Detail for them. The steps below read the Detail.
 - **Who owns the fix.** Whoever manages the Group Policy that configures ASR (a domain administrator for a domain GPO, or the node's local administrator for a local group policy). The operator's role is to remove the ASR configuration from Group Policy so the OSConfig-managed Defender baseline applies, then re-run the readiness check.
 
 ## Requirements
@@ -62,14 +62,13 @@ if ($base) {
 }
 if (-not $latest) {
     Write-Warning "No HealthCheck result on this node; use the RSoP query below or read the AzStackHciEnvironmentChecker event log (Event ID 17205)."
-}
-else {
-    Get-Content $latest.FullName -Raw | ConvertFrom-Json |
+} else {
+    (Get-Content $latest.FullName -Raw | ConvertFrom-Json) | ForEach-Object { $_ } |
         Where-Object { $_.Name -like '*AsrRuleGPConflict*' } |
         ForEach-Object {
             $d = $_.AdditionalData.Detail
             [pscustomobject]@{
-                NeedsAttention = ($d -match 'Group Policy-managed ASR settings were found')
+                NeedsAttention = ($d -ne 'No Group Policy-managed ASR settings were found.')
                 Detail = $d
             }
         }
@@ -106,7 +105,7 @@ try {
 > Retrieving the class and matching `RegistryKey` in PowerShell avoids the escaping problem,
 > and `-ErrorAction Stop` makes a genuine RSoP failure visible instead of silent.
 
-Each `ValueName` is an ASR rule GUID and each `SOMID` is the Group Policy scope that applied it (an Active Directory distinguished name for a domain GPO, or `Local` for a local group policy). The last line gives the result:
+Each `ValueName` is an ASR rule GUID and each `SOMID` is the Group Policy scope that applied it (an Active Directory distinguished name for a domain GPO, or `Local` for a local group policy). A row with an empty `ValueName` can appear next to the rules from the same scope; it is not a rule. The last line gives the result:
 
 - `ASR_GP_RULES_FOUND`: the node has Group Policy-managed ASR rules (listed above it). Continue with step 3.
 - `ASR_GP_RULES_NONE`: the node has no Group Policy-managed ASR rules.
@@ -171,11 +170,14 @@ Remove the Attack Surface Reduction configuration from **every Group Policy scop
 
 **Most common fix (start here):** in the great majority of cases the finding comes from a domain Group Policy object that a directory administrator applied to the nodes' organizational unit. Edit that GPO (Step 5.1), set the ASR policy to **Not Configured**, then run `gpupdate /force` on each node (Step 5.3). This is a configuration change only: it does **not** restart nodes or bounce running VMs.
 
+> [!WARNING]
+> A domain GPO can also apply to computers outside this Azure Local instance. Those computers don't get the Azure Local security baseline, so clearing the ASR setting in a shared GPO leaves them without those ASR rules. If the GPO applies to other computers, don't clear the setting in it. Work with the GPO owner instead. If the GPO sets only ASR, exclude the Azure Local machines from it (for example, with its security filtering). If it also sets other policy, such as firewall or audit settings, excluding the machines removes all of those settings from them too, so have the owner move the ASR setting into a separate GPO that doesn't apply to the Azure Local machines.
+
 1. **For a domain scope (a `SOMID` that is an Active Directory distinguished name, for example `OU=Hci001,DC=contoso,DC=com`):** in the Group Policy Management Console, edit the Group Policy object linked at that scope (the GPO name from the `gpresult` report in Step 3) and clear the ASR configuration at:
 
    `Computer Configuration > Policies > Administrative Templates > Windows Components > Microsoft Defender Antivirus > Microsoft Defender Exploit Guard > Attack Surface Reduction > Configure Attack Surface Reduction rules`
 
-   Set it to **Not Configured** (or remove the specific rule entries). If the GPO exists only to set ASR on these nodes, unlinking it from the scope has the same effect. Coordinate with the Active Directory or Group Policy owner before changing a shared GPO.
+   Set it to **Not Configured** (or remove the specific rule entries). If the GPO exists only to set ASR on these nodes, unlinking it from the scope has the same effect. Before you change it, back up the GPO in the Group Policy Management Console (right-click the GPO, then **Back Up**), so its owner can restore it if the change has to be undone. Restoring a backup doesn't re-create the GPO's links, so if you unlink the GPO instead, record each scope it was linked to so the links can be re-created.
 
 2. **For a local scope (`SOMID` is `Local`):** on the affected node, open `gpedit.msc` and set the same policy to **Not Configured**:
 
@@ -193,7 +195,7 @@ Let the Azure Local security baseline (OSConfig) manage Defender ASR rather than
 
 > **Note:** the Remediation link that this check prints (`aka.ms/azurelocalsecuritydefenderpolicyTSG`) does not currently resolve to a document. Use the guidance in this TSG and the security-baseline links above.
 
-Removing an ASR rule from Group Policy so the OSConfig-managed Defender baseline applies is a [LOW RISK] change. Coordinate with whoever owns the reported GPO, and confirm the OSConfig security baseline is the intended source of the Defender configuration for these nodes.
+**Changes:** for a domain scope, editing the GPO changes the ASR setting on every computer the GPO applies to, not only these nodes, and unlinking the GPO removes all of its settings from that scope. For a `Local` scope, it changes only that node. `gpupdate /force /target:computer` re-applies all computer policy on the node where you run it, not only ASR. Nodes don't restart and running VMs are not affected. Coordinate with whoever owns the reported GPO, and confirm the OSConfig security baseline is the intended source of the Defender configuration for these nodes.
 
 ### 6. Verification: prove the failure cleared
 
