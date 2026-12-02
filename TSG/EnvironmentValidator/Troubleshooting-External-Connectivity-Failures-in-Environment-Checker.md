@@ -151,7 +151,7 @@ To enumerate the effective target IDs from the current manifest:
 ```powershell
 $manifestUri = 'https://aka.ms/hciconnectivitytargets'
 $response = Invoke-WebRequest -Uri $manifestUri -UseBasicParsing -MaximumRedirection 10
-[xml]$manifest = $response.Content
+[xml]$manifest = [Text.Encoding]::UTF8.GetString($response.RawContentStream.ToArray()).TrimStart([char]0xFEFF)
 
 $manifest.SelectNodes("//Property[@Name='TargetResourceID']") |
     ForEach-Object { $_.InnerText.Trim() } |
