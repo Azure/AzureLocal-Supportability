@@ -103,9 +103,8 @@ if ($base) {
 }
 if (-not $latest) {
     Write-Warning "No HealthCheck result on this node; use the authoritative on-box check below, or read the AzStackHciEnvironmentChecker event log (Event ID 17205)."
-}
-else {
-    Get-Content $latest.FullName -Raw | ConvertFrom-Json |
+} else {
+    (Get-Content $latest.FullName -Raw | ConvertFrom-Json) |
         Where-Object { $_.Name -like '*Subscription_State*' } |
         ForEach-Object {
             [pscustomobject]@{
