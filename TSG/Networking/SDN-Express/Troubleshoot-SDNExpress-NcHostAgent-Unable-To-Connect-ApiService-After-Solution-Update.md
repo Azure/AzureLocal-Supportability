@@ -80,33 +80,50 @@ There is a known defect in the certificate rotation logic where incorrect name v
 On each Hyper-V host, verify that the `NetworkControllerNodeNames` registry key exists and contains the Network Controller VM names.
 
 ```powershell
-# Check if the registry key exists and has a value
+# Check if the registry value exists and has the VM names
 $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\NcHostAgent\Parameters"
 $regValue = Get-ItemProperty -Path $regPath -Name "NetworkControllerNodeNames" -ErrorAction SilentlyContinue
 
 if ($null -eq $regValue) {
-    Write-Host "NetworkControllerNodeNames registry key is MISSING." -ForegroundColor Red
-}
-elseif ([string]::IsNullOrWhiteSpace($regValue.NetworkControllerNodeNames)) {
-    Write-Host "NetworkControllerNodeNames registry key EXISTS but is EMPTY." -ForegroundColor Yellow
-}
-else {
+    Write-Host "NetworkControllerNodeNames registry value is MISSING (or the NcHostAgent Parameters key is missing)." -ForegroundColor Red
+} elseif ([string]::IsNullOrWhiteSpace($regValue.NetworkControllerNodeNames)) {
+    Write-Host "NetworkControllerNodeNames registry value EXISTS but is EMPTY." -ForegroundColor Yellow
+} elseif (@($regValue.NetworkControllerNodeNames) -like '*,*') {
+    Write-Host "NetworkControllerNodeNames has more than one name in an entry (the old comma-separated format): $($regValue.NetworkControllerNodeNames)" -ForegroundColor Yellow
+} elseif (@($regValue.NetworkControllerNodeNames) -match '[<>]') {
+    Write-Host "NetworkControllerNodeNames still holds a placeholder name: $($regValue.NetworkControllerNodeNames)" -ForegroundColor Yellow
+} else {
     Write-Host "NetworkControllerNodeNames: $($regValue.NetworkControllerNodeNames)" -ForegroundColor Green
 }
 ```
 
-If the key is missing or empty, populate it with the Network Controller VM names (comma-separated):
+The check prints the red `MISSING` line both when the `NetworkControllerNodeNames` value doesn't exist and when the `NcHostAgent\Parameters` key itself doesn't exist. The NcHostAgent service creates that key, so if `Test-Path` on the `$regPath` above returns `False`, this host doesn't have the Network Controller host agent configured: stop here and check the host's SDN configuration instead of creating the key by hand.
+
+If the check prints anything other than the VM names in green, populate the value with the Network Controller VM names. The value is a multi-string value with one VM name per entry, the format SDN Express writes. The certificate rotation connects to each entry as a separate computer name, so several names in one entry separated by commas don't work. An earlier version of this article wrote the names that way, so a value in that format must be rewritten with one name per entry; the block below does that.
+
+**Changes:** creates the `NetworkControllerNodeNames` value in the existing `NcHostAgent\Parameters` key on this host, or replaces the value if it exists. The block doesn't create the key: if the key is missing, it stops with a "Cannot find path" error and writes nothing. Nothing else changes: the NcHostAgent service is not restarted, and running VMs are not affected. The check above shows the value before the change.
 
 ```powershell
-# Replace <NC-VM1>,<NC-VM2>,<NC-VM3> with your actual NC VM names
-$ncNodeNames = "<NC-VM1>,<NC-VM2>,<NC-VM3>"
+$regPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\NcHostAgent\Parameters'
 
-# update existing key if present
-Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\NcHostAgent\Parameters" -Name "NetworkControllerNodeNames" -Value $ncNodeNames
+# Replace <NC-VM1>, <NC-VM2>, <NC-VM3> with your actual NC VM names, one per entry.
+$ncNodeNames = @('<NC-VM1>', '<NC-VM2>', '<NC-VM3>')
+# To convert a value in the old comma-separated format instead, remove the # from the next line to reuse the names it holds.
+# $ncNodeNames = @((Get-ItemProperty -Path $regPath -Name 'NetworkControllerNodeNames' -ErrorAction Stop).NetworkControllerNodeNames)
 
-# create key if missing
-New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\NcHostAgent\Parameters' -Name 'NetworkControllerNodeNames' -Value $nodeNames -PropertyType "MultiString" -Force
+# One name per entry: split any entry that holds several comma-separated names.
+$ncNodeNames = @($ncNodeNames | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+
+if ($ncNodeNames.Count -eq 0 -or @($ncNodeNames -match '[<>]').Count -gt 0) {
+    Write-Host "Nothing was written. Set `$ncNodeNames to your Network Controller VM names first." -ForegroundColor Red
+} else {
+    # create the value, or replace it if it exists
+    New-ItemProperty -Path $regPath -Name 'NetworkControllerNodeNames' -Value ([string[]]$ncNodeNames) -PropertyType "MultiString" -Force -ErrorAction Stop | Out-Null
+    Write-Host "NetworkControllerNodeNames written, one name per entry: $($ncNodeNames -join ', ')" -ForegroundColor Green
+}
 ```
+
+Run the check above again. It should print the VM names in green, separated by spaces.
 
 > **Important:** Repeat this step on every Hyper-V host in the cluster.
 
@@ -124,6 +141,11 @@ Invoke-Command -ComputerName 'NC1','NC2','NC3' -ScriptBlock {
 
 If the deployment user is not listed as local administrators, add them:
 
+**Changes:** adds the deployment user to the local Administrators group on each NC VM you name. Nothing else changes. To undo it, run `Remove-LocalGroupMember` with the same group and member.
+
+> [!WARNING]
+> The deployment user gets full local administrative control of each NC VM you name, and keeps it until you remove it from the group. Have the owner of the NC VMs approve this change before you run the command.
+
 ```powershell
 # Replace <DOMAIN\DEPLOY_USER> with your deployment user account identified
 Invoke-Command -ComputerName 'NC1','NC2','NC3' -ScriptBlock {
@@ -135,18 +157,26 @@ Invoke-Command -ComputerName 'NC1','NC2','NC3' -ScriptBlock {
 This is a short term mitigation that you should perform as part of your post solution update steps until a code fix is released. This only needs to be executed from one of the Hyper-V hosts.This requires [SdnDiagnostics](https://learn.microsoft.com/en-us/azure/azure-local/manage/sdn-log-collection#install-the-sdn-diagnostics-powershell-module-on-the-client-computer) to be installed on the Network Controller VMs as well as the Hyper-V hosts. By default for Azure Local, SdnDiagnostics is included for the Hyper-V hosts.
 
 Connect to a Hyper-V host and copy the .cer file to each NC node.
+
+**Changes:** copies one certificate file into the SdnDiagnostics working directory on each NC VM you name. Nothing is installed yet.
+
   ```powershell
   $currentVersion = (Get-SolutionUpdateEnvironment -ErrorAction Stop).CurrentVersion
   if ($($currentVersion.Minor) -ge 2604) {
     $rootDir = 'C:\ProgramData\AzureEdge\CertificateStore\LocalMachine\Root'
-  }
-  else {
+  } else {
     $rootDir = 'C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\AzureStackCertificateAuthority'
   }
   Copy-SdnFileToComputer -Path (Join-Path -Path $rootDir -ChildPath "AzureStackCertificationAuthority.cer") -Destination (Get-SdnWorkingDirectory) -ComputerName 'NC1','NC2','NC3'
   ```
 
 Install the certificate into trusted root store.
+
+**Changes:** adds the AzureStackCertificationAuthority certificate to the Trusted Root Certification Authorities store (`Cert:\LocalMachine\Root`) on each NC VM you name. Nothing else changes.
+
+> [!WARNING]
+> This step changes which certificates each NC VM trusts. Install only the `AzureStackCertificationAuthority.cer` file you copied from the Hyper-V host in the previous step.
+
   ```powershell
   Invoke-SdnCommand -ComputerName 'NC1','NC2','NC3' -ScriptBlock {
     $cert = Get-ChildItem -Path "$(Get-SdnWorkingDirectory)\AzureStackCertificationAuthority.cer"

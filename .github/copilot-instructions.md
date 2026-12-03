@@ -5,9 +5,11 @@ This is a public repository for all of Azure Local Troubleshooting guides (TSGs)
 ## Table of contents
 
 - [PR review guidelines and checklists](#pr-review-guidelines-and-checklists)
-- [Applicability and automation metadata](#applicability-and-automation-metadata)
+- [Article metadata](#article-metadata)
 - [Language assistance guidelines](#language-assistance-guidelines)
 - [PowerShell code guidelines](#powershell-code-guidelines)
+  - [Describing step impact](#describing-step-impact)
+  - [Steps that need a person](#steps-that-need-a-person)
 - [Link guidelines](#link-guidelines)
 - [New file guidelines](#new-file-guidelines)
 
@@ -43,7 +45,7 @@ Format each review comment with:
   - [ ] Version-specific information is clearly indicated
   - [ ] Prerequisites are accurate and complete
   - [ ] Applicable Azure Local products, deployment modes, and supported versions are explicit
-  - [ ] Claims identify their evidence source and validation status
+  - [ ] Claims identify their evidence source
 
 - **Formatting and Structure**
   - [ ] Follows consistent markdown formatting for commands vs. outputs
@@ -59,7 +61,8 @@ Format each review comment with:
   - [ ] Links follow the guidelines (no version references in URLs)
   - [ ] Images are properly placed in an images/ subfolder
   - [ ] Every action states the expected result and a stop condition for unexpected output
-  - [ ] The `azure-local-supportability/tsg-metadata/v1` marker is present and current
+  - [ ] The `azure-local-supportability/tsg-metadata/v2` marker is present, current, and carries discovery metadata only
+  - [ ] The article carries no validation records, such as test runs, grades, lab environments, or automation readiness
 
 #### Troubleshooting Guide (TSG) Checklist
 - [ ] Clear symptoms description at the beginning
@@ -67,8 +70,9 @@ Format each review comment with:
 - [ ] Every administrator detection surface is shown or explicitly marked not evident
 - [ ] Diagnostic steps are in logical sequence
 - [ ] Resolution steps are distinct from diagnostic steps
-- [ ] State-changing steps carry a [LOW RISK], [MEDIUM RISK], or [HIGH RISK] label
+- [ ] State-changing steps describe their impact with a `**Changes:**` line, plus `**Plan for:**` or a `> [!WARNING]` callout when needed, and no `[LOW RISK]`, `[MEDIUM RISK]`, or `[READ-ONLY]` label (see [Describing step impact](#describing-step-impact))
 - [ ] Preconditions, workload impact, rollback, and escalation criteria are explicit
+- [ ] A step that needs a person, such as a physical or off-machine action or an owner's decision, starts with `**Operator action.**` or `**Stop here and confirm.**` and is followed by a read-only check or a "Done when" sentence (see [Steps that need a person](#steps-that-need-a-person))
 - [ ] Verification steps confirm issue resolution
 - [ ] PowerShell code follows safety guidelines
 - [ ] Causal claims are framed as evidence-backed contributing factors
@@ -85,7 +89,8 @@ Use the administrator-surface states consistently:
 - [ ] Clear prerequisites section
 - [ ] Numbered step-by-step instructions
 - [ ] Each step has a single, clear action
-- [ ] Each state-changing step includes risk, impact, expected result, and rollback
+- [ ] Each state-changing step includes a `**Changes:**` statement, workload impact, expected result, and rollback
+- [ ] A step that needs a person starts with `**Operator action.**` or `**Stop here and confirm.**` and is followed by a read-only check or a "Done when" sentence (see [Steps that need a person](#steps-that-need-a-person))
 - [ ] Verification steps follow configuration changes
 - [ ] Expected outcomes are clearly documented
 - [ ] Alternative approaches mentioned where applicable
@@ -97,61 +102,27 @@ Use the administrator-surface states consistently:
 - [ ] Default values clearly indicated
 - [ ] Supported values, constraints, applicability, and validation methods are explicit
 
-## Applicability and automation metadata
+## Article metadata
 
 Every article template carries one hidden JSON marker with schema
-`azure-local-supportability/tsg-metadata/v1`. Preserve it when creating an article and replace
+`azure-local-supportability/tsg-metadata/v2`. Preserve it when creating an article and replace
 its placeholders. The authoritative allowed values are in
-[`tsg-metadata.schema.json`](../TSG/Templates/tsg-metadata.schema.json). The marker records:
+[`tsg-metadata.schema.json`](../TSG/Templates/tsg-metadata.schema.json). The marker records
+discovery metadata only:
 
 - Document type and applicable products
 - Detector type and signal
-- Validation fidelity level
-- Technical grade, or `null` until TSG-FORGE produces one
-- Reproduction substrate
-- Automation status
-- Last validation date and internal specification reference
 
 Do not place customer names, cluster names, subscription IDs, IP addresses, credentials, or other
 environment-specific identifiers in this marker.
 
-Use these fidelity values consistently:
-
-| Level | Evidence required |
-| --- | --- |
-| L0 | Static structure, safety, and persona review only |
-| L1 | Every diagnostic command exercised read-only |
-| L2 | The real detector and remediation direction exercised with a safe proxy |
-| L3 | The real failure and remediation exercised on an isolated scratch object |
-| L4 | Full baseline, inject, detect, mitigate, and revalidate loop exercised live |
-
-Technical grade records the TSG outcome, not the cluster outcome:
-
-| Grade | Meaning |
-| --- | --- |
-| `null` | No TSG-FORGE technical grade has been established |
-| A | The article is complete for its type, safety gates are present, metadata is valid, links resolve, and lint is clean |
-| B | Usable, but non-blocking gaps remain, such as missing optional evidence or a documented false-positive warning |
-| C | Incomplete validation, fallback-only validation, missing required routing metadata, or unclear automation readiness |
-| F | A structural, safety, metadata, or command defect that must block publishing |
-
-Validation depth (static-only through a full live inject-detect-mitigate loop) is recorded
-separately in `fidelity_level` (L0 to L4), not in the grade.
-
-Automation status is separate from execution surface:
-
-| Status | Meaning |
-| --- | --- |
-| `not-assessed` | No automation assessment has been completed |
-| `scaffold` | Metadata exists, but executable automation is incomplete |
-| `ready` | Automation is implemented and awaiting a qualifying live run |
-| `proven` | Automation completed its declared validation loop |
-| `blocked` | A named safety, access, or substrate requirement prevents the run |
-| `manual` | The verification surface requires an operator |
+Validation records, such as test runs, grades, lab or reproduction environments, automation
+readiness, and validation dates, do not belong in the marker or the article. Ask the author to
+describe validation in the pull request instead, and flag article text that records how or where
+the article itself was tested.
 
 Execution surface describes where steps run. Use `on-device`, `mixed`, `cloud-diagnostic`,
-`cloud-control`, or `thin`. `manual` is an automation status, not an execution surface. Do not
-store execution-surface values in `validation.automation_status`.
+`cloud-control`, or `thin`, and record it in the article body when the template asks for it.
 
 ## Language Assistance Guidelines
 When reviewing or suggesting language improvements (in order of importance):
@@ -165,7 +136,7 @@ Frame language suggestions as "improvements" rather than "corrections"
 When reviewing or suggesting PowerShell code in documentation:
 - Pay special attention to commands that change environment state (e.g., restart, stop, remove, set, write).
 - For state-changing commands:
-  - Assign one canonical risk label: [LOW RISK], [MEDIUM RISK], or [HIGH RISK].
+  - Describe the impact with a `**Changes:**` line, and add `**Plan for:**` or a `> [!WARNING]` callout when the step is disruptive or can't be undone. See [Describing step impact](#describing-step-impact).
   - Verify code is safe for production environments.
   - Implement defensive coding techniques (check conditions before taking action). But avoid excessive complexity.
   - Include a pre-check, expected output, stop condition, rollback, and verification.
@@ -173,8 +144,7 @@ When reviewing or suggesting PowerShell code in documentation:
   - Check for proper error handling.
   - Use placeholders like <hostname> instead of hardcoded values.
 - For read-only commands:
-  - Use [READ-ONLY] as the action type, not as a risk label.
-  - Record the risk label as not applicable because the command does not change state.
+  - Do not add a label. Optionally add one short sentence, such as "This step changes nothing."
 
 Example:
 ```powershell
@@ -192,6 +162,71 @@ $ErrorActionPreference = "Stop"
 Get-Service -Name "NonExistentService"
 ```
 
+### Describing step impact
+
+Readers want to know what a step changes, not a threat rating. Describe impact in plain words:
+
+- **Read-only or diagnostic steps:** no label. Optionally add one short sentence, such as "This step changes nothing."
+- **State-changing steps:** add a line that starts with `**Changes:**` and says concretely what the step changes and what it does not affect. Example: "**Changes:** removes the extra module folder. Running VMs are not affected."
+- **Disruptive steps** (restart, drain, node or workload interruption, management interruption, or a maintenance window is needed): also add a line that starts with `**Plan for:**` and states what to arrange first. Example: "**Plan for:** drain the machine and schedule a maintenance window."
+- **Steps that can't be undone, can interrupt running workloads, change firmware or security posture, or can lose data:** add a `> [!WARNING]` callout that states the concrete consequence in plain words. Example: "This can't be undone." or "Running VMs stop if the machine is not drained first." You can also add a `[HIGH RISK]` label to these steps, alongside the callout.
+
+Use the word "risk" in a label only for `[HIGH RISK]`. Do not add `[LOW RISK]`, `[MEDIUM RISK]`, or `[READ-ONLY]` labels to new or edited steps. These statements replace those labels only. Every state-changing step still needs its pre-check, expected result, stop condition, rollback, verification, required privilege, maintenance gate, and escalation path.
+
+Existing articles that still use the older bracketed labels, such as `[READ-ONLY]`, `[LOW RISK]`, or `[MEDIUM RISK]`, are acceptable and are not required to change. Do not flag them or block a pull request on them.
+
+### Steps that need a person
+
+Some steps can't be completed from a PowerShell session on the machine. They need a physical or
+off-machine action, such as using the BMC, power, cabling, a firewall appliance, or the Azure portal,
+or a decision that a named owner must make before the next step. Mark each of these steps the same
+way, so that anyone following the steps in order knows where a person has to act and how to tell
+that the action worked:
+
+1. Put the action in its own paragraph that starts with one of these bold lead-ins:
+   - `**Operator action.**` for a physical or off-machine action.
+   - `**Stop here and confirm.**` for a decision that a named owner must make before the next step.
+
+   Start a paragraph with the lead-in, or make it the first text of a top-level numbered step.
+   Don't use it inside a bulleted or nested list item, a table, a block quote, a code block, or a
+   heading. Use the lead-ins in the sections that fix the problem, roll it back, retry, or work
+   around it, and in the procedure sections of a how-to guide.
+2. In the same paragraph, say who acts and what done looks like.
+3. Follow the paragraph with a read-only check block that prints a fixed result when the action
+   worked, and name that result in the paragraph, for example `FILES_RELEASED` or `NO-MANUAL-RESTART`.
+   Write the result in capital letters, digits, underscores, and hyphens, starting with a letter and
+   at least three characters long. If no check can run on the machine, end the paragraph with a
+   sentence that starts with "Done when", for example "Done when the BMC shows the machine as
+   powered on."
+4. If the next block needs a value that only the person can supply, keep it as a visible
+   placeholder, such as `<machine-name>`. Don't put a sample value there.
+5. Keep the `**Changes:**` and `**Plan for:**` lines on state-changing steps.
+
+Example:
+
+````markdown
+**Changes:** turns on only this machine. When it rejoins the cluster, Storage Spaces Direct
+resynchronizes its drives. No other machine changes.
+
+**Operator action.** On the machine's BMC, power the machine on. Then run the check below on a
+running machine in the cluster; it prints `ALL-NODES-UP` when every machine is `Up`.
+
+```powershell
+try {
+    $nodes = @(Get-ClusterNode -ErrorAction Stop)
+} catch {
+    $nodes = @()
+}
+if ($nodes.Count -eq 0) { 'NODE-STATE-UNKNOWN' } elseif (@($nodes | Where-Object { $_.State -ne 'Up' }).Count -eq 0) { 'ALL-NODES-UP' } else { 'NODE-NOT-UP' }
+```
+
+Continue only when the check prints `ALL-NODES-UP`. `NODE-STATE-UNKNOWN` means the check couldn't
+read the cluster, which isn't evidence that the machines are up.
+
+A machine that was suspended before it was turned off comes back `Paused`, so the check prints
+`NODE-NOT-UP` until you resume it with `Resume-ClusterNode -Name <machine-name>`.
+````
+
 ## Link Guidelines
 - Check for broken internal links and references
 - External links should only reference Microsoft documentation, and should not include the release
@@ -202,5 +237,5 @@ Get-Service -Name "NonExistentService"
 - Most new MD files should follow naming convention: <Type>-<Topic>-<Specifics>.md
 - Most new MD files should use one of the templates provided
 - The component README.md inventory must be updated with the article type, applicable products,
-  owner, validation grade, automation readiness, and last validation date
+  and owner
 - Place images in an images/ subfolder within the relevant component

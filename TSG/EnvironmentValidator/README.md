@@ -11,7 +11,8 @@ This folder contains the TSG's related to Environment Validators.
 * [Troubleshooting Secure Boot (Hardware Test Secure Boot)](./Troubleshooting-Hardware-Test-Secure-Boot.md)
 * [Troubleshooting Domain Membership (Software IsNotPartofDomain)](./Troubleshooting-Software-IsNotPartofDomain.md)
 * [Troubleshooting DNS Active Directory Domain Name Resolution](./Troubleshooting-DNS-ActiveDirectory-DomainName-Resolution.md)
-* [Troubleshooting TestPowerShell Module Version](./Troubleshooting-Test-PowerShell-Module-Version.md)
+* [Troubleshooting Test PowerShell Module Version](./Troubleshooting-Test-PowerShell-Module-Version.md) - Type: troubleshoot; Products: Azure Local; Owner: Azure Local Environment Validator.
+* [Troubleshooting Azure CLI Drift Against the Validated Solution Recipe](./Troubleshooting-Azure-CLI-Drift-Using-VSR-Infra.md) - Type: troubleshoot; Products: Azure Local; Owner: Azure Local Environment Validator.
 * [Troubleshooting Module Versions](Troubleshooting-Module-Versions.md)
 * [Troubleshooting MSI Does Not Have Access to Subscription](Troubleshooting-MSI-Does-Not-Have-Access-To-Subscription.md)
 * [Troubleshooting SBE Health: Installed SBE Environment Variables Consistency](./Troubleshooting-SBEHealth-Test-Installed-SBE-Env-Vars.md)
@@ -24,9 +25,12 @@ This folder contains the TSG's related to Environment Validators.
 * [Troubleshooting Secure Boot Status (AzStackHci_Security_SecureBootStatus)](./Troubleshooting-AzStackHci_Security_SecureBootStatus.md)
 * [Troubleshooting ASR Rule Group Policy Conflict (Security AsrRuleGPConflict)](./Troubleshooting-AzStackHci_Security_AsrRuleGPConflict.md)
 * [Troubleshooting ARB Resource Lock (ARBStack ARBIsLocked)](./Troubleshooting-AzStackHci_ARBStack_ARBIsLocked.md)
-* [Known Issue: High Disk Space Usage in TEMP](Known-Issue-High-Disk-Space-usage-in-TEMP.md)
+* [Troubleshooting Azure Kubernetes Service Cluster Connect (Azure_Kubernetes_Service_Cluster_connect)](./Troubleshooting-Azure_Kubernetes_Service_Cluster_connect.md)
+* [Troubleshooting Subscription State (AzStackHci_Subscription_State)](./Troubleshooting-AzStackHci_Subscription_State.md)
+* [Known Issue: High Disk Space Usage in TEMP](Known-Issue-High-Disk-Space-usage-in-TEMP.md) - Type: troubleshoot; Products: Azure Local; Owner: Azure Local Environment Validator.
 * [Known Issue: WinRM cannot process the configuration request](Known-Issue-WinRM-cannot-process-the-configuration-request.md)
-* [Known Issue: This module requires Az.Accounts version 5.3.0](Known-Issue-This-module-requires-Az-Accounts-version-5-3-0.md)
+* [Known Issue: This module requires Az.Accounts version 5.3.0](Known-Issue-This-module-requires-Az-Accounts-version-5-3-0.md) - Type: troubleshoot; Products: Azure Local; Owner: Azure Local Environment Validator.
+* [Known Issue: Az.Accounts Is Reported as Missing During Deployment Validation](Known-Issue-AzAccounts-False-Missing-During-Deployment-Validation.md) - Type: troubleshoot; Products: Azure Local; Owner: Azure Local Environment Validator.
 * [Known Issue: Pre-Update Health Check fails with AllResults property error](Known-Issue-AllResults-property-error-during-Pre-Update-Health-Check.md)
 * [Known Issue: Test-Cluster Administrative Privileges Failure During Deployment](Known-Issue-Test-Cluster-Administrative-Privileges-Failure.md)
 * [Known Issue: Test-WdacEnablement Fails with Null-Reference Error During Upgrade Validation](Known-Issue-Test-WdacEnablement-Null-Reference.md)

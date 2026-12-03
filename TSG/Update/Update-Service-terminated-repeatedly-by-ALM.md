@@ -21,16 +21,18 @@ Sample output:
 ```
 Name                                         OwnerNode State
 ----                                         --------- -----
-Azure Stack HCI Update Service Cluster Group v-Host1   Online
+Azure Stack HCI Update Service Cluster Group Node01    Online
 ```
 
-Run the following commands to find events indicating that the update service was terminated due to exceeding the memory limit:
+The service that enforces the update service memory limit writes these events to the Application log, with event ID 1 and level Error. On older releases it is the Agent Lifecycle Agent (ALM), and its events use the provider name `AzureStack Agent Lifecycle Agent`. On newer releases, including 2701, the Resource Governor Agent (`AzureStack Resource Governor Agent`) writes them, and its events use the provider name `ResourceGovernorAgent`. The message text is the same for both.
+
+Run the following commands to find events indicating that the update service was terminated due to exceeding the memory limit. The command checks both provider names, so it works on every release:
 
 ```powershell
-Get-WinEvent -LogName Application | where ProviderName -eq "AzureStack Agent Lifecycle Agent" | where Message -match "Azure Stack HCI Update Service: Memory Error Limit Reached"
+Get-WinEvent -LogName Application | where { $_.ProviderName -in @("AzureStack Agent Lifecycle Agent", "ResourceGovernorAgent") } | where Message -match "Azure Stack HCI Update Service: Memory Error Limit Reached"
 ```
 
-Sample output. Note the `TimeCreated` value to determine that these are recent, relevant events. If the event times are not recent they are likely not relevant:
+Sample output from an older release (on newer releases, `ProviderName` is `ResourceGovernorAgent`). Note the `TimeCreated` value to determine that these are recent, relevant events. If the event times are not recent they are likely not relevant:
 ```
    ProviderName: AzureStack Agent Lifecycle Agent
 
@@ -49,7 +51,7 @@ There is a bug found in 2509 which is a memory leak in a serializer used by the 
 # Mitigation Details
 
 ## Remove health check result files for installed updates
-Health check result files are stored in the `C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1> cd .\Updates\HealthCheck\` directory on the infrastructure volume. Within that directory, there will be a subdirectory named `System` and additional subdirectories containing the names of installed updates like (for example) `Solution11.2508.1001.51` or `SBE4.1.2508.1`. Directories that correspond to updates that are already installed can be cleaned up.
+Health check result files are stored in the `C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\Updates\HealthCheck` directory on the infrastructure volume. Within that directory, there will be a subdirectory named `System` and additional subdirectories containing the names of installed updates like (for example) `Solution11.2508.1001.51` or `SBE4.1.2508.1`. Directories that correspond to updates that are already installed can be cleaned up.
 
 The following command can be used to clean up all the directories. Save this script on one of the cluster nodes and run.
 
@@ -137,8 +139,16 @@ If the problem is still occurring, the final thing to do is to temporarily incre
 
 This can be done by changing the configured value for the memory limit in the update service agent manifest on each node and restarting the ALM agent. To do so, set the expected values at the top of this script in MB (existing suggested values are warning: 5.5GB and error: 6GB) and run this script **on every cluster node**.
 
+Releases that use ALM are the ones where the ALM agent's service, `AzureStack Agent Lifecycle Agent`, is installed. On newer releases, including 2701, that service isn't installed and the Resource Governor Agent enforces the limit. A `C:\Agents\AgentManifests` folder can be left over from an earlier release, but nothing enforces the manifest in it. The update service limits appear in two files on each node: the update service's registration file, `Azure Stack HCI Update Service.json` in `C:\ProgramData\Microsoft\AzureStack\ResourceGovernance`, and `AgentManifest.json` in the update service package folder under `C:\NugetStore`. On 2701 both files hold the suggested values (warning 5632 MB, error 6144 MB). The script edits the ALM agent manifest only on a node where both the `AzureStack Agent Lifecycle Agent` service and the `C:\Agents\AgentManifests` folder exist. On any other node it reads both files and changes nothing: it reports the limits in each file, or stops if a file holds lower values than those at the top of the script. It also stops if it can't find one of the files, because one file alone can't confirm the limits. Don't edit either file; if the script stops, contact Microsoft Support.
+
 > [!NOTE]
-> The maximum value allowed by ALM resource governance is **8GB (8192 MB)**. If the configured error limit exceeds this, the next Solution update will fail at patching the update service. If the error limit is configured higher than 8GB temporarily, it must be reset down to 8192 or lower before taking the next Solution update.
+> On releases that use ALM (the `AzureStack Agent Lifecycle Agent` service is installed), the maximum value allowed by ALM resource governance is **8GB (8192 MB)**. If the configured error limit exceeds this, the next Solution update will fail at patching the update service. If the error limit is configured higher than 8GB temporarily, it must be reset down to 8192 or lower before taking the next Solution update.
+
+**Changes:** on releases that use ALM, the script raises the update service memory limits in the ALM agent manifest on each node where they are below the values at the top of the script. On those nodes it then restarts the ALM agent (`AzureStack Agent Lifecycle Agent`) and, if the update service is running there, the update service. It never lowers a limit, so a node whose limits are already at or above the suggested values is left unchanged. It prints each node's limits before changing them; to restore them, set those values back in the same file and restart the ALM agent. On a node without the ALM service or the `C:\Agents\AgentManifests` folder, the script changes nothing.
+
+**Plan for:** restarting the update service interrupts any update preparation in progress. Run the script when no update or update preparation is running.
+
+The script stops without changing a node if the error limit would be above the 8192 MB ALM maximum, or if the node's manifest doesn't hold both limits. To check the result, run the detection command in Issue Validation during the next update preparation. If new termination events appear, contact Microsoft Support; a higher limit doesn't stop every case.
 
 ```powershell
 $nodes = Get-ClusterNode | % Name
@@ -161,6 +171,54 @@ Invoke-Command -ComputerName $nodes -ScriptBlock {
         throw "[$($env:ComputerName)] Warning limit ($memoryWarningLimit) must be lower than the Error limit $($memoryErrorLimit)"
     }
 
+    if (-not (Test-Path "C:\Agents\AgentManifests") -or -not (Get-Service "AzureStack Agent Lifecycle Agent" -ErrorAction SilentlyContinue))
+    {
+        # No ALM service (newer releases, including 2701), even if an old AgentManifests folder is left over. Report the limits from both files that hold them, and change nothing.
+        $limitFiles = @(Join-Path $env:ProgramData "Microsoft\AzureStack\ResourceGovernance\Azure Stack HCI Update Service.json")
+        $notFound = @()
+        $updateService = Get-CimInstance -ClassName Win32_Service -Filter "Name='Azure Stack HCI Update Service'"
+        if ($updateService -and $updateService.PathName -match '^"?([^"]+\.exe)')
+        {
+            $limitFiles += Join-Path (Split-Path $Matches[1] -Parent) "AgentManifest.json"
+        }
+        else
+        {
+            $notFound += "AgentManifest.json (the Azure Stack HCI Update Service is not installed on this node)"
+        }
+        $lowerLimits = $false
+        foreach ($limitFile in $limitFiles)
+        {
+            if (-not (Test-Path -LiteralPath $limitFile))
+            {
+                $notFound += $limitFile
+                continue
+            }
+            $limits = @{}
+            Select-String -LiteralPath $limitFile -Pattern '"(WarningMemoryLimitMB|ErrorMemoryLimitMB)"\s*:\s*(\d+)' -AllMatches |
+                ForEach-Object { $_.Matches } | ForEach-Object { $limits[$_.Groups[1].Value] = [int]$_.Groups[2].Value }
+            Write-Host "[$($env:ComputerName)] $limitFile sets Warning limit $($limits["WarningMemoryLimitMB"])MB and Error limit $($limits["ErrorMemoryLimitMB"])MB"
+            if (-not ($limits["WarningMemoryLimitMB"] -ge $memoryWarningLimit -and $limits["ErrorMemoryLimitMB"] -ge $memoryErrorLimit))
+            {
+                $lowerLimits = $true
+            }
+        }
+        if ($lowerLimits)
+        {
+            throw "[$($env:ComputerName)] The update service memory limits are lower than the suggested values. Don't edit these files; contact Microsoft Support."
+        }
+        if ($notFound.Count -gt 0)
+        {
+            throw "[$($env:ComputerName)] Can't confirm the update service memory limits on this node, because not every file that holds them was found. Not found: $($notFound -join '; '). Contact Microsoft Support."
+        }
+        Write-Host "[$($env:ComputerName)] No changes needed. Both files set at least the suggested values."
+        return
+    }
+
+    if ($memoryErrorLimit -gt 8192)
+    {
+        throw "[$($env:ComputerName)] Error limit $($memoryErrorLimit)MB is above 8192MB, the maximum that ALM allows. Set a lower value at the top of the script."
+    }
+
     $updateAgentManifestFileName = ls "C:\Agents\AgentManifests\*Update Service*"
     if ($updateAgentManifestFileName.Count -gt 1)
     {
@@ -174,13 +232,33 @@ Invoke-Command -ComputerName $nodes -ScriptBlock {
 
     Write-Host "[$($env:ComputerName)] Found update agent manifest at $($updateAgentManifestFileName.FullName)"
     $updateAgentManifest = Get-Content $updateAgentManifestFileName.FullName -Raw | ConvertFrom-Json
-
-    if ($updateAgentManifest.WindowsServiceInstallationParameters.ResourceGovernanceConfiguration.WarningMemoryLimitMB -ne $memoryWarningLimit -or `
-        $updateAgentManifest.WindowsServiceInstallationParameters.ResourceGovernanceConfiguration.ErrorMemoryLimitMB -ne $memoryErrorLimit)
+    $limits = $updateAgentManifest.WindowsServiceInstallationParameters.ResourceGovernanceConfiguration
+    if ($null -eq $limits.WarningMemoryLimitMB -or $null -eq $limits.ErrorMemoryLimitMB)
     {
-        Write-Host "[$($env:ComputerName)] Setting Warning limit to $($memoryWarningLimit)MB and Error limit to $($memoryErrorLimit)MB"
-        $updateAgentManifest.WindowsServiceInstallationParameters.ResourceGovernanceConfiguration.WarningMemoryLimitMB = $memoryWarningLimit
-        $updateAgentManifest.WindowsServiceInstallationParameters.ResourceGovernanceConfiguration.ErrorMemoryLimitMB = $memoryErrorLimit
+        throw "[$($env:ComputerName)] The update agent manifest doesn't contain both memory limits. Contact Microsoft Support."
+    }
+    $currentWarningLimit = [int]$limits.WarningMemoryLimitMB
+    $currentErrorLimit = [int]$limits.ErrorMemoryLimitMB
+    Write-Host "[$($env:ComputerName)] Current limits: Warning $($currentWarningLimit)MB and Error $($currentErrorLimit)MB"
+
+    if ($currentErrorLimit -gt 8192)
+    {
+        throw "[$($env:ComputerName)] The configured Error limit ($($currentErrorLimit)MB) is above 8192MB, so the next Solution update will fail at patching the update service. Contact Microsoft Support."
+    }
+
+    # Raise only: keep any limit that is already at or above the suggested value.
+    $newWarningLimit = [Math]::Max($currentWarningLimit, $memoryWarningLimit)
+    $newErrorLimit = [Math]::Max($currentErrorLimit, $memoryErrorLimit)
+    if ($newErrorLimit -lt $newWarningLimit)
+    {
+        throw "[$($env:ComputerName)] Keeping the existing Warning limit ($($currentWarningLimit)MB) would leave it above the Error limit ($($newErrorLimit)MB). Contact Microsoft Support."
+    }
+
+    if ($newWarningLimit -ne $currentWarningLimit -or $newErrorLimit -ne $currentErrorLimit)
+    {
+        Write-Host "[$($env:ComputerName)] Setting Warning limit to $($newWarningLimit)MB and Error limit to $($newErrorLimit)MB"
+        $limits.WarningMemoryLimitMB = $newWarningLimit
+        $limits.ErrorMemoryLimitMB = $newErrorLimit
 
         Write-Host "[$($env:ComputerName)] Saving edited agent manifest back to $($updateAgentManifestFileName.FullName)"
         $updateAgentManifest | ConvertTo-Json -Depth 10 | Set-Content -Path $updateAgentManifestFileName.FullName
@@ -201,7 +279,7 @@ Invoke-Command -ComputerName $nodes -ScriptBlock {
     }
     else
     {
-        Write-Host "[$($env:ComputerName)] No changes needed. Existing limits are already set. Warning limit $($memoryWarningLimit)MB and Error limit $($memoryErrorLimit)MB"
+        Write-Host "[$($env:ComputerName)] No changes needed. The existing limits are already at or above the suggested values."
     }
 }
 ```

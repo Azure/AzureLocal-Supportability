@@ -88,7 +88,7 @@ Name            : Arc Integration
 Command         : Test-AzStackHciArcIntegration
 Status          : Error
 ExecutionDetail : Exception occurred (Test-AzStackHciArcIntegration): The provided account MSI@50342 
-                  does not have access to subscription ID "b435cdaa-..."
+                  does not have access to subscription ID "00000000-..."
 ```
 
 The `ExecutionDetail` field contains the actual exception message from the validator that failed.
@@ -121,7 +121,9 @@ Invoke-SolutionUpdatePrecheck -SystemHealth
 Get-SolutionUpdateEnvironment | Format-List HealthState, HealthCheckDate
 ```
 
-Confirm that `HealthState` is `Success` or `InProgress` (not `Failure`).
+Wait until `HealthState` is no longer `InProgress`, then confirm that it is `Success` with a current
+`HealthCheckDate`. `InProgress` means the new health check has not finished, so it does not show
+that the fix worked. Run Step 4 only after the check has finished.
 
 
 ### Step 4: Verify the validator now passes

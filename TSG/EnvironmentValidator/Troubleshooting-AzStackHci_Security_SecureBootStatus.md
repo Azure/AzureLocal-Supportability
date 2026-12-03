@@ -47,17 +47,17 @@ if ($base) {
 }
 if (-not $latest) {
     Write-Warning "No HealthCheck result on this node; use the on-node check below or read the AzStackHciEnvironmentChecker event log (Event ID 17205)."
-}
-else {
-    Get-Content $latest.FullName -Raw | ConvertFrom-Json |
+} else {
+    (Get-Content $latest.FullName -Raw | ConvertFrom-Json) | ForEach-Object { $_ } |
         Where-Object { $_.Name -eq 'AzStackHci_Security_SecureBootStatus' } |
         ForEach-Object {
             $d = $_.AdditionalData.Detail
             [pscustomobject]@{
+                Node = $_.TargetResourceName
                 NeedsAttention = ($d -match 'Installed:\s*False') -or ($d -notmatch 'BootManagerUpdatedAndInUse')
                 Detail = $d
             }
-        }
+        } | Format-List
 }
 ```
 
@@ -75,7 +75,7 @@ Test-AzSSecureBootUpdateCompleted -Verbose
 Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\Servicing\' -Name UEFICA2023Status
 ```
 
-`Updated` means complete; `InProgress` or `NotStarted` means at least one item is outstanding.
+`InProgress` or `NotStarted` means at least one item is outstanding. `Updated` alone doesn't prove the update is complete: a node can report `Updated` while a certificate still reads `Installed: False`, so confirm with the Detail from the first block.
 
 ### 2. What it looks like: example failure signatures
 
@@ -86,11 +86,13 @@ Boot Manager Update Status: BootManagerUpdatedAndInUse. Windows UEFI CA cert Ins
 ```
 
 ```
-Boot Manager Update Status: BootManagerNotUpdated. Windows UEFI CA cert Installed: Unknown. Microsoft UEFI CA cert Installed: Unknown. Microsoft Option ROM UEFI CA cert Installed: Unknown. KEK cert Installed: Unknown.
+Boot Manager Update Status: BootManagerNotUpdated. Windows UEFI CA cert Installed: False. Microsoft UEFI CA cert Installed: False. Microsoft Option ROM UEFI CA cert Installed: False. KEK cert Installed: False.
 ```
 
+When the check hits an error, it appends the error to the same line. Values it didn't get to read show `Unknown`:
+
 ```
-An error occurred while checking Secure Boot status: Access denied while querying UEFI variables
+Boot Manager Update Status: Unknown. Windows UEFI CA cert Installed: Unknown. Microsoft UEFI CA cert Installed: Unknown. Microsoft Option ROM UEFI CA cert Installed: Unknown. KEK cert Installed: Unknown. An error occurred while checking Secure Boot status: <error text>
 ```
 
 What each state means:
@@ -98,7 +100,7 @@ What each state means:
 - **A certificate `Installed: False`**: that 2023 certificate has not yet been added to the node's UEFI database. The rollout has not completed on this node (most commonly because the node has not yet gone through the 2603+ Solution Update, or its firmware has not applied the update, see remediation Case A).
 - **`BootManagerNotUpdated`**: the updated (Windows UEFI CA 2023 signed) boot manager has not been applied yet.
 - **`BootManagerUpdatedButUnableToDetermineInUseStatus`**: the updated boot manager is present but not yet confirmed in use; this usually clears after a reboot.
-- **Certificates `Unknown` with an error line**: the check could not read the UEFI variables (for example access-denied); resolve the read error, then re-evaluate.
+- **`Unknown` values followed by `An error occurred while checking Secure Boot status`**: the check could not finish reading the node (for example, it could not read the UEFI variables). Resolve the error, then re-evaluate.
 
 A healthy node reads: `Boot Manager Update Status: BootManagerUpdatedAndInUse` with all four certificates `Installed: True`.
 
@@ -116,7 +118,7 @@ Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
 } | Sort-Object PSComputerName | Select-Object PSComputerName, Completed
 ```
 
-Nodes that return `False` (or a `UEFICA2023Status` other than `Updated`) are the ones to remediate.
+Nodes that return `False` (or a `UEFICA2023Status` other than `Updated`) are the ones to remediate. A node that returns `UEFICA2023Status=Updated` can still be incomplete, so check its Detail in step 1 as well.
 
 ### 4. Consequences if you do not fix this
 
@@ -134,16 +136,84 @@ On Azure Local the 2023 Secure Boot certificates are installed by the **platform
    (Get-CimInstance -Class Win32_BIOS).SMBIOSBIOSVersion
    ```
 
-   Apply Secure Boot updates and BIOS/UEFI firmware updates in separate maintenance steps, not on the same reboot. See the canonical Secure Boot TSG (linked below) for the per-OEM minimum-BIOS table and the firmware-update prerequisites.
+   Apply Secure Boot updates and BIOS/UEFI firmware updates in separate maintenance steps, not on the same reboot. See the canonical Secure Boot TSG (linked below) for the per-OEM minimum-BIOS table and the firmware-update prerequisites. A firmware update outside the Solution Update needs the node restarted: update one node at a time, with the same storage checks, drain, Azure Local VM configuration steps, resume and resync wait as the reboot steps in Case B below.
 
-3. **If a node stays incomplete because it needs another reboot (Case B):** the number of reboots required is not deterministic. Reboot the node (drained) and re-check, or wait for the next Solution Update to continue.
+3. **If a node stays incomplete because it needs another reboot (Case B):** the number of reboots required is not deterministic. Wait for the next Solution Update to continue, or, on a cluster of two or more nodes, reboot the nodes yourself, **one node at a time**, in the order that [Suspend and resume Azure Local machines for planned maintenance operations](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance) gives (that page applies to Azure Local 2311.2 and later, so it covers the releases this article needs). That page checks the Azure Local VM configuration with `Get-MocPhysicalNode`, which isn't in the Moc PowerShell module, so the steps below check it with `Get-MocNode` instead. On a single-node system, don't use these steps, because there's no other node to move the workloads to or to run the commands from: wait for the next Solution Update. Run these commands as a local administrator on another node of the cluster, not on the node you restart. For each node, replace `<node>` with its name:
+
+   1. Confirm the volumes are healthy. Every volume must show `HealthStatus` `Healthy` and `OperationalStatus` `OK`. If any volume doesn't, stop: don't take a node down until storage is healthy.
+
+      ```powershell
+      Get-VirtualDisk | Format-Table FriendlyName, HealthStatus, OperationalStatus -AutoSize
+      ```
+
+   2. Pause the node and move its workloads to the other nodes. When the drain finishes, the node's `State` is `Paused` and its `DrainStatus` is `Completed`. While `DrainStatus` is `InProgress`, run the second command again. If the drain stops because storage is unhealthy, or `DrainStatus` is `Failed`, don't restart the node: resume it with `Resume-ClusterNode -Name '<node>'` and fix the cause first.
+
+      ```powershell
+      $null = Suspend-ClusterNode -Name '<node>' -Drain
+      Get-ClusterNode -Name '<node>' | Format-Table Name, State, DrainStatus -AutoSize
+      ```
+
+   3. Once `DrainStatus` is `Completed`, remove the node from the Azure Local VM configuration, so no new VMs are placed on it while it's out. The block then lists the nodes in that configuration and checks the node you removed. The name check is case-insensitive. The last line must read `<node> is NOT listed`. If it reads `<node> is still listed` or `<node>: UNKNOWN` (the configuration couldn't be read), don't restart the node. Put it back in this order, because `New-MocPhysicalNode` fails while the node is `Paused`: resume it with `Resume-ClusterNode -Name '<node>'`, then run the check block in step 6. If the check doesn't read `<node> is listed`, follow step 6 to add the node back until it does. Then find out why before you try again.
+
+      ```powershell
+      $node = '<node>'
+      Remove-MocPhysicalNode -NodeName $node
+      $mocNodes = $null
+      try { $mocNodes = @((Get-MocNode -location (Get-MocConfig -ErrorAction Stop).cloudLocation -ErrorAction Stop).name) } catch { "Couldn't read the Azure Local VM configuration: $($_.Exception.Message)" }
+      if ($null -eq $mocNodes) { "${node}: UNKNOWN" } elseif ($mocNodes -contains $node) { "Nodes: $($mocNodes -join ', ')"; "$node is still listed" } else { "Nodes: $($mocNodes -join ', ')"; "$node is NOT listed" }
+      ```
+
+   4. Restart the node. The first command returns when the node accepts PowerShell again, or fails after 30 minutes. If it fails because someone is signed in to the node, have them sign out first. Then confirm the node is back in the cluster: its `State` is `Paused`, because a paused node stays paused across a restart. If it shows `Down`, wait a few minutes and run the second command again.
+
+      ```powershell
+      Restart-Computer -ComputerName '<node>' -Wait -For PowerShell -Timeout 1800 -Delay 15
+      Get-ClusterNode -Name '<node>' | Format-Table Name, State -AutoSize
+      ```
+
+   5. Resume the node so it takes workloads again. Its `State` changes to `Up`. Resuming doesn't move back the cluster groups the drain moved to other nodes, such as the update service, cloud management and SDDC groups. They keep running where they are, which is expected.
+
+      ```powershell
+      Resume-ClusterNode -Name '<node>'
+      ```
+
+   6. Add the node back to the Azure Local VM configuration. This can take a minute or two, and it prints a registry entry followed by `True`.
+
+      ```powershell
+      New-MocPhysicalNode -NodeName '<node>'
+      ```
+
+      Then list the nodes in that configuration and check the node. The last line must read `<node> is listed`. If it reads `<node> is NOT listed`, run `New-MocPhysicalNode -NodeName '<node>'` again, then this check again. If it reads `<node>: UNKNOWN`, the configuration couldn't be read: resolve the error it shows, then run this check again. `New-MocPhysicalNode` fails if the node is already listed, or if the node isn't `Up`. Don't take the next node down until the check reads `<node> is listed`; if it won't, contact support.
+
+      ```powershell
+      $node = '<node>'
+      $mocNodes = $null
+      try { $mocNodes = @((Get-MocNode -location (Get-MocConfig -ErrorAction Stop).cloudLocation -ErrorAction Stop).name) } catch { "Couldn't read the Azure Local VM configuration: $($_.Exception.Message)" }
+      if ($null -eq $mocNodes) { "${node}: UNKNOWN" } elseif ($mocNodes -contains $node) { "Nodes: $($mocNodes -join ', ')"; "$node is listed" } else { "Nodes: $($mocNodes -join ', ')"; "$node is NOT listed" }
+      ```
+
+   7. Wait for storage to resync before you take the next node down. Run this until it returns nothing, then run step 1 again and confirm every volume is `Healthy` and `OK`. Repair jobs can take from minutes to hours, depending on how much data changed.
+
+      ```powershell
+      Get-StorageJob
+      ```
+
+   Then re-check the node as in [3. Identify the affected nodes](#3-identify-the-affected-nodes).
+
+   **Changes:** restarts one node at a time. Its VMs and other workloads move to the other nodes during the drain; resuming the node doesn't move them back unless a group is set to fail back. While the node is out of the Azure Local VM configuration (from step 3 to step 6), no new Azure Local VMs are placed on it; the VMs on the other nodes aren't affected. The other nodes keep running.
+
+   **Plan for:** a maintenance window, enough free capacity on the other nodes to run the drained node's VMs, and the node's BitLocker recovery key backed up. Until step 6 adds the node back, Azure Local VMs can't be placed on it, so new VMs can use only the capacity of the other nodes.
 
 **Background and step-by-step remediation (read these):**
 
 - [Troubleshooting guide: Azure Local UEFI 2023 Secure Boot Update](https://github.com/Azure/AzureLocal-Supportability/blob/main/TSG/Security/TSG-Azure-Local-UEFI-2023-Secure-Boot-Update.md): the step-by-step completion checks, the per-OEM minimum-BIOS table, and the reboot/BIOS cases.
 - [Manage Secure Boot updates (Microsoft Learn)](https://learn.microsoft.com/azure/azure-local/manage/manage-secure-boot-updates): how Azure Local orchestrates the rollout, monitoring, and the recommended before/during/after workflow.
 
-This is a [MEDIUM RISK] change: the rollout is a measured-boot change with reboots and a BitLocker-recovery risk if the recovery key is not backed up; the DBX revocation stage is irreversible while Secure Boot stays enabled, so let the platform orchestration sequence it and follow the canonical TSG rather than forcing it by hand.
+**Changes:** the rollout writes the 2023 certificates into each node's UEFI Secure Boot databases and replaces its boot manager, and it reboots the nodes one at a time. An OEM firmware update changes the node's BIOS/UEFI firmware.
+
+**Plan for:** a maintenance window, and every node's BitLocker recovery key backed up first. Secure Boot changes are measured-boot changes and can trigger BitLocker recovery.
+
+> [!WARNING]
+> The DBX revocation stage can't be undone while Secure Boot stays enabled. Let the platform orchestration sequence it and follow the canonical TSG rather than forcing it by hand.
 
 ### 6. Verification: prove the failure cleared
 

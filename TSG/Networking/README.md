@@ -11,6 +11,10 @@ For Network Environment Validator Resources, see [TSG/EnvironmentValidator/Netwo
 - [Deep Dive: Arc Gateway Outbound Traffic](Arc-Gateway-Outbound-Connectivity/DeepDive-ArcGateway-Outbound-Traffic.md)
 - [Troubleshoot: General Outbound Connectivity](Arc-Gateway-Outbound-Connectivity/Troubleshoot-Outbound-Connectivity.md)
 
+| Article | Type | Applicable products | Owner |
+| --- | --- | --- | --- |
+| [General Outbound Connectivity](Arc-Gateway-Outbound-Connectivity/Troubleshoot-Outbound-Connectivity.md) | Troubleshoot | Azure Local, connected hyperconverged and disaggregated | Neil Bird (@NeilBird) |
+
 ### Top of Rack Switch Configuration
 - [Overview: Azure-Local-Deployment-Pattern](Top-Of-Rack-Switch/Overview-Azure-Local-Deployment-Pattern.md)
 - [Reference: 2-Node Switchless Storage](Top-Of-Rack-Switch/Reference-TOR-2Node-Switchless-Storage.md)
@@ -30,7 +34,12 @@ For Network Environment Validator Resources, see [TSG/EnvironmentValidator/Netwo
 - [Troubleshoot: Recreate Intent Without SR-IOV](SDN-Express/Troubleshoot-SDNExpress-Recreate-Intent-No-SRIOV.md)
 
 ### Host Network
+- [How To: Change the Storage RDMA Transport Between iWARP and RoCEv2](Host-Network/HowTo-HostNetwork-Change-RDMA-Transport-iWARP-RoCEv2.md)
 - [Troubleshoot: Merged Storage Cluster Networks block Update](Host-Network/Troubleshoot-ClusterNetworks-MergedStorageNetworksBlockUpdate.md)
+
+| Article | Type | Applicable products | Owner |
+| --- | --- | --- | --- |
+| [Change the Storage RDMA Transport Between iWARP and RoCEv2](Host-Network/HowTo-HostNetwork-Change-RDMA-Transport-iWARP-RoCEv2.md) | How-to | Azure Local, hyperconverged | John Neemes (@joneemes_microsoft) |
 
 ### Diagnostics
 - [How to collect SDN or Networking related logs](Diagnostics/HowTo-Diagnostic-SendNetworkingLogs.md)

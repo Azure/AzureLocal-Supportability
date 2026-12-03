@@ -1,19 +1,11 @@
 <!-- tsg-metadata
 {
-  "schema": "azure-local-supportability/tsg-metadata/v1",
+  "schema": "azure-local-supportability/tsg-metadata/v2",
   "document_type": "how-to",
   "products": ["replace-me"],
   "detector": {
     "type": "none",
     "signal": null
-  },
-  "validation": {
-    "fidelity_level": "L0",
-    "technical_grade": null,
-    "reproduction_substrate": "none",
-    "automation_status": "not-assessed",
-    "last_validated": null,
-    "spec_ref": ""
   }
 }
 -->
@@ -76,8 +68,8 @@ How-To Template
     <td>{Expected operator time and elapsed time. Include whether the task needs a maintenance window.}</td>
   </tr>
   <tr>
-    <th style="text-align:left; width: 220px;">Overall action type and risk</th>
-    <td>{Use [READ-ONLY] when the guide only gathers information and state that risk is not applicable because no state changes. For state-changing guides, choose one: [LOW RISK], [MEDIUM RISK], [HIGH RISK]. Explain the reason in one sentence.}</td>
+    <th style="text-align:left; width: 220px;">What this guide changes</th>
+    <td>{If the guide only gathers information, write "This guide changes nothing." Otherwise, state in one or two sentences what the guide changes, what it does not affect, and what to plan for, such as a drain or maintenance window.}</td>
   </tr>
   <tr>
     <th style="text-align:left; width: 220px;">Customer update cadence</th>
@@ -138,8 +130,8 @@ Document safe alternatives and rejected approaches so the reader knows what not 
 
 | Option | Status | Why it is safe, preferred, or rejected | Evidence or approval needed |
 | --- | --- | --- | --- |
-| {Preferred safe path} | {Use} | {Why this is the lowest-risk approved path.} | {Required evidence or approval.} |
-| {Alternative path} | {Use only when...} | {Tradeoff, added risk, or prerequisite.} | {Required evidence or approval.} |
+| {Preferred safe path} | {Use} | {Why this is the least disruptive approved path.} | {Required evidence or approval.} |
+| {Alternative path} | {Use only when...} | {Tradeoff, added impact, or prerequisite.} | {Required evidence or approval.} |
 | {Rejected approach} | {Do not use} | {Why this approach is unsafe, unsupported, untested, or outside the guide scope.} | {Who can approve or replace it, if anyone.} |
 
 ## Prerequisites
@@ -156,12 +148,14 @@ Complete these checks before starting. Do not proceed until every required item 
 
 ## Safety and impact
 
-Classify each action before it appears in this guide:
+Describe the impact of each action in plain words before it appears in this guide:
 
-- [READ-ONLY]: Diagnostics, checks, and information gathering that do not change state. Risk is not applicable because no state changes.
-- [LOW RISK]: State-changing actions with no expected customer workload impact and a documented rollback.
-- [MEDIUM RISK]: State-changing actions that can affect management operations, validation results, or a single node, but should not interrupt running workloads when prerequisites are met.
-- [HIGH RISK]: State-changing actions that can interrupt workloads, require node drain or reboot, alter security posture, modify firmware, delete resources, or require coordinated maintenance.
+- Read-only steps: diagnostics, checks, and information gathering that do not change state. Do not add a label. Optionally write "This step changes nothing."
+- State-changing steps: add a `**Changes:**` line that says what the step changes and what it does not affect, for example "**Changes:** removes the extra module folder. Running VMs are not affected."
+- Disruptive steps: steps that can affect management operations, a single node, or workload placement, or that need a restart, drain, or maintenance window. Also add a `**Plan for:**` line, for example "**Plan for:** drain the machine and schedule a maintenance window."
+- Steps that can't be undone, can interrupt running workloads, alter security posture, modify firmware, delete resources, or lose data: also add a `> [!WARNING]` callout that states the consequence, for example "This can't be undone." or "Running VMs stop if the machine is not drained first." You can also label these steps `[HIGH RISK]`.
+- Do not add `[LOW RISK]`, `[MEDIUM RISK]`, or `[READ-ONLY]` labels.
+- Steps that need a person, such as a physical or off-machine action or an owner's decision: start the paragraph, or the top-level numbered step, with `**Operator action.**` or `**Stop here and confirm.**`. Don't put the lead-in in a table cell or a bulleted or nested list item. Follow it with a read-only check, or end it with a "Done when" sentence if no check can run on the machine. See [Step that needs a person](../Templates/Markdown-Snippets.md#step-that-needs-a-person).
 
 Document the maintenance impact before any action that changes state:
 
@@ -212,9 +206,8 @@ Do not proceed unless every row below is satisfied.
 - [Troubleshooting](#troubleshooting)
 - [Handoff and escalation package](#handoff-and-escalation-package)
 - [Evidence to collect](#evidence-to-collect)
-- [Claims and validation evidence](#claims-and-validation-evidence)
+- [Claims and evidence](#claims-and-evidence)
 - [Metadata vocabulary](#metadata-vocabulary)
-- [Future test automation metadata](#future-test-automation-metadata)
 - [Next steps](#next-steps)
 - [References](#references)
 
@@ -231,12 +224,13 @@ Complete this contract before the procedure. It is the compact checklist for lit
 
 ### Action checklist
 
-Every generated action must complete each row. Use [READ-ONLY] for diagnostics and state that risk is not applicable because no state changes. Use risk labels only for state-changing actions.
+Every generated action must complete each row. Read-only diagnostics need no impact statement. Write `**Changes:**` and, when needed, `**Plan for:**` statements only for state-changing actions.
 
 | Required item | Author prompt |
 | --- | --- |
-| Action type | {Use [READ-ONLY] for diagnostics or information gathering. Use state-changing when the action modifies configuration, data, resources, firmware, or workload state.} |
-| Risk label for state-changing action | {Required only when action type is state-changing. Choose one: [LOW RISK], [MEDIUM RISK], or [HIGH RISK]. For [READ-ONLY], write "not applicable, no state changes."} |
+| Action type | {Use read-only for diagnostics or information gathering. Use state-changing when the action modifies configuration, data, resources, firmware, or workload state.} |
+| What changes | {Required only when action type is state-changing. Write a `**Changes:**` statement that says what changes and what is not affected. For read-only actions, write "This step changes nothing."} |
+| Plan for | {Required only for disruptive actions. State what to arrange first, such as a drain, maintenance window, or recovery keys. When the action can't be undone, can interrupt running workloads, changes firmware or security posture, or can lose data, put a `> [!WARNING]` callout on its own lines in the procedure step, not in this cell, because a table cell can't show it.} |
 | Privilege required | {Least-privilege role, RBAC assignment, local right, or tool access required for this action.} |
 | Workload impact | {State whether the action affects VM uptime, app traffic, live migration, storage paths, networking, security posture, or update flow.} |
 | Drain or maintenance approval | {State whether VM drain, node pause, reboot, maintenance window, or customer approval is required.} |
@@ -265,13 +259,15 @@ Use this tracker when the procedure repeats across nodes, clusters, resource gro
 
 {Explain the scenario or configuration this procedure covers. State whether the actions are per node, per cluster, per resource group, per subscription, or per tenant.}
 
-Repeat the following action pattern for every generated step. Every action must include action type, pre-check, action, expected result or output, stop condition, rollback, and verification. Use [READ-ONLY] for diagnostics and state that rollback and risk are not applicable because no state changes. Use [LOW RISK], [MEDIUM RISK], or [HIGH RISK] only for state-changing actions.
+Repeat the following action pattern for every generated step. Every action must include action type, pre-check, action, expected result or output, stop condition, rollback, and verification. For read-only diagnostics, state that rollback is not applicable because no state changes, and add no label. Add `**Changes:**`, `**Plan for:**`, and warning callouts only for state-changing actions.
 
 ### Step 1: {Action description}
 
-**Action type:** {Use [READ-ONLY] for diagnostics or information gathering and state that risk is not applicable because no state changes. Use state-changing when the action modifies configuration, data, resources, firmware, or workload state.}
+**Action type:** {Use read-only for diagnostics or information gathering; you can add "This step changes nothing." Use state-changing when the action modifies configuration, data, resources, firmware, or workload state.}
 
-**Risk label for state-changing action:** {Required only for state-changing actions. Choose one: [LOW RISK], [MEDIUM RISK], [HIGH RISK]. For [READ-ONLY], write "not applicable, no state changes."}
+**Changes:** {Required only for state-changing actions. State concretely what this step changes and what it does not affect, for example "removes the extra module folder. Running VMs are not affected." Omit this line for read-only steps.}
+
+**Plan for:** {Required only for disruptive steps, such as a restart, drain, node or workload interruption, or management interruption. State what to arrange first, such as draining the machine, scheduling a maintenance window, or having recovery keys. If the step can't be undone, can interrupt running workloads, changes firmware or security posture, or can lose data, also add a `> [!WARNING]` callout that states the consequence in plain words.}
 
 **Privilege required:** {Least-privilege role, RBAC assignment, local right, or tool access required for this step.}
 
@@ -303,7 +299,7 @@ Repeat the following action pattern for every generated step. Every action must 
 {ExpectedOutput}
 ```
 
-**Stop condition:** {State the exact output, error, state, or risk signal that means the reader must stop before continuing.}
+**Stop condition:** {State the exact output, error, state, or impact signal that means the reader must stop before continuing.}
 
 **Rollback for this step:** {State how to undo this step if it fails or produces the wrong output. If no rollback exists, explain why and require approval before the action.}
 
@@ -317,9 +313,11 @@ Repeat the following action pattern for every generated step. Every action must 
 
 ### Step 2: {Next action description}
 
-**Action type:** {Use [READ-ONLY] for diagnostics or information gathering and state that risk is not applicable because no state changes. Use state-changing when the action modifies configuration, data, resources, firmware, or workload state.}
+**Action type:** {Use read-only for diagnostics or information gathering; you can add "This step changes nothing." Use state-changing when the action modifies configuration, data, resources, firmware, or workload state.}
 
-**Risk label for state-changing action:** {Required only for state-changing actions. Choose one: [LOW RISK], [MEDIUM RISK], [HIGH RISK]. For [READ-ONLY], write "not applicable, no state changes."}
+**Changes:** {Required only for state-changing actions. State concretely what this step changes and what it does not affect, for example "removes the extra module folder. Running VMs are not affected." Omit this line for read-only steps.}
+
+**Plan for:** {Required only for disruptive steps, such as a restart, drain, node or workload interruption, or management interruption. State what to arrange first, such as draining the machine, scheduling a maintenance window, or having recovery keys. If the step can't be undone, can interrupt running workloads, changes firmware or security posture, or can lose data, also add a `> [!WARNING]` callout that states the consequence in plain words.}
 
 **Privilege required:** {Least-privilege role, RBAC assignment, local right, or tool access required for this step.}
 
@@ -401,7 +399,7 @@ Unexpected: {Unexpected value, status, or message that triggers a stop condition
 
 **Likely cause:** {Most likely cause, with evidence.}
 
-**Action:** {Safe next step. If it is diagnostic, label it [READ-ONLY] and state risk is not applicable because no state changes. If it changes state, use the same action contract as the procedure: action type, risk label, privilege, workload or maintenance gate, pre-check, action, expected result or output, stop condition, rollback, expected rollback output, rollback verification, verification, and escalation.}
+**Action:** {Safe next step. If it is diagnostic, state that it changes nothing. If it changes state, use the same action contract as the procedure: action type, `**Changes:**` and `**Plan for:**` statements, privilege, workload or maintenance gate, pre-check, action, expected result or output, stop condition, rollback, expected rollback output, rollback verification, verification, and escalation.}
 
 **Escalate when:** {Condition that requires Microsoft CSS, product group, OEM, network team, partner SI, or customer IT escalation.}
 
@@ -411,7 +409,7 @@ Unexpected: {Unexpected value, status, or message that triggers a stop condition
 
 **Likely cause:** {Most likely cause, with evidence.}
 
-**Action:** {Safe next step. If it is diagnostic, label it [READ-ONLY] and state risk is not applicable because no state changes. If it changes state, use the same action contract as the procedure: action type, risk label, privilege, workload or maintenance gate, pre-check, action, expected result or output, stop condition, rollback, expected rollback output, rollback verification, verification, and escalation.}
+**Action:** {Safe next step. If it is diagnostic, state that it changes nothing. If it changes state, use the same action contract as the procedure: action type, `**Changes:**` and `**Plan for:**` statements, privilege, workload or maintenance gate, pre-check, action, expected result or output, stop condition, rollback, expected rollback output, rollback verification, verification, and escalation.}
 
 **Escalate when:** {Condition that requires escalation.}
 
@@ -438,18 +436,18 @@ Collect enough evidence for support, audit, or PR review without exposing secret
 | {Evidence item 1} | {Command, portal page, event log, component log, or public tool.} | {Values to redact.} | {How this confirms success or explains failure.} |
 | {Evidence item 2} | {Command, portal page, event log, component log, or public tool.} | {Values to redact.} | {How this confirms success or explains failure.} |
 
-## Claims and validation evidence
+## Claims and evidence
 
-Use this table for mechanism statements, version requirements, safety claims, and rollback claims. Do not publish a technical claim without a source or validation status.
+Use this table for mechanism statements, version requirements, safety claims, and rollback claims. Do not publish a technical claim without a source. Record test runs and other validation in the pull request description, not in the article.
 
-| Claim | Source or evidence | Tested status | Failure mode covered | Rollback proof |
-| --- | --- | --- | --- | --- |
-| {Technical claim 1} | {Public Microsoft documentation, command output, lab validation, or product source summary that supports the claim.} | {Not tested, static-reviewed, read-only validated, lab validated, or customer validated.} | {What can go wrong if the claim is false or incomplete.} | {How rollback was tested or why rollback is not available.} |
-| {Technical claim 2} | {Public Microsoft documentation, command output, lab validation, or product source summary that supports the claim.} | {Not tested, static-reviewed, read-only validated, lab validated, or customer validated.} | {What can go wrong if the claim is false or incomplete.} | {How rollback was tested or why rollback is not available.} |
+| Claim | Source or evidence | Failure mode covered | Rollback |
+| --- | --- | --- | --- |
+| {Technical claim 1} | {Public Microsoft documentation, command output, or product source summary that supports the claim.} | {What can go wrong if the claim is false or incomplete.} | {How rollback restores the prior state, or why rollback is not available.} |
+| {Technical claim 2} | {Public Microsoft documentation, command output, or product source summary that supports the claim.} | {What can go wrong if the claim is false or incomplete.} | {How rollback restores the prior state, or why rollback is not available.} |
 
 ## Metadata vocabulary
 
-Use these definitions when completing the metadata marker or the future test automation table. The public schema is [tsg-metadata.schema.json](../Templates/tsg-metadata.schema.json) for articles copied into a component folder under `TSG/<Component>/`. If the article is copied into a deeper folder, adjust the relative path so the link still reaches `TSG/Templates/tsg-metadata.schema.json`.
+Use these definitions when completing the metadata marker. The marker records discovery metadata only: document type, applicable products, and detector. Keep validation records, such as test runs, grades, and lab details, out of the article and its marker. The public schema is [tsg-metadata.schema.json](../Templates/tsg-metadata.schema.json) for articles copied into a component folder under `TSG/<Component>/`. If the article is copied into a deeper folder, adjust the relative path so the link still reaches `TSG/Templates/tsg-metadata.schema.json`.
 
 | Field or value | Definition |
 | --- | --- |
@@ -459,43 +457,7 @@ Use these definitions when completing the metadata marker or the future test aut
 | detector.type `feature` | An installed Windows feature state detects the condition. Set `detector.signal` to the feature name. |
 | detector.type `portal` or `manual` | A human checks a portal or manual surface. Set `detector.signal` to the exact blade, page, or manual check. |
 | detector.type `eventlog`, `service`, `registry`, `telemetry`, or `control-plane` | A specific event, service state, registry value, telemetry query, or Azure control-plane state detects the condition. Set `detector.signal` to the exact signal. |
-| fidelity level `L0` | Static review only. No live command or detector proof. |
-| fidelity level `L1` | Read-only commands or verification steps were run and returned the claimed shape. |
-| fidelity level `L2` | The detection signal and reversible remediation direction were validated with a safe proxy or synthetic input. |
-| fidelity level `L3` | The real failure pattern was validated on an isolated scratch object or disposable target. |
-| fidelity level `L4` | Full inject, detect, mitigate, and revalidate loop was proven end to end on a safe lab substrate. |
-| technical_grade `null`, `A`, `B`, `C`, or `F` | Use JSON `null` until a TSG-FORGE grade exists. Use `A`, `B`, `C`, or `F` only when a grading artifact records that grade. This is separate from `fidelity_level`. |
-| safe injectability `none` | No safe inject is known. Keep fidelity at L0 or L1 unless read-only validation exists. |
-| safe injectability `proxy` | A safe substitute input exercises the same decision logic without causing the real failure. |
-| safe injectability `scratch object` | A temporary object, such as a test resource or file, carries the failure and can be deleted. |
-| safe injectability `reversible lab-only change` | A lab change can be undone and is not suitable for customer production. |
-| safe injectability `destructive` | The action is not safely reversible. Do not use it for live validation without explicit approval and a disposable target. |
-| automation_status `not-assessed` | No automation assessment has been performed. |
-| automation_status `scaffold` | Metadata exists, but the detector or automation is not ready to run. |
-| automation_status `ready` | Automation is defined and ready to run, but not yet proven. |
-| automation_status `proven` | Automation has passed validation and cites evidence. |
-| automation_status `blocked` | Automation is blocked by safety, access, substrate, or product limitations. |
-| automation_status `manual` | Validation remains manual by design. |
-| Execution surface | Where an action runs: `on-device`, `mixed`, `cloud-diagnostic`, `cloud-control`, or `thin`. Do not put execution-surface values in `automation_status`. |
-
-## Future test automation metadata
-
-Complete this section so TSG-FORGE or another validation harness can evaluate this How-To later.
-
-| Field | Required author input |
-| --- | --- |
-| Metadata schema | Link to [tsg-metadata.schema.json](../Templates/tsg-metadata.schema.json). Adjust the relative path if the article is copied into a deeper folder. |
-| Automation candidate | {yes, no, or partial. Explain why.} |
-| detector.type | {Choose the exact JSON detector type: none, command, control-plane, envchecker, eventlog, feature, manual, portal, registry, service, or telemetry. Use the adjacent explanation columns or notes for plain-language validation-surface details.} |
-| Automation status | {Choose one: not-assessed, scaffold, ready, proven, blocked, or manual. Do not use execution-surface values here.} |
-| Technical grade | {Use null until graded, or A, B, C, or F after a TSG-FORGE grading artifact exists.} |
-| Safe injectability | {none, proxy, scratch object, reversible lab-only change, or destructive.} |
-| Rollback automation | {How rollback could be automated and what state it restores.} |
-| Reproduction substrate | {Choose one: none, vm, hardware, or either. Use none with automation_status manual when validation is intentionally manual.} |
-| Target fidelity level | {L0, L1, L2, L3, or L4.} |
-| validation.last_validated | {Use JSON null until validation has run. After validation, use the ISO date in YYYY-MM-DD format and cite the report, spec, or evidence.} |
-| Validation history | {Date, build, substrate, result, and evidence link when available.} |
-| Spec reference | {Path to future companion spec, if one exists.} |
+| Execution surface | Where an action runs: `on-device`, `mixed`, `cloud-diagnostic`, `cloud-control`, or `thin`. Record it in the article body, not in the metadata marker. |
 
 ## Next steps
 
@@ -506,7 +468,7 @@ After verification passes, state what happens next so the work is closed cleanly
 | Monitor | {Signals, logs, portal surfaces, or customer symptoms to watch after completion, and for how long.} |
 | Close or hand back | {Who accepts the result, what evidence they receive, and how the task is closed or returned to the owning team.} |
 | Follow-up work | {Any deferred cleanup, documentation, ticket update, support handoff, or future automation item.} |
-| Customer update | {Plain-language completion note, remaining risk, and next update cadence if monitoring continues.} |
+| Customer update | {Plain-language completion note, remaining open items, and next update cadence if monitoring continues.} |
 
 ## References
 

@@ -96,10 +96,9 @@ if ($base) {
 
 if (-not $latest) {
     Write-Warning "No HealthCheck result file found on this node (the folder is missing or no health check has run yet). Use Option B, C, or D, or run this on a different node."
-}
-else {
+} else {
     Write-Host "Reading: $($latest.FullName)"
-    Get-Content $latest.FullName -Raw | ConvertFrom-Json |
+    (Get-Content $latest.FullName -Raw | ConvertFrom-Json) |
         Where-Object { $_.Name -in $names -and $_.Status -ne 0 -and $_.Status -ne 'SUCCESS' } |
         Select-Object Severity,
             @{ n = 'Source';      e = { $_.AdditionalData.Source } },
@@ -191,39 +190,45 @@ layout differs.
 
 ### 3. Identify the affected nodes
 
-Run across all nodes to see exactly which ones are failing and against which DNS
-server:
+The health-check result file is cluster-wide: every node reads the same file from the
+cluster shared volume, so the file alone doesn't show which node is failing now. Use
+Option A to see the failing result, then run the check's test on every node to see which
+nodes fail and against which DNS server. This step changes nothing:
 
 ```powershell
 Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
-    $base = 'C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\Updates\HealthCheck\System'
-    if (-not (Test-Path $base)) {
-        # Same fallback as Step 1 Option A: walk all ClusterStorage volumes.
-        $base = Get-ChildItem 'C:\ClusterStorage' -Directory -ErrorAction SilentlyContinue |
-            ForEach-Object { Join-Path $_.FullName 'Shares\SU1_Infrastructure_1\Updates\HealthCheck\System' } |
-            Where-Object { Test-Path $_ } | Select-Object -First 1
+    $adDomain = (Get-CimInstance Win32_ComputerSystem).Domain
+    $up = @(Get-NetAdapter | Where-Object Status -eq 'Up' | ForEach-Object InterfaceIndex)
+    $configured = @(Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -in $up -and $_.ServerAddresses })
+    if (-not $configured) {
+        return [pscustomobject]@{ Result = 'FAILING'; Adapter = ''; Server = ''; Detail = 'No DNS server configured on an up adapter' }
     }
-    $names = 'AzStackHci_DNS_ActiveDirectoryDomainName','AzStackHci_DNS_Test_ActiveDirectory_DomainName_Resolution'
-    $latest = $null
-    if ($base) {
-        $latest = Get-ChildItem $base -Filter 'HealthCheckResult.EnvironmentChecker.*.json' -ErrorAction SilentlyContinue |
-            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    foreach ($a in $configured) {
+        foreach ($dns in $a.ServerAddresses) {
+            foreach ($name in @($adDomain)) {
+                $count = @(Resolve-DnsName -Name $name -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue).Count
+                $result = 'PASS'
+                if ($count -eq 0) { $result = 'FAILING' }
+                [pscustomobject]@{ Result = $result; Adapter = $a.InterfaceAlias; Server = $dns; Detail = "$name returned $count record(s)" }
+            }
+        }
     }
-    if (-not $latest) {
-        # Emit an explicit NO DATA row so this node is never silently treated as passing.
-        return [pscustomobject]@{ Detail = 'NO DATA: no HealthCheck result file on this node (use Option C, the event log)' }
-    }
-    $failing = Get-Content $latest.FullName -Raw | ConvertFrom-Json |
-        Where-Object { $_.Name -in $names -and $_.Status -ne 0 -and $_.Status -ne 'SUCCESS' } |
-        Select-Object @{ n = 'Detail'; e = { $_.AdditionalData.Detail } }
-    if ($failing) { $failing }
-    else { [pscustomobject]@{ Detail = 'PASS: no failing AD domain DNS result in the latest health check' } }
-} | Sort-Object PSComputerName | Select-Object PSComputerName, Detail
+} | Sort-Object PSComputerName | Format-Table PSComputerName, Result, Adapter, Server, Detail -AutoSize
 ```
 
-Every node now reports one of three things: a failing `Detail` (the node is failing,
-fix it), `PASS` (the check passed on that node), or `NO DATA` (the result could not be
-read on that node, so confirm it with Option C rather than assuming it passed).
+Each node prints one row for each DNS server on an up adapter. Like the check, it counts
+every record a server returns for the A query, so a server that answers with only an SOA
+record (a name that exists but has no A record) passes. A name that doesn't exist returns
+nothing and fails. `PASS` means the check accepts that server; it doesn't prove that the name
+has an A record. This step runs on a deployed cluster; before deployment, use Remediation
+step 2 on each machine.
+A node with any `FAILING` row can't resolve the AD domain name through that server and needs
+the fix in Step 5 (Remediation). A node with only `PASS` rows resolves it now. A server
+that doesn't answer shows as `FAILING`. A node that can't be reached prints a remoting
+error instead of rows and was not checked: resolve the error and run this step again. If
+every node passes here but the health-check result still shows the failure, the cause
+may have cleared since the check ran: re-run it as described in
+[Verification](#6-verification-prove-the-failure-cleared).
 
 ### 4. Consequences if you do not fix this
 
@@ -245,17 +250,19 @@ each node identified in Step 3.
 
 **Most common fix (start here).** The usual cause is a node pointed at a DNS server that
 does not host or forward the Active Directory domain zone (for example a node left on an
-external-only resolver, or on the wrong server). Re-point that node's management adapter
-at a DNS server that resolves the AD domain, normally a domain controller (step 2
-below), or add a conditional forwarder for the AD domain on the current server (step 4
-below). The numbered steps confirm which of these applies; most failures are resolved by
-one of the two.
+external-only resolver, or on the wrong server). If the node's DNS servers differ from
+the ones entered at deployment, set them back (step 3 below). If the node already uses the
+deployment's servers, fix the DNS server, for example with a conditional forwarder for the
+AD domain (step 4 below). The numbered steps confirm which of these applies; most failures
+are resolved by one of the two.
 
 _New to any DNS term used below (A record, forwarder, conditional forwarder,
 split-horizon)? See the [Glossary](#glossary) at the end of this guide._
 
 1. Determine the AD domain name to resolve, and list the DNS servers currently
-   configured on the node:
+   configured on the node. On a machine that isn't joined to the domain yet (before
+   deployment), `Domain` is the workgroup name; the name to resolve is then the AD domain
+   name entered in the deployment configuration:
 
    ```powershell
    "AD domain: " + (Get-CimInstance Win32_ComputerSystem).Domain
@@ -264,49 +271,220 @@ split-horizon)? See the [Glossary](#glossary) at the end of this guide._
        Select-Object InterfaceAlias, @{ n = 'DnsServers'; e = { $_.ServerAddresses -join ', ' } }
    ```
 
-2. Confirm these are the DNS servers the cluster is supposed to use, comparing against
-   your documented management DNS servers (the ones that resolve the AD domain, normally
-   your domain controllers). If the node has no DNS server on its management adapter (the
-   `No DNS server configured` signature), or the configured servers are wrong, set the
-   correct ones (per node, applies immediately, no reboot).
+2. Test each DNS server on each up adapter the same way the validator does, resolving
+   the AD domain name directly against that server. On a machine that is joined to the domain,
+   the block uses its domain. On a machine that isn't joined yet, replace
+   `<AD domain FQDN>` with the AD domain name entered in the deployment configuration,
+   which is the name the deployment check resolves. Paste or run the block at once; it
+   stops if the placeholder is still there:
 
-   First identify which adapter is the management adapter, so the placeholders below are
-   concrete. It is the up adapter whose IPv4 address is the node's management IP; match
-   that IP to an `InterfaceAlias` here, then reuse the same `InterfaceAlias` from Step 1
-   to see the DNS servers currently on it:
+   ```powershell
+   & {
+       $cs = Get-CimInstance Win32_ComputerSystem
+       $adDomain = $cs.Domain
+       if (-not $cs.PartOfDomain) { $adDomain = '<AD domain FQDN>' }
+       if ($adDomain -match '^<') { throw 'Replace <AD domain FQDN> with the AD domain name from the deployment configuration.' }
+       $up = @(Get-NetAdapter | Where-Object Status -eq 'Up' | ForEach-Object InterfaceIndex)
+       $servers = @(@(Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceIndex -in $up }).ServerAddresses | Where-Object { $_ })
+       if (-not $servers) { 'No DNS server configured on an up adapter' }
+       foreach ($dns in ($servers | Sort-Object -Unique)) {
+           $count = @(Resolve-DnsName -Name $adDomain -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue).Count
+           '{0}: {1} record(s) for {2}' -f $dns, ([int]$count), $adDomain
+       }
+   }
+   ```
+
+   Like the check, the block counts every record a server returns for the A query, so a
+   server that answers with only an SOA record (a name that exists but has no A record)
+   passes. A server reporting `0 record(s)` is the failing one: the node reaches it, but it cannot resolve the AD domain name. If
+   the block prints `No DNS server configured on an up adapter`, the node has the
+   `No DNS server configured` signature; continue with step 3.
+
+3. Set the node back to the deployment's DNS servers, only if it differs from them.
+   Compare the servers from step 1 with the DNS servers entered when the cluster was
+   deployed (normally your domain controllers; the healthy nodes use the same ones).
+
+   **Stop here and confirm** which case applies before you change anything:
+
+   - **The management adapter has no DNS server (the `No DNS server configured`
+     signature), or servers that differ from the ones entered at deployment.** Setting
+     this node back to the deployment's servers is the fix. Continue with this step.
+   - **The node already uses the servers entered at deployment, and step 2 shows one of
+     them failing.** Don't replace it with a different server. The Azure Local
+     [deployment prerequisites](https://learn.microsoft.com/azure/azure-local/deploy/deployment-prerequisites)
+     state that after deployment, the DNS servers used by the nodes and the Arc Resource
+     Bridge can't be changed. Fix that DNS server instead (step 4). If the server itself
+     must be replaced, open a Microsoft support case before you change any node.
+   - **The cluster isn't deployed yet** (the readiness check before deployment). Set the
+     servers you'll enter in the deployment configuration. Continue with this step, and
+     afterwards confirm with step 2 (with the AD domain name from the deployment
+     configuration) and by running the deployment validation again, not with
+     Verification, which applies to a deployed cluster.
+
+   Identify the management adapter, so the placeholders below are concrete. It is the up
+   adapter whose IPv4 address is the node's management IP; match that IP to an
+   `InterfaceAlias` here:
 
    ```powershell
    Get-NetIPConfiguration | Where-Object { $_.IPv4Address } |
        Select-Object InterfaceAlias, @{ n = 'IPv4'; e = { $_.IPv4Address.IPAddress -join ', ' } }
    ```
 
-   The correct `<dns1>`,`<dns2>` are your deployment's documented management DNS servers
-   (the same ones the healthy nodes resolve against, normally your domain controllers).
-   Record the original values first so the change can be rolled back, then set them on
-   the management adapter:
+   Record the current DNS servers of every adapter, including an adapter that has none,
+   and whether each list was set by hand (`static`) or supplied automatically
+   (`automatic`). The block saves the record to `dns-servers-before-change.json` in your
+   profile folder and never overwrites an earlier record, so run it before the change. It
+   changes no network setting:
+
+   ```powershell
+   & {
+       $recordFile = Join-Path $env:USERPROFILE 'dns-servers-before-change.json'
+       $sourceOf = {
+           param($ifIndex)
+           $guid = (Get-NetAdapter -InterfaceIndex $ifIndex -ErrorAction SilentlyContinue).InterfaceGuid
+           if (-not $guid) { return 'unknown' }
+           try {
+               $p = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid" -ErrorAction Stop
+           } catch { return 'unknown' }
+           if ($p.NameServer) { 'static' } else { 'automatic' }
+       }
+       $current = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Stop | ForEach-Object {
+           [pscustomobject]@{
+               InterfaceAlias  = $_.InterfaceAlias
+               ServerAddresses = [string[]]@($_.ServerAddresses | Where-Object { $_ })
+               Source          = & $sourceOf $_.InterfaceIndex
+           }
+       })
+       if (-not $current) { throw 'No adapter DNS settings were read, so nothing was recorded.' }
+       $current | Select-Object InterfaceAlias, @{ n = 'ServerAddresses'; e = { $_.ServerAddresses -join ', ' } }, Source |
+           Format-Table -AutoSize
+       if (Test-Path $recordFile) {
+           Write-Warning "A record saved $((Get-Item $recordFile).LastWriteTime) already exists at $recordFile and was not overwritten."
+       } else {
+           ConvertTo-Json -InputObject $current -Depth 3 | Set-Content -Path $recordFile -Encoding UTF8 -ErrorAction Stop
+           Write-Host "Recorded to $recordFile"
+       }
+   }
+   ```
+
+   Expect one row per adapter, with `static` or `automatic` in `Source`. If an adapter you
+   plan to change shows `unknown`, stop: the undo block can't put it back. If the block
+   prints an error instead of `Recorded to`, the record was not saved, so don't change
+   anything. If it warns that a record already exists, check the time it was saved: keep it
+   if it is from before this change, because it holds the values to undo. If it is from an
+   earlier change that is finished, rename that file (for example, add the date to its
+   name) and run the block again.
+
+   Then set the deployment's servers on the management adapter. `<dns1>`,`<dns2>` are the
+   DNS servers entered at deployment.
+
+   **Changes:** replaces the DNS server list on this node's management adapter. It applies
+   immediately, with no reboot. Other adapters, running VMs, and the other nodes are not
+   affected.
 
    ```powershell
    Set-DnsClientServerAddress -InterfaceAlias '<ManagementAdapter>' -ServerAddresses '<dns1>','<dns2>'
    ```
 
-3. Test each configured DNS server the same way the validator does, resolving the AD
-   domain name directly against that server:
+   Compare every adapter with the record. An adapter recorded as `static` must have the
+   same source and the same servers in the same order. An adapter recorded as `automatic`
+   only has to still be automatic, because its servers come from the network. This step
+   changes nothing:
 
    ```powershell
-   $adDomain = (Get-CimInstance Win32_ComputerSystem).Domain
-   foreach ($dns in ((Get-DnsClientServerAddress -AddressFamily IPv4).ServerAddresses | Sort-Object -Unique)) {
-       $count = (Resolve-DnsName -Name $adDomain -Server $dns -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue).Count
-       '{0}: {1} A record(s)' -f $dns, ([int]$count)
+   & {
+       $recordFile = Join-Path $env:USERPROFILE 'dns-servers-before-change.json'
+       $sourceOf = {
+           param($ifIndex)
+           $guid = (Get-NetAdapter -InterfaceIndex $ifIndex -ErrorAction SilentlyContinue).InterfaceGuid
+           if (-not $guid) { return 'unknown' }
+           try {
+               $p = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid" -ErrorAction Stop
+           } catch { return 'unknown' }
+           if ($p.NameServer) { 'static' } else { 'automatic' }
+       }
+       $record = Get-Content -Path $recordFile -Raw -ErrorAction Stop | ConvertFrom-Json
+       foreach ($r in $record) {
+           $now = Get-DnsClientServerAddress -InterfaceAlias $r.InterfaceAlias -AddressFamily IPv4 -ErrorAction SilentlyContinue
+           $was = @($r.ServerAddresses | Where-Object { $_ }) -join ', '
+           $is = ''
+           $src = 'unknown'
+           if ($now) {
+               $is = @($now.ServerAddresses | Where-Object { $_ }) -join ', '
+               $src = & $sourceOf $now.InterfaceIndex
+           }
+           if (-not $now) {
+               $state = 'MISSING'
+           } elseif ($r.Source -eq 'unknown' -or $src -eq 'unknown') {
+               $state = 'UNKNOWN'
+               if ($was -eq $is) { $state = 'SAME' }
+           } elseif ($r.Source -ne $src -or ($src -eq 'static' -and $was -ne $is)) {
+               $state = 'CHANGED'
+           } else {
+               $state = 'SAME'
+           }
+           '{0,-8} {1}: recorded {2} [{3}], now {4} [{5}]' -f $state, $r.InterfaceAlias, $r.Source, $was, $src, $is
+       }
    }
    ```
 
-   A server reporting `0 A record(s)` is the failing one: the node reaches it, but it
-   cannot resolve the AD domain name.
+   After the change, expect `CHANGED` for the management adapter only, with the new
+   servers, and `SAME` for every other adapter. If another adapter shows `CHANGED` or
+   `MISSING` or `UNKNOWN`, stop and undo the change as below. Then confirm the fix with step 2
+   and [Verification](#6-verification-prove-the-failure-cleared) (before deployment, with
+   step 2 and the deployment validation).
+
+   To undo the change, put back the recorded servers. An adapter recorded as `static`
+   gets its recorded list back. An adapter recorded as `automatic` (including one that had
+   no DNS server) gets its static list removed, so it uses automatic servers again. The
+   block changes only the IPv4 DNS servers, which is what the record holds.
+
+   **Changes:** puts back the recorded DNS servers on each adapter of this node whose list
+   differs from the record. Adapters that match the record are not touched. It applies
+   immediately, with no reboot.
+
+   ```powershell
+   & {
+       $recordFile = Join-Path $env:USERPROFILE 'dns-servers-before-change.json'
+       $sourceOf = {
+           param($ifIndex)
+           $guid = (Get-NetAdapter -InterfaceIndex $ifIndex -ErrorAction SilentlyContinue).InterfaceGuid
+           if (-not $guid) { return 'unknown' }
+           try {
+               $p = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid" -ErrorAction Stop
+           } catch { return 'unknown' }
+           if ($p.NameServer) { 'static' } else { 'automatic' }
+       }
+       $record = Get-Content -Path $recordFile -Raw -ErrorAction Stop | ConvertFrom-Json
+       foreach ($r in $record) {
+           $now = Get-DnsClientServerAddress -InterfaceAlias $r.InterfaceAlias -AddressFamily IPv4 -ErrorAction SilentlyContinue
+           if (-not $now) { Write-Warning "$($r.InterfaceAlias): adapter not found, not restored."; continue }
+           $src = & $sourceOf $now.InterfaceIndex
+           $was = @($r.ServerAddresses | Where-Object { $_ })
+           $sameList = (@($now.ServerAddresses | Where-Object { $_ }) -join ',') -eq ($was -join ',')
+           if ($r.Source -eq 'unknown' -or $src -eq 'unknown') {
+               if ($sameList) { continue }
+               Write-Warning "$($r.InterfaceAlias): source unknown, not restored. Recorded: $($r.Source) [$($was -join ', ')]"
+               continue
+           }
+           if ($r.Source -eq $src -and ($src -eq 'automatic' -or $sameList)) { continue }
+           if ($r.Source -eq 'static') {
+               $now | Set-DnsClientServerAddress -ServerAddresses $was -ErrorAction Stop
+           } else {
+               $now | Set-DnsClientServerAddress -ResetServerAddresses -ErrorAction Stop
+           }
+           "Restored $($r.InterfaceAlias) to $($r.Source) [$($was -join ', ')]"
+       }
+   }
+   ```
+
+   Then run the compare block again. Every adapter must show `SAME`. If one still shows
+   `CHANGED` or `UNKNOWN`, set it by hand to the recorded servers and contact support.
 
 4. Fix the failing DNS server, choosing the option that matches the environment:
 
-   - If the configured server is wrong or stale, re-point the node at a DNS server that
-     resolves the AD domain, normally a domain controller (Step 2).
+   - If the configured server differs from the ones entered at deployment, set the node
+     back to the deployment's servers (step 3).
    - If the configured server is correct but does not host the AD domain zone, add a
      conditional forwarder for the AD domain on that server, pointing at a domain
      controller (or otherwise enable AD domain resolution on it). This change is made on
@@ -318,10 +496,10 @@ split-horizon)? See the [Glossary](#glossary) at the end of this guide._
    - Confirm that DNS traffic on port 53 from the nodes to the DNS servers is not blocked
      by a firewall.
 
-Re-pointing a node's DNS client is a [LOW RISK] change: it is per-node, immediate, and
-reversible by restoring the previous servers. Changing an upstream DNS server or domain
-controller is a [MEDIUM RISK] change, because it can affect other systems that use it, so
-coordinate with its owner. No node drain or reboot is required for DNS-client changes.
+Setting a node's DNS client back to the deployment's servers is per-node and immediate,
+and the undo block in step 3 puts the recorded servers back. Changing an upstream DNS
+server or domain controller can affect other systems that use it, so coordinate with its
+owner. No node drain or reboot is required for DNS-client changes.
 
 ### 6. Verification: prove the failure cleared
 
@@ -357,8 +535,9 @@ Plain-language definitions of the DNS terms used in this guide. Experienced read
 skip this section; it is here so the steps above stay short.
 
 - **A record:** the basic DNS record that maps a name (such as `contoso.local`) to an
-  IPv4 address. This check passes only when a configured DNS server returns at least one
-  A record for the Active Directory domain name.
+  IPv4 address. This check asks each configured DNS server for the A record of the
+  Active Directory domain name, and passes a server whose response contains any record,
+  including an SOA record when the name exists but has no A record.
 - **DNS server / resolver:** the server a node asks to turn a name into an address. Each
   node lists one or more on its network adapters; this check tests each one.
 - **Active Directory DNS zone / domain controller:** the DNS zone that holds the records
