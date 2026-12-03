@@ -167,8 +167,20 @@ per-solution steps, see the Solution Builder Extension guidance under **Related*
 
 ### 3. Re-run the check
 
-Re-run SBE health validation and confirm the check now passes. Note the time on the node when you
-start the rerun; step 4 uses it. During an update you can drive
+Right before you start the rerun, run this block on the node that will run the check, in the
+account you'll use for step 4. It records the start time for step 4 and prints it.
+
+**Changes:** writes one small file, `sbe-rerun-start.txt`, in your `TEMP` folder. Nothing else
+changes.
+
+```powershell
+$startFile = Join-Path $env:TEMP 'sbe-rerun-start.txt'
+$rerunStart = (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+Set-Content -LiteralPath $startFile -Value $rerunStart -Encoding ASCII
+"SBE rerun start recorded (UTC): $rerunStart"
+```
+
+Then re-run SBE health validation and confirm the check now passes. During an update you can drive
 this with the update precheck; during deployment, re-run the deployment validation step (see
 the Azure Local deployment troubleshooting guidance under **Related**). Confirm that
 `Test-SolutionExtensionModule` no longer reports **FAILURE**. A validated module writes no result
@@ -177,24 +189,36 @@ of its own, and a benign skip writes **SUCCESS**.
 ### 4. Verify the fix
 
 After the step 3 rerun finishes, and before you start another one, run this read-only block on the
-node that ran the check. Set `$rerunStart` to the time you started the rerun. The block reads only
-the Event ID 17205 results written since then, so a result from an earlier run can't count and
-no result from the rerun is left out. If the event log can't be read, the block stops with the error
-instead of reporting a count.
+node that ran the check, in the same account. It reads the start time that step 3 recorded and
+reads only the Event ID 17205 results written since then, so a result from an earlier run can't
+count and no result from the rerun is left out. If the start time wasn't recorded, it prints
+`SBE_NO_RERUN_START` and stops. If the event log can't be read, it stops with the error instead of
+reporting a count.
 
 ```powershell
-$rerunStart = Get-Date '<time you started the step 3 rerun>'
-$xpath = "*[System[(EventID=17205) and TimeCreated[@SystemTime>='$($rerunStart.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture))']]]"
+$startFile = Join-Path $env:TEMP 'sbe-rerun-start.txt'
+$rerunStart = $null
 try {
-    $events = @(Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath $xpath -ErrorAction Stop)
+    $rerunStart = [datetime]::Parse((Get-Content -LiteralPath $startFile -ErrorAction Stop | Select-Object -First 1), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
 }
 catch {
-    if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $events = @() } else { throw }
+    $rerunStart = $null
 }
-$sbeResults = @($events | ForEach-Object { $_.Message | ConvertFrom-Json } | Where-Object { $_.Name -like 'AzStackHci_SBEHealth_*' })
-"SBE health results since $($rerunStart): $($sbeResults.Count)"
-$sbeResults | Where-Object { $_.Name -like '*Test-SolutionExtensionModule*' } |
-    Select-Object Name, @{n='Status';e={$_.AdditionalData.Status}}, @{n='Detail';e={$_.AdditionalData.Detail}}
+if (-not $rerunStart) {
+    "SBE_NO_RERUN_START: $startFile is missing or unreadable. Run the first block in step 3, re-run the check, and then run this block again."
+} else {
+    $xpath = "*[System[(EventID=17205) and TimeCreated[@SystemTime>='$($rerunStart.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture))']]]"
+    try {
+        $events = @(Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath $xpath -ErrorAction Stop)
+    }
+    catch {
+        if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $events = @() } else { throw }
+    }
+    $sbeResults = @($events | ForEach-Object { $_.Message | ConvertFrom-Json } | Where-Object { $_.Name -like 'AzStackHci_SBEHealth_*' })
+    "SBE health results since $($rerunStart.ToLocalTime()): $($sbeResults.Count)"
+    $sbeResults | Where-Object { $_.Name -like '*Test-SolutionExtensionModule*' } |
+        Select-Object Name, @{n='Status';e={$_.AdditionalData.Status}}, @{n='Detail';e={$_.AdditionalData.Detail}}
+}
 ```
 
 The fix worked when the count is above 0 and no `Test-SolutionExtensionModule` result shows
