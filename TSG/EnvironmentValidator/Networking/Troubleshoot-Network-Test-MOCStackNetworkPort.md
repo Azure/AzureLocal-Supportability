@@ -42,9 +42,9 @@
 - [Requirements](#requirements)
 - [Example failure from Environment Validator](#example-failure-from-environment-validator)
 - [What runs this check](#what-runs-this-check)
+- [Where this failure appears](#where-this-failure-appears)
 - [Troubleshooting](#troubleshooting)
 - [Remediation](#remediation)
-- [Administrator detection surfaces](#administrator-detection-surfaces)
 - [Notes](#notes)
 - [Quick summary](#quick-summary)
 
@@ -138,6 +138,19 @@ What the check does:
 3. If a port still fails, that node's result is `FAILURE`, with the detail `MOCStack mandatory network port is currently disabled.` and the failed ports in `DisablePort`. Otherwise the node's result is `SUCCESS`.
 
 The check only opens a TCP connection. It doesn't send HTTP or HTTPS requests, and a failed ping doesn't affect it.
+
+## Where this failure appears
+
+| Surface | Status | Evidence |
+| --- | --- | --- |
+| PowerShell on an Azure Local node | shown | On the failing node, `Test-NetConnection -ComputerName internetbeacon.msedge.net -Port 443` and `-Port 80` return `TcpTestSucceeded : False`. With an Environment Checker version that still runs this check (see the table at the top), the rerun block in [Re test](#re-test) returns `AzStackHci_MOCStack_Network_Port` with `Status` `FAILURE` and the detail `MOCStack mandatory network port is currently disabled.` |
+| Azure portal | absent | Not characterized. |
+| Windows event logs | shown | On the machine that ran the validation: log **AzStackHciEnvironmentChecker**, provider `AzStackHciEnvironmentChecker/Telemetry`, Event ID 17205, level Warning, one event per validated node. Filter on the `Name` value `AzStackHci_MOCStack_Network_Port`. The message is the result in JSON: `AdditionalData.Status` is `FAILURE`, `AdditionalData.Detail` is `MOCStack mandatory network port is currently disabled.`, and `AdditionalData.DisablePort` lists the failed ports. |
+| Cluster logs using Get-ClusterLog | not-evident | Scope checked: `Get-ClusterLog` for the failing node, over the minutes of a failed run of this check, has no line that names the check, the endpoint, or the Environment Checker. The check only opens TCP connections from the node and writes its result to the event log and its report; it doesn't change anything in the failover cluster. |
+| Windows Failover Cluster Manager | not-evident | Scope checked: during and after a failed run, no cluster group or resource changed state, and the FailoverClustering logs had no warning or error. The check isn't a cluster role, resource, or node state. |
+| Windows Admin Center (standalone host) | absent | Not characterized. |
+| Windows Admin Center in the Azure portal | absent | Not characterized. |
+| Component / tool log files (on disk) | shown | When you run the validator yourself, it writes `AzStackHciEnvironmentReport.json` and `AzStackHciEnvironmentReport.xml` to `$HOME\.AzStackHci` for the account that ran it, or to the folder you pass in `-OutputPath`. The report lists `AzStackHci_MOCStack_Network_Port` for each node with its status and the detail `MOCStack mandatory network port is currently disabled.` `AzStackHciEnvironmentChecker.log` in the same folder records the run. |
 
 ## Troubleshooting
 
@@ -383,7 +396,7 @@ finally {
 }
 ```
 
-Expected result: `Status` `SUCCESS` and an empty `Detail`. If both ports test `True` on every node but validation still reports this failure, collect the output of the tests above and the files listed under [Administrator detection surfaces](#administrator-detection-surfaces), and contact Microsoft Support.
+Expected result: `Status` `SUCCESS` and an empty `Detail`. If both ports test `True` on every node but validation still reports this failure, collect the output of the tests above and the report files listed under [Where this failure appears](#where-this-failure-appears), and contact Microsoft Support.
 
 #### After you configure a proxy server
 
@@ -397,20 +410,7 @@ netsh winhttp show advproxy
 
 Expected result: the output includes a `"Proxy"` value with your proxy server. If it doesn't, the proxy isn't configured on this node, and the check still runs. Go back to [If your network requires a proxy server](#if-your-network-requires-a-proxy-server).
 
-Then run the Environment Validator again. Because the check is skipped when a WinHTTP proxy is set, `AzStackHci_MOCStack_Network_Port` no longer appears in the results: it reports neither `SUCCESS` nor `FAILURE`, and the rerun block above returns no result for it. If the proxy is shown but validation still reports this failure, collect the output of `netsh winhttp show advproxy` and the files listed under [Administrator detection surfaces](#administrator-detection-surfaces), and contact Microsoft Support.
-
-## Administrator detection surfaces
-
-| Surface | Status | Where to look |
-| --- | --- | --- |
-| PowerShell on a node | shown | `Test-NetConnection -ComputerName internetbeacon.msedge.net -Port 443` and `-Port 80` return `TcpTestSucceeded : False`. With Environment Checker 10.2509 and earlier, the rerun block in [Re test](#re-test) returns the result with `Status` `FAILURE` and the detail `MOCStack mandatory network port is currently disabled.` |
-| Azure portal | shown | Deployment or add-node validation fails, and the error details contain the text in [Example failure from Environment Validator](#example-failure-from-environment-validator), starting with `Type 'ValidateMOCStack' of Role 'EnvironmentValidator' raised an exception`. |
-| Windows event logs | shown | On the node that ran the validation: Event Viewer > Applications and Services Logs > **AzStackHciEnvironmentChecker**, source `AzStackHciEnvironmentChecker/Telemetry`, Event ID **17205**. There is one event per validated node. A failing node's event is a Warning whose message contains `"Name": "AzStackHci_MOCStack_Network_Port"`. |
-| Cluster logs (Get-ClusterLog) | not-evident | Not evident in the cluster logs. The check runs before deployment or before a node joins, and it writes nothing to the failover cluster. |
-| Failover Cluster Manager | not-evident | Not evident in Failover Cluster Manager. The check isn't a cluster role, resource, or node state. |
-| Windows Admin Center (standalone) | shown | Inferred from the Windows event logs row: on a connection to the node that ran the validation, the **Events** tool reads the same **AzStackHciEnvironmentChecker** log, so it shows the same Event ID 17205 entry. The cluster **Alerts** don't list this failure, because it raises no Health Service fault. |
-| Windows Admin Center in the Azure portal | shown | Inferred from the Windows event logs row: where Windows Admin Center in the Azure portal can connect to the node that ran the validation, for example for add node on a deployed instance, its **Events** tool shows the same Event ID 17205 entry. Before deployment, use one of the other surfaces. |
-| Component / tool log files | shown | When you run the validator yourself, it writes `AzStackHciEnvironmentChecker.log` and `AzStackHciEnvironmentReport.json` to `%USERPROFILE%\.AzStackHci` for the account that ran it, or to the folder you pass in `-OutputPath`. The log records the run, and the report lists each node's result with its `Status` and detail. During deployment, the validation run is also logged in `C:\CloudDeployment\Logs\EnvironmentValidatorFull.<date>.log` on the node that runs the deployment. |
+Then run the Environment Validator again. Because the check is skipped when a WinHTTP proxy is set, `AzStackHci_MOCStack_Network_Port` no longer appears in the results: it reports neither `SUCCESS` nor `FAILURE`, and the rerun block above returns no result for it. If the proxy is shown but validation still reports this failure, collect the output of `netsh winhttp show advproxy` and the report files listed under [Where this failure appears](#where-this-failure-appears), and contact Microsoft Support.
 
 ## Notes
 
