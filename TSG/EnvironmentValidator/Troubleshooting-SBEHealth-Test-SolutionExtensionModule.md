@@ -176,9 +176,18 @@ changes.
 ```powershell
 $startFile = Join-Path $env:TEMP 'sbe-rerun-start.txt'
 $rerunStart = (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
-Set-Content -LiteralPath $startFile -Value $rerunStart -Encoding ASCII
-"SBE rerun start recorded (UTC): $rerunStart"
+try {
+    Set-Content -LiteralPath $startFile -Value $rerunStart -Encoding ASCII -ErrorAction Stop
+    "SBE rerun start recorded (UTC): $rerunStart"
+}
+catch {
+    "SBE_RERUN_START_NOT_RECORDED: couldn't write $startFile ($($_.Exception.Message)). Make the file writable or delete it, then run this block again before you start the rerun."
+}
 ```
+
+If it prints `SBE_RERUN_START_NOT_RECORDED`, don't start the rerun yet: the file may still hold
+an older start time, and step 4 would read it. Fix the file as the message says and run the block
+again.
 
 Then re-run SBE health validation and confirm the check now passes. During an update you can drive
 this with the update precheck; during deployment, re-run the deployment validation step (see
