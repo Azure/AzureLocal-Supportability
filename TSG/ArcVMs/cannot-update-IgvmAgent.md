@@ -59,6 +59,10 @@ Then check the IgvmAgent version folders on each machine. Run this block in an a
                     $stream.Dispose()
                 }
                 catch [System.IO.IOException] {
+                    $ioError = $_.Exception
+                    while ($ioError -and -not ($ioError -is [System.IO.IOException])) { $ioError = $ioError.InnerException }
+                    # Only a sharing violation (0x80070020) means another process holds the file; rethrow any other I/O error.
+                    if ($ioError.HResult -ne -2147024864) { throw }
                     $locked += $f.FullName
                 }
             }
@@ -179,7 +183,7 @@ If you encounter any of the above errors, perform the following steps to resolve
    ```
 
    The fix worked only when every machine in your Azure Local instance prints `IGVM_AGENT_FIXED`. Don't resume the update until it does:
-   - If a machine prints `IGVM_AGENT_NOT_FIXED` and lists an old folder, run the check in Issue Validation on that machine. If the folder's files are no longer held open, run the action plan in step 2 again; a second run removes an old folder that the first run left. If the services still aren't running, run step 2 again.
+   - If a machine prints `IGVM_AGENT_NOT_FIXED` and lists an old folder, run the check in Issue Validation on that machine. If the folder's files are no longer held open, run the action plan in step 2 again; a second run removes an old folder that the first run left. If they're still in use, restart that machine as in step 1, then run step 2 again. If the services still aren't running, run step 2 again.
    - If a machine prints `IGVM_AGENT_NOT_INSTALLED` or `IGVM_VERIFY_FAILED`, stop and contact Microsoft support.
 4. [Required] Resume Azure Local update (repeat steps to update your Azure Local instance).
 
