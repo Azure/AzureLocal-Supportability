@@ -33,8 +33,14 @@ This error alone does not establish an outage on existing nodes.
   deployment, or adding that machine to an instance, stops. Machines that are
   already registered, and the workloads on them, are not affected, and the fix
   needs no workload downtime.
-- **Who acts:** the node administrator. The subscription owner acts only for a
-  403, policy, or quota failure (cause 4).
+- **Who acts:** the node administrator, with a token from an identity that
+  holds the registration roles. The subscription owner is also needed in two
+  cases. When the token comes from the managed identity of another registered
+  machine (section 3, option 1, step 1), which can apply to the common 401 case,
+  the owner checks that identity's roles and, if needed, creates the temporary
+  **Azure Connected Machine Onboarding** assignment and removes it after the
+  retry. For a 403, policy, or quota failure (cause 4), the owner makes the role,
+  provider, or policy change.
 - **What it involves:** no hardware or firmware action. The checks take seconds;
   the retried initialization can install an update and restart the machine
   being registered.
@@ -49,9 +55,12 @@ This error alone does not establish an outage on existing nodes.
    section 1.
 3. Get a plain-text ARM token with
    [section 3](#3-arm-access-token-is-passed-incorrectly), option 1, steps 1 and
-   2, or use device code sign-in (option 2).
-4. Retry the initialization with that token (section 3, step 3), then clear the
-   token and sign out (step 4).
+   2, or use device code sign-in (option 2). With another machine's managed
+   identity, the subscription owner checks its role first and, if step 1 creates
+   an assignment, removes it after the retry.
+4. Run the checkpoint block at the start of section 3's resolution, retry the
+   initialization with the token (section 3, step 3), then clear the token and
+   sign out (step 4).
 5. Run the check at the end of section 3. You're done when it prints
    `ARC42_REGISTRATION_CONNECTED`.
 
@@ -515,6 +524,28 @@ The initialization command accepts that sign-in in one of two ways
 
 With either option, retrying initialization can install an update on the node and
 restart it.
+
+**Before you retry, save a checkpoint.** The check after the retry (at the end
+of this section) must tell the retry's attempt apart from older attempts in the
+agent log. Right before you retry with either option, run this block in an
+elevated Windows PowerShell 5.1 session on the node being registered, as the
+same account that will run the check. It prints `ARC42_CHECKPOINT_SAVED` and the
+time it saved.
+
+```powershell
+& {
+    $checkpoint = Join-Path $env:TEMP 'arc42-retry-checkpoint.txt'
+    $now = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    Set-Content -LiteralPath $checkpoint -Value $now -Encoding Ascii -ErrorAction Stop
+    "ARC42_CHECKPOINT_SAVED: $now"
+}
+```
+
+**Changes:** writes one small file, `arc42-retry-checkpoint.txt`, holding only
+that time, in the `TEMP` folder of the account that runs it, and replaces an
+earlier one. It changes nothing else. The file stays through the cleanup in
+step 4 and a restart, so the check can still read it; delete it after the check
+if you want to.
 
 **Automation boundary.** A script or an on-box assistant can classify the failed attempt from `azcmagent.log`
 (401 here, 403 or a policy or quota error in [cause 4](#4-permissions-policy-or-quota-http-403-or-a-policy-or-quota-error), 429 or 5xx to retry later),
@@ -1101,29 +1132,41 @@ node's registration configuration, and, when an update is required, install it
 and restart the node.
 
 **Operator action.** The node administrator retries the initialization with
-option 1 or option 2 above; for option 2, the administrator completes the device
-code sign-in in a browser, for example on a separate workstation. Then run the check
-below in an elevated Windows PowerShell 5.1 session on the node being registered.
-It changes nothing: it reads the newest `azcmagent connect` or `azcmagent disconnect`
-command in the agent log and the lines that command wrote. It prints
-`ARC42_REGISTRATION_CONNECTED` when the newest command is a connect that
-connected the machine to Azure: the agent ends a successful connect with a
+option 1 or option 2 above, after saving the checkpoint; for option 2, the
+administrator completes the device code sign-in in a browser, for example on a
+separate workstation. Then run the check below in an elevated Windows PowerShell
+5.1 session on the node being registered, as the account that saved the
+checkpoint. It changes nothing: it reads the checkpoint time and the newest
+`azcmagent connect` or `azcmagent disconnect` command in the agent log, and it
+looks only at a command logged at or after the checkpoint. It prints
+`ARC42_REGISTRATION_CONNECTED` when that command is a connect that connected the
+machine to Azure: the agent ends a successful connect with a
 `Machine overview page:` line.
 
 ```powershell
 & {
     $agentLog = Join-Path $env:ProgramData 'AzureConnectedMachineAgent\Log\azcmagent.log'
-    if (-not (Test-Path -LiteralPath $agentLog -PathType Leaf)) {
-        'ARC42_AGENT_LOG_NOT_FOUND'
+    $checkpoint = Join-Path $env:TEMP 'arc42-retry-checkpoint.txt'
+    $since = $null
+    if (Test-Path -LiteralPath $checkpoint -PathType Leaf) {
+        $since = (Get-Content -LiteralPath $checkpoint -TotalCount 1 -ErrorAction Stop) -as [datetime]
+    }
+    if ($null -eq $since) {
+        'ARC42_NO_CHECKPOINT: save the checkpoint, retry, then run this check again'
         return
     }
-    $lines = @(Get-Content -LiteralPath $agentLog -ErrorAction Stop)
+    $lines = @()
+    if (Test-Path -LiteralPath $agentLog -PathType Leaf) {
+        $lines = @(Get-Content -LiteralPath $agentLog -ErrorAction Stop)
+    }
     $start = -1
     for ($i = $lines.Count - 1; $i -ge 0; $i--) {
         if ($lines[$i] -match 'msg="Agent Command: (connect|disconnect)\b') { $start = $i; break }
     }
-    if ($start -lt 0) {
-        'ARC42_NO_CONNECT_ATTEMPT_IN_LOG'
+    $when = $null
+    if ($start -ge 0 -and $lines[$start] -match '^time="([^"]+)"') { $when = $Matches[1] -as [datetime] }
+    if ($null -eq $when -or $when -lt $since) {
+        "ARC42_NO_NEW_ATTEMPT: the agent logged no connect or disconnect at or after the checkpoint"
         return
     }
     $end = $lines.Count - 1
@@ -1131,15 +1174,19 @@ connected the machine to Azure: the agent ends a successful connect with a
         if ($lines[$i] -match 'msg="Agent Command: ') { $end = $i - 1; break }
     }
     $attempt = $lines[$start..$end] -join "`n"
-    $when = if ($lines[$start] -match '^time="([^"]+)"') { $Matches[1] } else { 'an unknown time' }
+    $stamp = $when.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     if ($lines[$start] -match 'msg="Agent Command: disconnect') {
-        "ARC42_AGENT_DISCONNECTED: the newest agent command, at $when, was a disconnect"
+        if ($attempt -match 'msg="Successfully deleted resource in Azure"') {
+            "ARC42_AGENT_DISCONNECTED: a disconnect at $stamp succeeded"
+        } else {
+            "ARC42_DISCONNECT_OUTCOME_UNKNOWN: a disconnect at $stamp logged no success"
+        }
     } elseif ($attempt -match 'AZCM0042|exitcode\s*:\s*42') {
-        "ARC42_LATEST_ATTEMPT_FAILED: the connect attempt at $when failed with error 42"
+        "ARC42_LATEST_ATTEMPT_FAILED: the connect attempt at $stamp failed with error 42"
     } elseif ($attempt -match 'msg="Machine overview page: ') {
         'ARC42_REGISTRATION_CONNECTED'
     } else {
-        "ARC42_LATEST_ATTEMPT_NOT_CONNECTED: the connect attempt at $when did not report a connection"
+        "ARC42_LATEST_ATTEMPT_NOT_CONNECTED: the connect attempt at $stamp did not report a connection"
     }
 }
 ```
@@ -1147,12 +1194,19 @@ connected the machine to Azure: the agent ends a successful connect with a
 `ARC42_REGISTRATION_CONNECTED` means the fix worked. `ARC42_LATEST_ATTEMPT_FAILED`
 means the retry failed with error 42 again: run the block under
 [Which section to follow](#which-section-to-follow) to read its status code.
-`ARC42_LATEST_ATTEMPT_NOT_CONNECTED` means the newest attempt failed in another
+`ARC42_LATEST_ATTEMPT_NOT_CONNECTED` means the retry's attempt failed in another
 way or has not finished: read the error that the initialization command printed.
-`ARC42_NO_CONNECT_ATTEMPT_IN_LOG` or `ARC42_AGENT_LOG_NOT_FOUND` means the retry
-did not reach the agent: read the error that the initialization command printed.
-`ARC42_AGENT_DISCONNECTED` means the agent was disconnected after its last
-connect. Also confirm the result in the bootstrap status (`Get-ArcBootstrapStatus`)
+`ARC42_NO_NEW_ATTEMPT` means the agent logged nothing for this retry, so the
+retry stopped before it reached the agent, has not reached it yet, or did not
+run: read the error that the initialization command printed, and do not read an
+older result in the log as this retry's. `ARC42_NO_CHECKPOINT` means the
+checkpoint was not saved, or was saved by another account: save it, retry, and
+run the check again. `ARC42_AGENT_DISCONNECTED` means the agent logged a
+successful disconnect after the checkpoint (the disconnect's lines include
+`Successfully deleted resource in Azure`), so the machine is not connected;
+`ARC42_DISCONNECT_OUTCOME_UNKNOWN` means a disconnect was attempted after the
+checkpoint but the log does not show that it succeeded: run
+`azcmagent show` and read its `Agent Status`. Also confirm the result in the bootstrap status (`Get-ArcBootstrapStatus`)
 and in the Azure portal under **Azure Arc > Machines**. If registration still fails, retain the complete sanitized
 error and follow the [agent troubleshooting guidance](https://learn.microsoft.com/en-us/azure/azure-arc/servers/troubleshoot-agent-onboard)
 instead of repeating module downgrades. If you stop here and option 1, step 1
