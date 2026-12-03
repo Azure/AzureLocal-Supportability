@@ -79,23 +79,33 @@ Use Option 1 whenever you can. Option 2 is only a workaround for a node that sti
 
 ## Mitigation option 1 (recommended): update the LCM extension
 
-**Operator action.** In the Azure portal, an administrator opens each node under **Azure Arc** > **Machines**, then **Extensions**, and updates **AzureEdgeLifecycleManager** to version 30.2411.2.789 or later, as described in [Upgrade extensions](https://learn.microsoft.com/azure/azure-arc/servers/manage-vm-extensions-portal#upgrade-extensions). Done when the [version check](#check-the-lcm-extension-version-on-each-node) prints `LCM_EXTENSION_FIXED` on every node.
+**Operator action.** In the Azure portal, an administrator opens each node under **Azure Arc** > **Machines**, then **Extensions**, and updates **AzureEdgeLifecycleManager** to version 30.2411.2.789 or later, as described in [Upgrade extensions](https://learn.microsoft.com/azure/azure-arc/servers/manage-vm-extensions-portal#upgrade-extensions). Done when the version check below, run on each node, prints `LCM_EXTENSION_FIXED` on every node. It changes nothing.
+
+```powershell
+& {
+    $folder = 'C:\Packages\Plugins\Microsoft.AzureStack.Orchestration.LcmController'
+    $versions = @(Get-ChildItem -LiteralPath $folder -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.Name -as [version] } | Where-Object { $_ } | Sort-Object -Descending)
+    if ($versions.Count -eq 0) { 'LCM_EXTENSION_NOT_FOUND' }
+    elseif ($versions[0] -ge [version]'30.2411.2.789') { "LCM_EXTENSION_FIXED $($versions[0])" }
+    elseif ($versions[0] -eq [version]'30.2411.1.760') { "LCM_EXTENSION_AFFECTED $($versions[0])" }
+    else { "LCM_EXTENSION_OTHER $($versions[0])" }
+}
+```
 
 Then:
 
-1. From the Azure Portal, you only need to cleanup the cluster object in the resource group. Note it will have type Azure Local and has a lock on it which must be removed prior to deletion. You do not need to remove the Arc Machine, Storage Account or Keyvault as they can be reused.
-2. Start the Azure Local Deployment Wizards over again.
+1. **Operator action.** From the Azure Portal, you only need to cleanup the cluster object in the resource group. Note it will have type Azure Local and has a lock on it which must be removed prior to deletion. You do not need to remove the Arc Machine, Storage Account or Keyvault as they can be reused. Done when the cluster object is no longer listed in the resource group.
+2. **Operator action.** In the Azure portal, an administrator starts the Azure Local Deployment Wizard over again. Done when the deployment validation completes without the `OperationTimeout` error.
 
 ## Mitigation option 2 (only if the extension can't be updated yet): change the System account's date format
 
-1. Clean up the cluster object in the resource group, as in Option 1, step 1.
-2. On each node, record the current date formats of the System account. This changes nothing. Save the output: you need it to undo the change.
+1. On each node, record the current date formats of the System account. This changes nothing. Save the output: you need it to undo the change.
 
 ```powershell
 Get-ItemProperty -Path "Registry::HKEY_USERS\S-1-5-18\Control Panel\International\" | Select-Object sShortDate, sLongDate
 ```
 
-3. On each node, run the following PowerShell Commands:
+2. On each node, run the following PowerShell Commands:
 
 **Note:** The following commands will only change the DateTime format for the values stored in the registry for the System account which is what is used by the service during Validation. They will not change the Culture or Language Settings for the Nodes. This is enough to workaround the Validation issue Timeout for Deployment to start.
 
@@ -107,15 +117,16 @@ Set-ItemProperty -Path "Registry::HKEY_USERS\S-1-5-18\Control Panel\Internationa
 Get-Service LcmController | Restart-Service
 ```
 
-4. Start the Azure Local Deployment Wizards over again.
+3. **Operator action.** In the Azure portal, an administrator cleans up the cluster object in the resource group, as in Option 1, step 1. Done when the cluster object is no longer listed in the resource group.
+4. **Operator action.** In the Azure portal, an administrator starts the Azure Local Deployment Wizard over again. Done when the deployment validation completes without the `OperationTimeout` error.
 
-**Note:** If you did not do step 1 and instead attemp Validation again it will fail with the following error: "Validate Operation is not allowed in Current State [Disconnected] for HciCluster....."
+**Note:** If you did not do step 3 and instead attemp Validation again it will fail with the following error: "Validate Operation is not allowed in Current State [Disconnected] for HciCluster....."
 
 ### Undo the date format change
 
 Once a node has LCM Extension 30.2411.2.789 or later, the workaround is no longer needed there. The US formats can safely stay: they are the formats that a node deployed in English uses, and they change only how the System account formats dates.
 
-**Stop here and confirm.** The administrator decides whether to keep the US formats or to restore the values recorded in Option 2, step 2. Restore them only on a node where the version check prints `LCM_EXTENSION_FIXED`; on a node with 30.2411.1.760, validation times out again. To restore them, replace the placeholders in the commands below with the recorded values. Done when the command in Option 2, step 2, run again, prints the recorded values.
+**Stop here and confirm.** The administrator decides whether to keep the US formats or to restore the values recorded in Option 2, step 1. Restore them only on a node where the version check prints `LCM_EXTENSION_FIXED`; on a node with 30.2411.1.760, validation times out again. To restore them, replace the placeholders in the commands below with the recorded values. Done when the command in Option 2, step 1, run again, prints the recorded values.
 
 **Changes:** sets the System account's short and long date formats back to the values that you recorded, and restarts the LCM Controller service. It does not change any other setting.
 
@@ -127,7 +138,7 @@ Get-Service LcmController | Restart-Service
 
 # Verify the fix
 
-1. On each node, run the [version check](#check-the-lcm-extension-version-on-each-node) again. After Option 1 it prints `LCM_EXTENSION_FIXED`. After Option 2, run the date format check from [Issue Validation](#issue-validation) too: it should print `Expected Date format!` (in green). If it still prints `Date format is not expected!`, repeat Option 2, step 3, on that node.
+1. On each node, run the [version check](#check-the-lcm-extension-version-on-each-node) again. After Option 1 it prints `LCM_EXTENSION_FIXED`. After Option 2, run the date format check from [Issue Validation](#issue-validation) too: it should print `Expected Date format!` (in green). If it still prints `Date format is not expected!`, repeat Option 2, step 2, on that node.
 2. On each node, confirm that the LCM Controller service is running:
 
 ```powershell
