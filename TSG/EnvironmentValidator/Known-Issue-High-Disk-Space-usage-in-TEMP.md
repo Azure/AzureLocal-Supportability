@@ -44,7 +44,7 @@ The folders are on each node's own system drive, so check every node.
 
 | Surface | Status | Evidence |
 | --- | --- | --- |
-| PowerShell on an Azure Local node | shown | The [Issue Validation](#issue-validation) script prints `OlderThanOneDay` greater than `0` on each node that has the folders. |
+| PowerShell on an Azure Local node | shown | The [Issue Validation](#issue-validation) script prints `LeftoverFolders` greater than `0` on each node that has the folders. `OlderThanOneDay` counts only the ones last changed more than a day ago, which the cleanup can remove; it stays `0` while every folder is newer than that. |
 | Azure portal | not-evident | A system health check that ran on every node while the folders were present listed no result about them, so the **Updates** page does not show them. No health check looks for these folders. If they fill the system drive, the **Updates** page shows the [system drive free space check](./Troubleshooting-Test-SystemDrive-Free-Space.md) instead. |
 | Windows event logs | not-evident | While the folders were present, no event in the Environment Checker, Azure Stack, health, update, deployment, failover clustering, Application, System or PowerShell logs of the node that had them mentioned them. The folders are not written to any event log when they are created or left behind, so the event logs cannot show them. |
 | Cluster logs (`Get-ClusterLog`) | not-evident | The cluster log of every node, for the period the folders were present, has no line about them. The folders are files in a user profile, not a cluster resource. |
