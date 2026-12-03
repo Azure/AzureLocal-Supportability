@@ -15,8 +15,8 @@
 ## Table of contents
 
 - [Symptoms](#symptoms)
+- [Where this failure appears](#where-this-failure-appears)
 - [Cause](#cause)
-- [Where you can see this problem](#where-you-can-see-this-problem)
 - [Issue Validation](#issue-validation)
 - [Mitigation Details](#mitigation-details)
 - [Verify the fix](#verify-the-fix)
@@ -38,6 +38,21 @@ TEMP here is the temporary files folder of the `HCIOrchestrator` account. Each l
 
 `HCIOrchestrator` is not a placeholder. It is the local account that Azure Local creates on each node to run the Azure Stack HCI Orchestrator Service (see [ECEAgentService or HCIOrchestrator account is locked out](../Security/TSG-Azure-Local-HCI-ECEAccount-Lockout.md)). The path is the same on every node; use it exactly as written.
 
+## Where this failure appears
+
+The folders are on each node's own system drive, so check every node.
+
+| Surface | Status | Evidence |
+| --- | --- | --- |
+| PowerShell on an Azure Local node | shown | The [Issue Validation](#issue-validation) script prints `OlderThanOneDay` greater than `0` on each node that has the folders. |
+| Azure portal | not-evident | A system health check that ran on every node while the folders were present listed no result about them, so the **Updates** page does not show them. No health check looks for these folders. If they fill the system drive, the **Updates** page shows the [system drive free space check](./Troubleshooting-Test-SystemDrive-Free-Space.md) instead. |
+| Windows event logs | not-evident | While the folders were present, no event in the Environment Checker, Azure Stack, health, update, deployment, failover clustering, Application, System or PowerShell logs of the node that had them mentioned them. The folders are not written to any event log when they are created or left behind, so the event logs cannot show them. |
+| Cluster logs (`Get-ClusterLog`) | not-evident | The cluster log of every node, for the period the folders were present, has no line about them. The folders are files in a user profile, not a cluster resource. |
+| Windows Failover Cluster Manager | not-evident | While the folders were present, no role, resource or node changed state, and no failover clustering error or warning was logged on any node. The folders are not a cluster object. |
+| Windows Admin Center (standalone host) | absent | Not characterized. |
+| Windows Admin Center in the Azure portal | absent | Not characterized. |
+| Component / tool log files (on disk) | shown | On the node where the update checks ran, `C:\CloudDeployment\Logs\EnvironmentValidatorFull.<date>.log` records `Installing AzStackHci.EnvironmentChecker to <folder>.` each time the Environment Checker from an update package is unpacked. On a build without the fix, `<folder>` is one of these random-named folders. |
+
 ## Cause
 
 When Azure Local runs the Environment Checker health checks for a solution update, it uses the Environment Checker version in the update package. Earlier builds copied that package into a new folder with a random name in the `HCIOrchestrator` account's TEMP folder each time, and never removed it.
@@ -45,19 +60,6 @@ When Azure Local runs the Environment Checker health checks for a solution updat
 Current builds use one reusable folder named `AzStackHci.EnvironmentChecker.NugetsForUpdate` instead. When they run these checks, they also remove random-named folders that are more than one day old, but only from the TEMP folder on the node where the Azure Stack HCI Orchestrator Service is running at the time. Folders on the other nodes stay until the service runs these checks there, or until you remove them with the steps below, so check every node. The steps are safe on any build, so you do not need to know which build added this change.
 
 On current builds, the `AzStackHci.EnvironmentChecker.NugetsForUpdate` folder can be present after an update. It is expected, and the steps below do not count or remove it.
-
-## Where you can see this problem
-
-| Administrator surface | Status | What to check |
-| --- | --- | --- |
-| PowerShell on each node | Shown | Run the [Issue Validation](#issue-validation) script. |
-| Deployment and update logs (`C:\CloudDeployment\Logs`) | Shown | Each time the Environment Checker from an update package is unpacked, `EnvironmentValidatorFull.<date>.log` records `Installing AzStackHci.EnvironmentChecker to <folder>.` On a build without the fix, `<folder>` is one of these random-named folders. |
-| Azure portal | Not evident | No system health check looks for these folders, so the portal does not list them. If they fill the system drive, the Updates page shows the [system drive free space check](./Troubleshooting-Test-SystemDrive-Free-Space.md) instead. |
-| Windows event logs | Not evident | No event names these folders. |
-| Cluster logs (`Get-ClusterLog`) | Not evident | The folders are not a cluster resource, so the cluster log does not record them. |
-| Failover Cluster Manager | Not evident | The folders do not change any cluster role, resource, or node state. |
-| Windows Admin Center on a standalone host | Not evident | The folders raise no Health Service fault, so the cluster Alerts list does not show them. |
-| Windows Admin Center in the Azure portal | Not evident | The folders raise no Health Service fault, so the cluster Alerts list does not show them. |
 
 ## Issue Validation
 
