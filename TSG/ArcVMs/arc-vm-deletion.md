@@ -168,9 +168,9 @@ The workaround removes the orphaned VM from the cluster for good. Step 2 attache
 
     Executing the above steps will ensure that the impacted Arc VM is fully cleaned up from the on-premises environment.
 
-## Verify the cleanup
+## Verify the workaround
 
-On any machine in the cluster, in Windows PowerShell as an administrator, set `$cleanedUp` to the names of the VMs you deleted in step 3 of the workaround, then paste or run the whole block at once. It checks that each one is gone from the cluster's MOC VM list and from its cluster roles. It changes nothing.
+**Stop here and confirm.** Confirm the names of the VMs you deleted in step 3 of the workaround, the ones the owner approved in step 1, and set `$cleanedUp` in the block below to those names. Then, on any machine in the cluster, in Windows PowerShell as an administrator, paste or run the whole block at once. It checks that each VM is gone from the cluster's MOC VM list and from its cluster roles, and changes nothing. Done when it prints `CLEANUP_COMPLETE` for every VM you deleted.
 
 ```powershell
 & {
