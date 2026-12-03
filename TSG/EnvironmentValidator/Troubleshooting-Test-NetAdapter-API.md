@@ -111,7 +111,7 @@ For each adapter in the list that this machine uses, look at its `Status`. `Disa
 
 #### Step 3: Turn on each disabled adapter this machine uses
 
-**Stop here and confirm.** Before an adapter is turned on, a cluster administrator (or, before deployment, the machine's administrator) confirms it's safe: the adapter is one this machine uses, cabled for its network intents, and nobody turned it off on purpose, for example for a known fault or a change in progress. If it was turned off on purpose, don't turn it on; escalate to whoever turned it off. Replace `<adapter name>` with the `Name` from step 1, and run the block once for each adapter that's safe to turn on. Done when the block shows that adapter's `Status` as `Up`.
+**Stop here and confirm.** Before an adapter is turned on, a cluster administrator (or, before deployment, the machine's administrator) confirms it's safe: the adapter is one this machine uses, cabled for its network intents, and nobody turned it off on purpose, for example for a known fault or a change in progress. If it was turned off on purpose, don't turn it on; escalate to whoever turned it off. Replace `<adapter name>` with the `Name` from step 1, and run the block once for each adapter that's safe to turn on. Done when the block shows that adapter's `Status` as `Up`. The link can take 30 seconds or more to come up, so if it isn't `Up` yet, run the block's last line again before you decide it failed.
 
 ```powershell
 $adapterName = '<adapter name>'
