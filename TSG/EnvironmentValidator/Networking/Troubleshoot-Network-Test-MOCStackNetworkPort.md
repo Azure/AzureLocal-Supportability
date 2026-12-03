@@ -236,9 +236,9 @@ Use the step that matches what you found in [Troubleshooting](#troubleshooting).
 
 ### If your network firewall blocks the connection
 
-Allowlist `internetbeacon.msedge.net` on your network firewall appliance for outbound TCP 80 and TCP 443 from the Azure Local nodes or subnets that perform validation.
-
 **Changes:** Adds one outbound allow rule on your network firewall. Nothing changes on the nodes, and running workloads aren't affected.
+
+**Operator action.** The administrator of your network firewall appliance allowlists `internetbeacon.msedge.net` for outbound TCP 80 and TCP 443 from the Azure Local nodes or subnets that perform validation. Done when the tests in [After a firewall or DNS fix](#after-a-firewall-or-dns-fix) show `TcpTestSucceeded : True` for both ports on every node.
 
 **Guidance**
 
@@ -369,14 +369,18 @@ Test-NetConnection -ComputerName internetbeacon.msedge.net -Port 80
 
 Both should show `TcpTestSucceeded : True`. Then run the Environment Validator again, for example by retrying the deployment or add-node validation. The result for `AzStackHci_MOCStack_Network_Port` should change to `SUCCESS` for every node.
 
-To rerun only this check for the node you're signed in to, use this read-only block in an elevated PowerShell session (**Run as administrator**), because it opens a PowerShell remoting session to the node. It works only with Environment Checker 10.2509 and earlier. Later versions skip this check: they print `No tests to run.` and return an empty row.
+To rerun only this check for the node you're signed in to, use this read-only block in an elevated PowerShell session (**Run as administrator**), because it opens a PowerShell remoting session to the node. It works only with Environment Checker 10.2509 and earlier. Later versions skip this check: they print `No tests to run.` and return no result, and the rest of the block after that command doesn't run. The `finally` clause still closes the remoting session.
 
 ```powershell
 # Read-only: rerun only this check for this node (Environment Checker 10.2509 and earlier)
 $session = New-PSSession -ComputerName $env:COMPUTERNAME
-Invoke-AzStackHciMOCStackValidation -PsSession $session -OperationType Deployment -Include Test-MOCStackNetworkPort -PassThru |
-    Select-Object Name, TargetResourceName, Status, @{ Name = 'Detail'; Expression = { $_.AdditionalData.Detail } }
-Remove-PSSession -Session $session
+try {
+    Invoke-AzStackHciMOCStackValidation -PsSession $session -OperationType Deployment -Include Test-MOCStackNetworkPort -PassThru |
+        Select-Object Name, TargetResourceName, Status, @{ Name = 'Detail'; Expression = { $_.AdditionalData.Detail } }
+}
+finally {
+    Remove-PSSession -Session $session
+}
 ```
 
 Expected result: `Status` `SUCCESS` and an empty `Detail`. If both ports test `True` on every node but validation still reports this failure, collect the output of the tests above and the files listed under [Administrator detection surfaces](#administrator-detection-surfaces), and contact Microsoft Support.
