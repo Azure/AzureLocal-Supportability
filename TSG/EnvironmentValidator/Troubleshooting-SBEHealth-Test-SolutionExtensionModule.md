@@ -49,8 +49,9 @@ check** (the staged content must match the SBE manifest), confirms the module is
 valid partner certificate, and confirms it carries the `HealthServiceIntegration` tag. The
 outcome is one of:
 
-- **SUCCESS (validated).** The module is present, intact, signed, and health-integration
-  capable, so SBE health testing proceeds.
+- **Validated (no result).** The module is present, intact, signed, and health-integration
+  capable, so SBE health testing proceeds. The check writes no result of its own in this case;
+  the results of the later SBE health checks (for example `Test-SBEVersion`) show that it passed.
 - **SUCCESS (skipped).** There is no SBE, or the SBE does not implement health tests / does
   not carry the `HealthServiceIntegration` tag. This is a benign skip, not a failure.
 - **FAILURE (Critical).** The module **could not be validated**: the staged SBE content
@@ -168,15 +169,35 @@ per-solution steps, see the Solution Builder Extension guidance under **Related*
 
 Re-run SBE health validation and confirm the check now passes. During an update you can drive
 this with the update precheck; during deployment, re-run the deployment validation step (see
-the Azure Local deployment troubleshooting guidance under **Related**). Confirm
-`Test-SolutionExtensionModule` returns **SUCCESS** (validated, or a benign skip if this SBE
-does not implement health tests).
+the Azure Local deployment troubleshooting guidance under **Related**). Confirm that
+`Test-SolutionExtensionModule` no longer reports **FAILURE**. A validated module writes no result
+of its own, and a benign skip writes **SUCCESS**.
 
 ### 4. Verify the fix
 
-Re-read the Event ID 17205 result (step 1). A fixed check reports `AdditionalData.Status = SUCCESS`
-for `Test-SolutionExtensionModule`, and no new `SBEContentIntegrityErrors_*.txt` is written on the
-next run. In the portal, the SBE health check clears from red on the next validation pass.
+Run this read-only block on the node that ran the check. It finds the newest SBE health run in the
+Event ID 17205 results and shows the `Test-SolutionExtensionModule` result from that run, if there
+is one.
+
+```powershell
+$sbeResults = @(Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath '*[System[(EventID=17205)]]' -MaxEvents 2000 |
+    ForEach-Object { $_.Message | ConvertFrom-Json | Add-Member -NotePropertyName Written -NotePropertyValue $_.TimeCreated -PassThru } |
+    Where-Object { $_.Name -like 'AzStackHci_SBEHealth_*' })
+if ($sbeResults.Count -eq 0) { "No SBE health results found on this node." } else {
+    $newest = ($sbeResults | Measure-Object -Property Written -Maximum).Maximum
+    $run = @($sbeResults | Where-Object { $_.Written -ge $newest.AddMinutes(-15) })
+    "Newest SBE health run: $newest ($($run.Count) results)"
+    $run | Where-Object { $_.Name -like '*Test-SolutionExtensionModule*' } |
+        Select-Object Name, @{n='Status';e={$_.AdditionalData.Status}}, @{n='Detail';e={$_.AdditionalData.Detail}}
+}
+```
+
+The fix worked when the newest run is later than the time you re-ran the check in step 3 and no
+`Test-SolutionExtensionModule` result in it shows `FAILURE`. A validated module shows no
+`Test-SolutionExtensionModule` row at all, because the check writes a result only when it fails or
+skips; the other SBE health results in that run show that it ran. Also confirm that no new
+`SBEContentIntegrityErrors_*.txt` is written on the next run. In the portal, the SBE health check
+clears from red on the next validation pass.
 
 ## When to escalate
 
