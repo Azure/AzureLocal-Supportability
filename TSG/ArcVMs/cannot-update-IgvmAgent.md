@@ -15,32 +15,47 @@ IgvmAgent is a pair of Windows services, IGVmAgent and IGVmSystem, that runs on 
       
 Ensure the error message you notice matches one of the above error messages.
 
-Then check the IgvmAgent version folders on each machine. Run this block in an administrator Windows PowerShell console on each machine in your Azure Local instance. Paste the whole block at once. It only reads: it opens files read-only to see whether another process holds them, and changes nothing. Each file is held for an instant without sharing, so don't run it while an IgvmAgent update or the action plan in step 2 is running.
+Then check the IgvmAgent version folders on each machine. Run this block in an administrator Windows PowerShell console on each machine in your Azure Local instance. Paste the whole block at once. It changes nothing. For each file in an old version folder it asks Windows only for permission to delete the file, without deleting it, and closes the request at once; that request fails only when another process holds the file open without allowing deletion. It also lists programs running from an old version folder, because a running program can't be deleted either. Either one stops the update from removing the folder. Don't run it while an IgvmAgent update or the action plan in step 2 is running.
 
 ```powershell
 & {
+    $ErrorActionPreference = 'Stop'
     $cap = 10
     $key = 'HKLM:\SOFTWARE\Microsoft\AszIGVmAgentRecovery'
     try {
-        if (-not (Test-Path -LiteralPath $key)) {
-            Write-Output "IGVM_AGENT_NOT_INSTALLED: $env:COMPUTERNAME has no IgvmAgent installation record, so there is nothing to check on this machine."
+        try {
+            $null = Get-Item -LiteralPath $key
+        }
+        catch [System.Management.Automation.ItemNotFoundException] {
+            Write-Output "IGVM_AGENT_NOT_INSTALLED: $env:COMPUTERNAME has no IgvmAgent installation record."
             return
         }
-        $rec    = Get-ItemProperty -LiteralPath $key -ErrorAction Stop
+        $rec    = Get-ItemProperty -LiteralPath $key
         $parent = [string]$rec.IgvmParentPath
         $active = ([string]$rec.IgvmInstallationPath).TrimEnd('\')
-        if (-not $parent -or -not (Test-Path -LiteralPath $parent)) {
-            Write-Output "IGVM_AGENT_NOT_INSTALLED: $env:COMPUTERNAME has no IgvmAgent folder, so there is nothing to check on this machine."
+        if (-not $parent) {
+            Write-Output "IGVM_AGENT_NOT_INSTALLED: the IgvmAgent installation record on $env:COMPUTERNAME names no IgvmAgent folder."
             return
         }
-        $used   = @(1..$cap | ForEach-Object { Join-Path $parent "_v$_" } | Where-Object { Test-Path -LiteralPath $_ })
+        try {
+            $folders = @(Get-ChildItem -LiteralPath $parent -Directory -Force)
+        }
+        catch [System.Management.Automation.ItemNotFoundException] {
+            Write-Output "IGVM_AGENT_NOT_INSTALLED: the IgvmAgent folder $parent doesn't exist on $env:COMPUTERNAME."
+            return
+        }
+        $slots  = @(1..$cap | ForEach-Object { "_v$_" })
+        $used   = @($folders | Where-Object { $slots -contains $_.Name })
         $free   = $cap - $used.Count
-        $old    = @(Get-ChildItem -LiteralPath $parent -Directory -Force -ErrorAction Stop | Where-Object { $_.FullName.TrimEnd('\') -ne $active })
+        $old    = @($folders | Where-Object { $_.FullName.TrimEnd('\') -ne $active })
         $locked = @()
+        $procs  = @(Get-CimInstance -ClassName Win32_Process | Where-Object { $_.ExecutablePath })
         foreach ($d in $old) {
-            foreach ($f in @(Get-ChildItem -LiteralPath $d.FullName -File -Recurse -Force -ErrorAction Stop)) {
+            $locked += @($procs | Where-Object { $_.ExecutablePath -like ($d.FullName + '\*') } | ForEach-Object { $_.ExecutablePath })
+            foreach ($f in @(Get-ChildItem -LiteralPath $d.FullName -File -Recurse -Force)) {
                 try {
-                    $stream = [System.IO.File]::Open($f.FullName, 'Open', 'Read', 'None')
+                    # Ask only for delete access: this fails only when a process holds the file without allowing deletion.
+                    $stream = [System.IO.FileStream]::new($f.FullName, [System.IO.FileMode]::Open, [System.Security.AccessControl.FileSystemRights]::Delete, [System.IO.FileShare]'ReadWrite, Delete', 4096, [System.IO.FileOptions]::None)
                     $stream.Dispose()
                 }
                 catch [System.IO.IOException] {
@@ -48,28 +63,28 @@ Then check the IgvmAgent version folders on each machine. Run this block in an a
                 }
             }
         }
-        $svc   = @(Get-CimInstance -ClassName Win32_Service -Filter "Name='IGVmAgent' OR Name='IGVmSystem'" -ErrorAction Stop)
+        $svc   = @(Get-CimInstance -ClassName Win32_Service -Filter "Name='IGVmAgent' OR Name='IGVmSystem'")
         $svcOk = ($svc.Count -eq 2) -and ($active -ne '') -and (@($svc | Where-Object { $_.State -ne 'Running' -or $_.PathName -notlike "*$active\*" }).Count -eq 0)
     }
     catch {
         Write-Output "IGVM_CHECK_FAILED: the check could not finish on $env:COMPUTERNAME, so the result is unknown. $($_.Exception.Message)"
         return
     }
-    if ($free -le 0) {
-        Write-Output "IGVM_VERSION_SLOTS_EXHAUSTED: all $cap version folders (_v1 to _v$cap) exist on $env:COMPUTERNAME. The next IgvmAgent update fails with 'Unable to create a new version folder with in $cap tries.'"
-    } elseif ($locked.Count -gt 0) {
-        Write-Output "IGVM_OLD_FOLDER_LOCKED: $($locked.Count) file(s) in old version folders on $env:COMPUTERNAME are open in another process, so the update can't remove them. Restarting the machine releases them."
+    if ($locked.Count -gt 0) {
+        Write-Output "IGVM_OLD_FOLDER_LOCKED: $($locked.Count) file(s) in old version folders on $env:COMPUTERNAME are in use (a running program, or open in a process that doesn't allow deleting them), so the update can't remove those folders. $($used.Count) of $cap version folders are in use."
+    } elseif ($free -le 0) {
+        Write-Output "IGVM_VERSION_SLOTS_EXHAUSTED: all $cap version folders (_v1 to _v$cap) exist on $env:COMPUTERNAME, and no process blocks deleting the old ones. The next IgvmAgent update must remove an old folder before it can install."
     } elseif (-not $svcOk) {
-        Write-Output "IGVM_AGENT_SERVICE_NOT_RUNNING: the IGVmAgent and IGVmSystem services on $env:COMPUTERNAME are missing, stopped, or not running from the current version folder."
+        Write-Output "IGVM_AGENT_SERVICE_NOT_RUNNING: the IGVmAgent and IGVmSystem services on $env:COMPUTERNAME are missing, stopped, or not running from the current version folder. $($used.Count) of $cap version folders are in use."
     } elseif ($old.Count -gt 0) {
-        Write-Output "IGVM_OLD_FOLDERS_PRESENT: $($old.Count) old folder(s) remain on $env:COMPUTERNAME. $free of $cap version folders are still free."
+        Write-Output "IGVM_OLD_FOLDERS_PRESENT: $($old.Count) old folder(s) remain on $env:COMPUTERNAME, and no process blocks deleting them. $free of $cap version folders are still free."
     } else {
         Write-Output "IGVM_AGENT_HEALTHY: $env:COMPUTERNAME runs IgvmAgent from one version folder, $free of $cap version folders are free, and both services are running."
     }
     Write-Output "Current version folder: $active"
     Write-Output "Version folders in use: $($used.Count) of $cap"
     foreach ($d in $old) { Write-Output "Old folder: $($d.FullName)" }
-    foreach ($f in $locked) { Write-Output "Open file: $f" }
+    foreach ($f in $locked) { Write-Output "File held open: $f" }
     foreach ($s in $svc) { Write-Output ("Service {0}: {1}, {2}" -f $s.Name, $s.State, $s.PathName) }
 }
 ```
@@ -78,19 +93,19 @@ The first line of the output names the result:
 
 | First line starts with | What it means |
 | --- | --- |
-| `IGVM_VERSION_SLOTS_EXHAUSTED` | All ten version folders exist on this machine. The update fails with the first error above until the old folders are removed. Follow the mitigation. |
-| `IGVM_OLD_FOLDER_LOCKED` | Old version folders hold files that another process has open, so the update can't remove them. Follow the mitigation. |
+| `IGVM_OLD_FOLDER_LOCKED` | Files in old version folders are in use (a running program, or open in a process that doesn't allow deleting them), so the update can't remove those folders; when all ten folders are in use, the update fails with the first error above. Follow the mitigation, including the restart in step 1 for this machine. |
+| `IGVM_VERSION_SLOTS_EXHAUSTED` | All ten version folders exist, but no open file or running program blocks deleting the old ones. The next IgvmAgent update tries to remove them first. Skip the restart in step 1 for this machine and run step 2. |
 | `IGVM_AGENT_SERVICE_NOT_RUNNING` | The IgvmAgent services are missing or stopped. A failed IgvmAgent update leaves this state: the machine where the update failed has no IgvmAgent services, and machines it already updated have them stopped. Follow the mitigation. |
-| `IGVM_OLD_FOLDERS_PRESENT` | Old version folders remain, but free version folders are left. Not a failure yet; the mitigation removes them. |
+| `IGVM_OLD_FOLDERS_PRESENT` | Old version folders remain, no process blocks deleting them, and free version folders are left. Not a failure yet; step 2 removes them. |
 | `IGVM_AGENT_HEALTHY` | This machine isn't affected. |
-| `IGVM_AGENT_NOT_INSTALLED` | IgvmAgent isn't installed on this machine, so nothing was checked. |
+| `IGVM_AGENT_NOT_INSTALLED` | This machine has no IgvmAgent installation record or folder, so nothing was checked. IgvmAgent runs on every machine, so this is unexpected on a machine whose update reports the errors above: don't continue; contact Microsoft support. |
 | `IGVM_CHECK_FAILED` | The check couldn't read the folders or services, so the result is unknown. Run the block again in an administrator console. |
 
 ## Where this failure appears
 
 | Surface | Status | Evidence |
 | --- | --- | --- |
-| PowerShell on an Azure Local node | shown | The check above prints `IGVM_VERSION_SLOTS_EXHAUSTED` on the machine where the update failed and `IGVM_AGENT_SERVICE_NOT_RUNNING` on the machines it already updated. On the machine where the action plan ran, `Get-ActionPlanInstance -ActionPlanInstanceId <action plan ID> -EceClient (Create-EceClusterServiceClient)` returns `Status` `Failed`, and its `ProgressAsXml` holds the error text. |
+| PowerShell on an Azure Local node | shown | The check above prints `IGVM_OLD_FOLDER_LOCKED` on the machine where the update failed while a process still holds the old files (`IGVM_VERSION_SLOTS_EXHAUSTED` once nothing holds them), and `IGVM_AGENT_SERVICE_NOT_RUNNING` on the machines the update already changed. On the machine where the action plan ran, `Get-ActionPlanInstance -ActionPlanInstanceId <action plan ID> -EceClient (Create-EceClusterServiceClient)` returns `Status` `Failed`, and its `ProgressAsXml` holds the error text. |
 | Azure portal | absent | Not characterized. |
 | Windows event logs | not-evident | Scope checked: every Windows event log on every machine, for the minutes the failed update ran. No event holds the error text. The System, Security and `Microsoft-Windows-IGVmAgent/Operational` logs only record the IGVmAgent and IGVmSystem services stopping, being installed again, and starting (for example, provider `Service Control Manager`, Event ID 7036 and 7045), which a successful IgvmAgent update also does. |
 | Cluster logs (`Get-ClusterLog`) | not-evident | Scope checked: the failover clustering diagnostic log, which `Get-ClusterLog` renders, on every machine, for the minutes the failed update ran. It has no entry about IgvmAgent, because the IgvmAgent services aren't cluster resources. |
@@ -110,8 +125,21 @@ A failed IgvmAgent update removes the IgvmAgent services on the machine where it
 
 If you encounter any of the above errors, perform the following steps to resolve the issue:
 
-1. [Required] Restart Azure Local instance (all the machines in your Azure Local instance). Restart the machines one at a time, as described in [Suspend and resume Azure Local machines for maintenance](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance): suspending a machine moves its running VMs to the other machines, and before you restart the next machine, wait until the restarted machine is back up in the cluster and storage repair has finished. A restart releases the files that are held in the old version folders. After the restarts, Azure Local can start a "Check System Update readiness" run; the action plan in step 2 can't start until that run finishes, which can take about 30 minutes.
-2. [Optional] Run IGVM Agent update plan.
+1. [Required on each machine where the check printed `IGVM_OLD_FOLDER_LOCKED`] Restart that machine. A restart releases the files held in the old version folders. Machines where the check printed anything else don't need a restart. If step 2 later fails again with the first error, restart the machines where the check prints `IGVM_OLD_FOLDER_LOCKED` or `IGVM_VERSION_SLOTS_EXHAUSTED`, then run step 2 again. After a restart, Azure Local can start a "Check System Update readiness" run; the action plan in step 2 can't start until that run finishes, which can take about 30 minutes.
+   - **Instance with two or more machines:** restart the machines one at a time, as described in [Suspend and resume Azure Local machines for maintenance](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance). Suspending a machine moves its running VMs to the other machines. If the suspend fails or a VM can't move, stop: don't restart that machine until you've resolved why the workloads couldn't move. Before you restart the next machine, wait until the restarted machine is back up in the cluster and storage repair has finished.
+
+     **Changes:** restarts the machine; its VMs move to other machines and back. It doesn't change IgvmAgent, its folders, or any setting.
+
+     **Plan for:** less capacity while each machine is suspended and restarts, and the storage repair after each restart.
+   - **Single-machine instance:** there's no other machine to move workloads to. Restart only in an approved maintenance window. Shut down the VMs and other workloads gracefully first, and start them again after the machine is back up.
+
+     **Changes:** restarts the only machine; every workload on the instance stops until the machine is back up and you start the workloads again. It doesn't change IgvmAgent, its folders, or any setting.
+
+     **Plan for:** an outage of every workload on the instance for the length of the restart, plus the time to start them again.
+
+     > [!WARNING]
+     > On a single-machine instance, this restart makes every workload unavailable until the machine is back up and the workloads are started again.
+2. [Required] Run IGVM Agent update plan. A failed IgvmAgent update leaves the IgvmAgent services removed or stopped, and this action plan installs them again on every machine and removes the old version folders it can.
    - Log in into one of the nodes instances and open a Powershell admin console.
    - Create an ECE Cluster service by running: ```$ececlient = Create-EceClusterServiceClient```
    - Run update action plan for IGVM Agent by running: ```$guid = Invoke-ActionPlanInstance -RolePath IgvmAgentDeployment -ActionType DeployIgvmAgent -EceClient:$ececlient```
@@ -120,16 +148,20 @@ If you encounter any of the above errors, perform the following steps to resolve
 
    ```powershell
    & {
+       $ErrorActionPreference = 'Stop'
        $key = 'HKLM:\SOFTWARE\Microsoft\AszIGVmAgentRecovery'
        try {
-           if (-not (Test-Path -LiteralPath $key)) {
-               Write-Output "IGVM_AGENT_NOT_INSTALLED: $env:COMPUTERNAME has no IgvmAgent installation record, so there is nothing to verify on this machine."
+           try {
+               $null = Get-Item -LiteralPath $key
+           }
+           catch [System.Management.Automation.ItemNotFoundException] {
+               Write-Output "IGVM_AGENT_NOT_INSTALLED: $env:COMPUTERNAME has no IgvmAgent installation record. Don't resume the update; contact Microsoft support."
                return
            }
-           $rec    = Get-ItemProperty -LiteralPath $key -ErrorAction Stop
+           $rec    = Get-ItemProperty -LiteralPath $key
            $active = ([string]$rec.IgvmInstallationPath).TrimEnd('\')
-           $old    = @(Get-ChildItem -LiteralPath ([string]$rec.IgvmParentPath) -Directory -Force -ErrorAction Stop | Where-Object { $_.FullName.TrimEnd('\') -ne $active })
-           $svc    = @(Get-CimInstance -ClassName Win32_Service -Filter "Name='IGVmAgent' OR Name='IGVmSystem'" -ErrorAction Stop)
+           $old    = @(Get-ChildItem -LiteralPath ([string]$rec.IgvmParentPath) -Directory -Force | Where-Object { $_.FullName.TrimEnd('\') -ne $active })
+           $svc    = @(Get-CimInstance -ClassName Win32_Service -Filter "Name='IGVmAgent' OR Name='IGVmSystem'")
            $good   = @($svc | Where-Object { $_.State -eq 'Running' -and $active -ne '' -and $_.PathName -like "*$active\*" })
        }
        catch {
@@ -146,11 +178,13 @@ If you encounter any of the above errors, perform the following steps to resolve
    }
    ```
 
-   The fix worked when every machine prints `IGVM_AGENT_FIXED` (or `IGVM_AGENT_NOT_INSTALLED` on a machine without IgvmAgent). If a machine prints `IGVM_AGENT_NOT_FIXED` and lists an old folder that's no longer open, run the action plan in step 2 again; a second run removes an old folder that the first run left. If the services still aren't running, run step 2 again before you resume the update.
+   The fix worked only when every machine in your Azure Local instance prints `IGVM_AGENT_FIXED`. Don't resume the update until it does:
+   - If a machine prints `IGVM_AGENT_NOT_FIXED` and lists an old folder, run the check in Issue Validation on that machine. If the folder's files are no longer held open, run the action plan in step 2 again; a second run removes an old folder that the first run left. If the services still aren't running, run step 2 again.
+   - If a machine prints `IGVM_AGENT_NOT_INSTALLED` or `IGVM_VERIFY_FAILED`, stop and contact Microsoft support.
 4. [Required] Resume Azure Local update (repeat steps to update your Azure Local instance).
 
 Alternately, if you're updating to 2505, you can skip 2505 and update your Azure Local instance directly to 2506 or later, which no longer stops on the second error. The first error can still occur on later releases; if it does, use the steps above.
 
 # Escalation
 
-Contact Microsoft support if, after you complete the steps above, the check in Issue Validation still prints `IGVM_VERSION_SLOTS_EXHAUSTED` or `IGVM_OLD_FOLDER_LOCKED` on a machine, or the action plan in step 2 fails again. Include the output of both blocks from every machine and the error message from the action plan.
+Contact Microsoft support if, after you complete the steps above, the check in Issue Validation still prints `IGVM_OLD_FOLDER_LOCKED` or `IGVM_VERSION_SLOTS_EXHAUSTED` on a machine, a machine prints `IGVM_AGENT_NOT_INSTALLED`, or the action plan in step 2 fails again. Include the output of both blocks from every machine and the error message from the action plan.
