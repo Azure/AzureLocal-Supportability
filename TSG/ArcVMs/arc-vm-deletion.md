@@ -66,23 +66,27 @@ It uses Azure CLI, which is installed on Azure Local machines. Sign in first wit
         $null = & az account show --only-show-errors -o none 2>&1
         if ($LASTEXITCODE -ne 0) {
             $problems += 'Azure CLI is not signed in on this machine. Run az login --use-device-code, then run this check again.'
+            foreach ($row in $rows) { $row.Detail = 'not checked, because Azure CLI is not signed in' }
         } else {
             foreach ($row in $rows) {
                 $id = "/subscriptions/$($row.Subscription)/resourceGroups/$($row.ResourceGroup)/providers/Microsoft.HybridCompute/machines/$($row.Name)/providers/Microsoft.AzureStackHCI/virtualMachineInstances/default"
                 $out = @(& az resource show --ids $id --query id -o tsv --only-show-errors 2>&1 | ForEach-Object { "$_" })
-                $text = $out -join ' '
-                if ($LASTEXITCODE -eq 0) {
+                $exitCode = $LASTEXITCODE
+                $text = ($out -join ' ').Trim()
+                if ($exitCode -eq 0 -and $text) {
                     $row.Azure = 'present'
                 } elseif ($text -match '\((ResourceNotFound|ParentResourceNotFound)\)') {
                     $row.Azure = 'missing'
-                } else {
+                } elseif ($text) {
                     $row.Detail = $text.Substring(0, [Math]::Min(300, $text.Length))
+                } else {
+                    $row.Detail = "Azure CLI returned no output (exit code $exitCode)"
                 }
             }
         }
     }
     $orphans = @($rows | Where-Object { $_.Azure -eq 'missing' })
-    $unknown = @($rows | Where-Object { $_.Azure -eq 'unknown' -and $_.Detail })
+    $unknown = @($rows | Where-Object { $_.Azure -ne 'present' -and $_.Azure -ne 'missing' })
     foreach ($o in $orphans) { "ORPHANED_ARC_VM_FOUND: $($o.Name) (resource group $($o.ResourceGroup), subscription $($o.Subscription), cluster role $($o.ClusterRole))" }
     foreach ($p in $problems) { "ORPHAN_CHECK_INCOMPLETE: $p" }
     foreach ($u in $unknown) { "ORPHAN_CHECK_INCOMPLETE: could not read $($u.Name) in Azure: $($u.Detail)" }
@@ -99,7 +103,7 @@ It uses Azure CLI, which is installed on Azure Local machines. Sign in first wit
 | `ORPHANED_ARC_VM_FOUND: <name> (resource group <rg>, ...)` | The VM runs on the cluster, but its Azure resource doesn't exist. This is the issue this article covers. Note the name and the resource group for the workaround below. |
 | `NO_ORPHANED_ARC_VMS` | Every Arc VM on the cluster still has its Azure resource. This issue isn't present. |
 | `NO_ARC_VMS_FOUND_ON_CLUSTER` | The cluster runs no Arc VMs, so nothing was checked. |
-| `ORPHAN_CHECK_INCOMPLETE: <reason>` | A query failed, so at least one VM wasn't checked. Fix the reason it gives (for example, sign in to Azure CLI) and run the check again. Don't read this as "no orphans". |
+| `ORPHAN_CHECK_INCOMPLETE: <reason>` | A query failed or returned nothing, so at least one VM wasn't checked. Fix the reason it gives (for example, sign in to Azure CLI) and run the check again. Don't read this as "no orphans". |
 
 The check reads the cluster-wide list of VMs, so one machine is enough. The resource group on the cluster can be in lowercase; resource group names aren't case-sensitive in Azure.
 
@@ -129,6 +133,10 @@ Microsoft resolved this issue via an emergency fix on February 2nd, 2025. All Ar
 
 ## Workaround steps to clean up orphaned Arc VMs
 
+The workaround removes the orphaned VM from the cluster for good. Step 2 attaches a new Azure resource to the VM that still runs on the cluster, the same VM and not a copy, and restarts it. Step 3 then deletes that VM. Use it only for a VM that its owner wants removed.
+
+1. **Stop here and confirm.** The VM's owner confirms which VM is to be removed, using the name and resource group the check in [Issue Validation](#issue-validation) printed, and approves its restart and permanent removal. Before you go on, save any data on the VM that is still needed somewhere else, arrange a way to recover it, and schedule a maintenance window for the restart. Done when the owner has approved the removal of that named VM and its data is saved or not needed. If the owner can't confirm, or recovery isn't arranged, stop and contact Microsoft Support.
+
 1. **Operator action.** In the Azure portal, recreate the Arc VM using the same values as the original orphaned VM for the below parameters. This needs an account that can create Arc VMs in that resource group. Done when the portal shows that the VM was created.
 
     - Resource group
@@ -138,14 +146,93 @@ Microsoft resolved this issue via an emergency fix on February 2nd, 2025. All Ar
 
     ***When recreating the Arc VM, ensure to uncheck guest management for the Arc VM and do not attach any NICs or disks.***
 
+    **Changes:** Creates the VM's Azure resource again and attaches it to the VM that still runs on the cluster. The VM restarts. Nothing else on the cluster changes.
+
+    **Plan for:** A restart of that VM, so whatever runs on it stops for the restart. Do this in the maintenance window from step 1.
+
+    > [!WARNING]
+    > Because the VM still exists on the cluster, the recreate takes over that same VM instead of building a new one, and restarts it.
+
     The check in [Issue Validation](#issue-validation) prints the VM name and the resource group of each orphaned VM. It reads them from the VM's own tags on the cluster, so it also works for VMs created with Azure CLI. The resource group's **Deployments** list doesn't show VMs created with Azure CLI, so don't rely on it to find the resource group.
 
-    Use the same image as the original VM. Recreating with a different image hasn't been verified. Because the VM still exists on the cluster, the recreate takes over that same VM instead of building a new one, and restarts it.
+    Use the same image as the original VM. Recreating with a different image hasn't been verified.
+
+    If the recreate fails, stop and contact Microsoft Support. Don't go on to step 3.
 
 1. **Operator action.** Once the Arc VM is successfully created, delete the newly created Arc VM from the Azure portal. Done when the portal no longer lists the VM.
 
+    > [!WARNING]
+    > This deletes the original VM, not a copy. After step 2, the Azure resource you delete is attached to the VM that was orphaned on the cluster, so deleting it removes that VM from the cluster. This can't be undone. Go ahead only for the VM the owner approved in step 1, after its data is saved.
+
+    **Changes:** Deletes the VM's Azure resource and removes the VM and its cluster role from the cluster.
+
     Executing the above steps will ensure that the impacted Arc VM is fully cleaned up from the on-premises environment.
 
-1. Verify the cleanup with the check in [Issue Validation](#issue-validation). It should now print `NO_ORPHANED_ARC_VMS` or `NO_ARC_VMS_FOUND_ON_CLUSTER`, and no `ORPHANED_ARC_VM_FOUND` line.
+## Verify the cleanup
+
+On any machine in the cluster, in Windows PowerShell as an administrator, set `$cleanedUp` to the names of the VMs you deleted in step 3 of the workaround, then paste or run the whole block at once. It checks that each one is gone from the cluster's MOC VM list and from its cluster roles. It changes nothing.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Continue'
+    # The names of the VMs you deleted in step 3 of the workaround, as the check in Issue Validation printed them.
+    $cleanedUp = @('<VM name>')
+    $cleanedUp = @($cleanedUp | Where-Object { $_ })
+    if (-not $cleanedUp.Count -or @($cleanedUp | Where-Object { $_ -match '^<.*>$' }).Count) {
+        'CLEANUP_CHECK_INCOMPLETE: set $cleanedUp to the name of each VM you deleted, then run this block again.'
+        return
+    }
+    $problems = @()
+    $mocVms = @()
+    $locations = @()
+    try {
+        $locations = @(@(Get-MocLocation -ErrorAction Stop) | ForEach-Object { $_ } | ForEach-Object { $_.name } | Where-Object { $_ } | Select-Object -Unique)
+    } catch {
+        $problems += "could not list the MOC locations: $($_.Exception.Message)"
+    }
+    if (-not $locations.Count -and -not $problems.Count) { $problems += 'Get-MocLocation returned no locations' }
+    foreach ($location in $locations) {
+        $groups = @()
+        try {
+            $groups = @(@(Get-MocGroup -location $location -ErrorAction Stop) | ForEach-Object { $_ } | ForEach-Object { $_.name } | Where-Object { $_ })
+        } catch {
+            $problems += "could not list the MOC groups in location ${location}: $($_.Exception.Message)"
+        }
+        foreach ($group in $groups) {
+            try {
+                $mocVms += @(@(Get-MocVirtualMachine -group $group -ErrorAction Stop) | ForEach-Object { $_ } | Where-Object { $_ } | ForEach-Object {
+                    [pscustomobject]@{ Group = $group; Name = "$($_.tags.ResourceName)"; VmName = "$($_.tags.'VM-Name')" }
+                })
+            } catch {
+                $problems += "could not list the VMs in MOC group ${group}: $($_.Exception.Message)"
+            }
+        }
+    }
+    $roles = @()
+    try {
+        $roles = @(Get-ClusterGroup -ErrorAction Stop)
+    } catch {
+        $problems += "could not list the cluster roles: $($_.Exception.Message)"
+    }
+    if ($problems.Count) {
+        foreach ($p in $problems) { "CLEANUP_CHECK_INCOMPLETE: $p" }
+        return
+    }
+    foreach ($name in $cleanedUp) {
+        $inMoc = @($mocVms | Where-Object { $_.Name -eq $name -or $_.VmName -eq $name })
+        $role = @($roles | Where-Object { $_.Name -eq $name })
+        if ($inMoc.Count -or $role.Count) {
+            $where = @()
+            foreach ($m in $inMoc) { $where += "in MOC group $($m.Group)" }
+            foreach ($r in $role) { $where += "cluster role $($r.State) on $($r.OwnerNode)" }
+            "CLEANUP_NOT_COMPLETE: $name ($($where -join '; '))"
+        } else {
+            "CLEANUP_COMPLETE: $name"
+        }
+    }
+}
+```
+
+The cleanup is done only when the block prints `CLEANUP_COMPLETE` for every VM you deleted. `CLEANUP_NOT_COMPLETE` means the VM is still on the cluster: wait a few minutes and run the block again, and if it stays, contact Microsoft Support. `CLEANUP_CHECK_INCOMPLETE` means a query failed, so nothing was confirmed; fix the reason it gives and run the block again. Then run the check in [Issue Validation](#issue-validation): it should print `NO_ORPHANED_ARC_VMS` or `NO_ARC_VMS_FOUND_ON_CLUSTER`, with no `ORPHANED_ARC_VM_FOUND` or `ORPHAN_CHECK_INCOMPLETE` line.
 
 If you require further assistance, contact Microsoft Support.
