@@ -51,7 +51,7 @@ The folders are on each node's own system drive, so check every node.
 | Windows Failover Cluster Manager | not-evident | While the folders were present, no role, resource or node changed state, and no failover clustering error or warning was logged on any node. The folders are not a cluster object. |
 | Windows Admin Center (standalone host) | absent | Not characterized. |
 | Windows Admin Center in the Azure portal | absent | Not characterized. |
-| Component / tool log files (on disk) | shown | On the node where the update checks ran, `C:\CloudDeployment\Logs\EnvironmentValidatorFull.<date>.log` records `Installing AzStackHci.EnvironmentChecker to <folder>.` each time the Environment Checker from an update package is unpacked. On a build without the fix, `<folder>` is one of these random-named folders. |
+| Component / tool log files (on disk) | absent | Not characterized. |
 
 ## Cause
 
