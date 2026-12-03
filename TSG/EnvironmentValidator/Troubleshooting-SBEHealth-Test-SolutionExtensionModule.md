@@ -167,7 +167,8 @@ per-solution steps, see the Solution Builder Extension guidance under **Related*
 
 ### 3. Re-run the check
 
-Re-run SBE health validation and confirm the check now passes. During an update you can drive
+Re-run SBE health validation and confirm the check now passes. Note the time on the node when you
+start the rerun; step 4 uses it. During an update you can drive
 this with the update precheck; during deployment, re-run the deployment validation step (see
 the Azure Local deployment troubleshooting guidance under **Related**). Confirm that
 `Test-SolutionExtensionModule` no longer reports **FAILURE**. A validated module writes no result
@@ -175,29 +176,27 @@ of its own, and a benign skip writes **SUCCESS**.
 
 ### 4. Verify the fix
 
-Run this read-only block on the node that ran the check. It finds the newest SBE health run in the
-Event ID 17205 results and shows the `Test-SolutionExtensionModule` result from that run, if there
-is one.
+After the step 3 rerun finishes, and before you start another one, run this read-only block on the
+node that ran the check. Set `$rerunStart` to the time you started the rerun. The block lists only
+the SBE health results written since then, so a result from an earlier run can't count.
 
 ```powershell
-$sbeResults = @(Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath '*[System[(EventID=17205)]]' -MaxEvents 2000 |
-    ForEach-Object { $_.Message | ConvertFrom-Json | Add-Member -NotePropertyName Written -NotePropertyValue $_.TimeCreated -PassThru } |
+$rerunStart = Get-Date '<time you started the step 3 rerun>'
+$sbeResults = @(Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath '*[System[(EventID=17205)]]' -MaxEvents 2000 -ErrorAction Stop |
+    Where-Object { $_.TimeCreated -ge $rerunStart } |
+    ForEach-Object { $_.Message | ConvertFrom-Json } |
     Where-Object { $_.Name -like 'AzStackHci_SBEHealth_*' })
-if ($sbeResults.Count -eq 0) { "No SBE health results found on this node." } else {
-    $newest = ($sbeResults | Measure-Object -Property Written -Maximum).Maximum
-    $run = @($sbeResults | Where-Object { $_.Written -ge $newest.AddMinutes(-15) })
-    "Newest SBE health run: $newest ($($run.Count) results)"
-    $run | Where-Object { $_.Name -like '*Test-SolutionExtensionModule*' } |
-        Select-Object Name, @{n='Status';e={$_.AdditionalData.Status}}, @{n='Detail';e={$_.AdditionalData.Detail}}
-}
+"SBE health results since $($rerunStart): $($sbeResults.Count)"
+$sbeResults | Where-Object { $_.Name -like '*Test-SolutionExtensionModule*' } |
+    Select-Object Name, @{n='Status';e={$_.AdditionalData.Status}}, @{n='Detail';e={$_.AdditionalData.Detail}}
 ```
 
-The fix worked when the newest run is later than the time you re-ran the check in step 3 and no
-`Test-SolutionExtensionModule` result in it shows `FAILURE`. A validated module shows no
-`Test-SolutionExtensionModule` row at all, because the check writes a result only when it fails or
-skips; the other SBE health results in that run show that it ran. Also confirm that no new
-`SBEContentIntegrityErrors_*.txt` is written on the next run. In the portal, the SBE health check
-clears from red on the next validation pass.
+The fix worked when the count is above 0 and no `Test-SolutionExtensionModule` result shows
+`FAILURE`. A validated module shows no `Test-SolutionExtensionModule` row at all, because the check
+writes a result only when it fails or skips; the other SBE health results in the count show that the
+rerun ran. If the count is 0, the rerun hasn't written its results yet: wait for it to finish and
+run the block again. Also confirm that no new `SBEContentIntegrityErrors_*.txt` is written on the
+next run. In the portal, the SBE health check clears from red on the next validation pass.
 
 ## When to escalate
 
