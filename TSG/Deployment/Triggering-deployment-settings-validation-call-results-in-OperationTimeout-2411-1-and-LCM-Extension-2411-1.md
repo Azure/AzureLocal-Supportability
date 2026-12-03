@@ -66,8 +66,8 @@ The LCM (lifecycle manager) extension is the Azure Arc extension **AzureEdgeLife
     if ($latest) { try { $status = "$((Get-Content -LiteralPath $latest.FullName -Raw | ConvertFrom-Json)[0].status.status)" } catch { } }
     $detail = "version $($state.ExtensionVersion), state $($state.ExtensionState), handler status '$status'"
     if (-not $version) { "LCM_EXTENSION_UNKNOWN: $detail" }
-    elseif ($version -eq [version]'30.2411.1.760') { "LCM_EXTENSION_AFFECTED: $detail" }
     elseif ($state.SequenceNumberStarted -ne $state.SequenceNumberFinished -or $status -eq 'transitioning') { "LCM_EXTENSION_IN_PROGRESS: $detail" }
+    elseif ($version -eq [version]'30.2411.1.760') { "LCM_EXTENSION_AFFECTED: $detail" }
     elseif ($version -ge [version]'30.2411.2.789' -and "$($state.ExtensionState)" -eq 'ENABLED' -and -not $state.ErrorMsg -and $status -eq 'success') { "LCM_EXTENSION_FIXED: $detail" }
     elseif ($version -lt [version]'30.2411.1.760') { "LCM_EXTENSION_OTHER: $detail" }
     else { "LCM_EXTENSION_UNKNOWN: $detail" }
@@ -112,8 +112,8 @@ Use Option 1 whenever you can. Option 2 is only a workaround for a node that sti
     if ($latest) { try { $status = "$((Get-Content -LiteralPath $latest.FullName -Raw | ConvertFrom-Json)[0].status.status)" } catch { } }
     $detail = "version $($state.ExtensionVersion), state $($state.ExtensionState), handler status '$status'"
     if (-not $version) { "LCM_EXTENSION_UNKNOWN: $detail" }
-    elseif ($version -eq [version]'30.2411.1.760') { "LCM_EXTENSION_AFFECTED: $detail" }
     elseif ($state.SequenceNumberStarted -ne $state.SequenceNumberFinished -or $status -eq 'transitioning') { "LCM_EXTENSION_IN_PROGRESS: $detail" }
+    elseif ($version -eq [version]'30.2411.1.760') { "LCM_EXTENSION_AFFECTED: $detail" }
     elseif ($version -ge [version]'30.2411.2.789' -and "$($state.ExtensionState)" -eq 'ENABLED' -and -not $state.ErrorMsg -and $status -eq 'success') { "LCM_EXTENSION_FIXED: $detail" }
     elseif ($version -lt [version]'30.2411.1.760') { "LCM_EXTENSION_OTHER: $detail" }
     else { "LCM_EXTENSION_UNKNOWN: $detail" }
