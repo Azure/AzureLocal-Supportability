@@ -177,15 +177,21 @@ of its own, and a benign skip writes **SUCCESS**.
 ### 4. Verify the fix
 
 After the step 3 rerun finishes, and before you start another one, run this read-only block on the
-node that ran the check. Set `$rerunStart` to the time you started the rerun. The block lists only
-the SBE health results written since then, so a result from an earlier run can't count.
+node that ran the check. Set `$rerunStart` to the time you started the rerun. The block reads only
+the Event ID 17205 results written since then, so a result from an earlier run can't count and
+no result from the rerun is left out. If the event log can't be read, the block stops with the error
+instead of reporting a count.
 
 ```powershell
 $rerunStart = Get-Date '<time you started the step 3 rerun>'
-$sbeResults = @(Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath '*[System[(EventID=17205)]]' -MaxEvents 2000 -ErrorAction Stop |
-    Where-Object { $_.TimeCreated -ge $rerunStart } |
-    ForEach-Object { $_.Message | ConvertFrom-Json } |
-    Where-Object { $_.Name -like 'AzStackHci_SBEHealth_*' })
+$xpath = "*[System[(EventID=17205) and TimeCreated[@SystemTime>='$($rerunStart.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))']]]"
+try {
+    $events = @(Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath $xpath -ErrorAction Stop)
+}
+catch {
+    if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $events = @() } else { throw }
+}
+$sbeResults = @($events | ForEach-Object { $_.Message | ConvertFrom-Json } | Where-Object { $_.Name -like 'AzStackHci_SBEHealth_*' })
 "SBE health results since $($rerunStart): $($sbeResults.Count)"
 $sbeResults | Where-Object { $_.Name -like '*Test-SolutionExtensionModule*' } |
     Select-Object Name, @{n='Status';e={$_.AdditionalData.Status}}, @{n='Detail';e={$_.AdditionalData.Detail}}
