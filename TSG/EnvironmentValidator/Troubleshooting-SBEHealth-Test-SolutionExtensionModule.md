@@ -184,7 +184,7 @@ instead of reporting a count.
 
 ```powershell
 $rerunStart = Get-Date '<time you started the step 3 rerun>'
-$xpath = "*[System[(EventID=17205) and TimeCreated[@SystemTime>='$($rerunStart.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))']]]"
+$xpath = "*[System[(EventID=17205) and TimeCreated[@SystemTime>='$($rerunStart.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture))']]]"
 try {
     $events = @(Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath $xpath -ErrorAction Stop)
 }
