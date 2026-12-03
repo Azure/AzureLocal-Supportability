@@ -15,7 +15,7 @@
 - [Overview](#overview)
 - [Quick fix](#quick-fix-start-here)
 - [Requirements](#requirements)
-- [Where this failure appears](#where-this-failure-appears)
+- [Confirm the failure and see where it appears](#confirm-the-failure-and-see-where-it-appears)
 - [Remediation](#remediation)
 - [Verify the fix](#verify-the-fix)
 - [Glossary](#glossary)
@@ -283,7 +283,7 @@ clients.
   It applies immediately and does not need a reboot or a cluster drain. Upstream DNS
   changes follow the owning team's change process.
 
-## Where this failure appears
+## Confirm the failure and see where it appears
 
 The same failure surfaces in several places; they all converge on the same `Detail`
 string. The health-check result file is the recommended entry point (below); the Windows
@@ -450,66 +450,57 @@ error and run this step again. If every node passes here but the health-check re
 still shows the failure, the cause may have cleared since the check ran: re-run it as
 described in [Verify the fix](#verify-the-fix).
 
-### Admin-surface map
+### Where this failure appears
 
-The eight administrator surfaces are covered explicitly below. "Shown" means the
-surface carries this check's evidence. "Not evident" means it is not an authoritative
-place to look for this validator.
+The system health check is driven from one machine, the node that owns the **Azure Stack HCI Update Service Cluster Group** role, and the check's event and report files are written only there. `Get-ClusterGroup -Name 'Azure Stack HCI Update Service Cluster Group'` shows the current owner. If the role has moved since the check ran, look on each machine.
 
-- **PowerShell on an Azure Local node:** **Shown.** Use the health-check result,
-  `Get-WinEvent`, the per-node fan-out, and the direct `Resolve-DnsName` checks above.
-- **Azure portal:** **Shown.** Open the Azure Local cluster's **Updates** view. A
-  failing pre-update health check names this validator there.
-- **Windows event logs:** **Shown.** The `AzStackHciEnvironmentChecker` log carries
-  Event ID 17205 with the parsed `AdditionalData.Status` and `AdditionalData.Detail`.
-- **Cluster logs (`Get-ClusterLog`):** not evident in the cluster logs for this
-  validator; use that source only to correlate a separate node, membership, or network
-  event.
-- **Windows Failover Cluster Manager (`cluadmin.msc`):** not evident in Failover
-  Cluster Manager for this validator; it is not a dedicated cluster resource, role, node
-  property, or MMC signal.
-- **Windows Admin Center on a standalone host:** not evident in Windows Admin Center on
-  a standalone host for this validator; use the node PowerShell and event-log paths.
-- **Windows Admin Center in the Azure portal:** not evident in Windows Admin Center in
-  the Azure portal for this validator; use the Azure portal **Updates** view instead.
-- **Component and tool log files on disk:** **Shown.** The Environment Checker writes
-  supporting evidence in different roots depending on how the validator was launched.
-  `%USERPROFILE%\.AzStackHci` is for standalone or manual runs. Deployment validation
-  writes under `C:\MasLogs`; legacy deployment, add-node or repair, and update paths use
-  `$env:LocalRootFolderPath\MasLogs`. List all existing roots and search their contents
-  for either dedicated validator name:
+| Surface | Status | Evidence |
+| --- | --- | --- |
+| PowerShell on an Azure Local node | shown | The first block in this section prints `Name`, `Severity`, `Status`, `Detail` and `Remediation` for each failing record of this check from the newest system health check result file, `Updates\HealthCheck\System\HealthCheckResult.EnvironmentChecker.<timestamp>.json` on the infrastructure share, and prints no rows when the check passed. The Update service writes that file only for the daily system health check and `Invoke-SolutionUpdatePrecheck -SystemHealth`. A run that fails still writes it if it reached the Environment Checker step (after a validator exception it holds only the exception records), and only the newest few runs are kept. A pre-update health check for a specific update writes to `Updates\HealthCheck\<update name>\` instead, and a standalone Environment Checker run writes no file. Not every run includes every check, so the newest file may have no record for this one. If there is no file, or no record for the check, use Event ID 17205 on the machine that ran the check (the second block). The block in [Identify every affected node](#identify-every-affected-node) needs no health check: it prints `PASS` or `FAILING` for each node and DNS server. |
+| Azure portal | shown | On the cluster's **Updates** tab, the health check results list each check that failed in the newest system health check, by its display name, here **External DNS Resolution**, with the status Failed and the check's severity (Critical). A check that passed isn't listed. The tab changes only after the next daily health check or `Invoke-SolutionUpdatePrecheck -SystemHealth`. |
+| Windows event logs | shown | Log `AzStackHciEnvironmentChecker`, provider `AzStackHciEnvironmentChecker/Telemetry`, Event ID 17205, on the machine that ran the health check only. Every check writes Event ID 17205, so filter the JSON message on `"Name": "AzStackHci_DNS_ExternalDnsResolution"` or `"Name": "AzStackHci_DNS_Test_External_Hostname_Resolution"`, as the second block does. Under `AzStackHci_DNS_ExternalDnsResolution`, each run logs one record for all nodes, with `TargetResourceName` `AllNodes`. A failure is logged at level Warning with `AdditionalData.Status` `FAILURE`, and a pass at level Information with `SUCCESS`. |
+| Cluster logs (`Get-ClusterLog`) | not-evident | The cluster logs of all machines, generated for a period that included a system health check, have no line naming the check or `EnvironmentChecker`. The check queries each node's DNS servers for an external name; it doesn't touch a cluster resource, so the cluster service has nothing to record. |
+| Windows Failover Cluster Manager | not-evident | On every machine, during a system health check run, `Microsoft-Windows-FailoverClustering/Operational` has no event naming the check and no warning or error, and the System log has no failover clustering warning or error. All roles and resources, including the **Azure Stack HCI Update Service Cluster Group** role that runs the check, stay online. A check result is not a cluster resource state, so Failover Cluster Manager has nothing to show. |
+| Windows Admin Center (standalone host) | absent | Not characterized. |
+| Windows Admin Center in the Azure portal | absent | Not characterized. |
+| Component / tool log files (on disk) | shown | On the machine that ran the health check, each run writes a report pair, `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentReport_<yyyyMMdd-HHmmss>.json` and `.xml`. The JSON holds the check's record under `DNS`, with its `Name`, `Status` and `AdditionalData.Detail`. The run's log on the same machine, `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentChecker_<yyyyMMdd-HHmmss>.log`, has a line tagged `[Test-ExternalDnsResolution]` for each node and DNS server, naming the server queried, the external name, the node, the attempt and the records returned. The block below lists these files and the lines that name the check. |
 
-  ```powershell
-  $componentLogRoots = @(
-      (Join-Path $env:USERPROFILE '.AzStackHci')
-      'C:\MasLogs'
-  )
-  if ($env:LocalRootFolderPath) {
-      $componentLogRoots += Join-Path $env:LocalRootFolderPath 'MasLogs'
-  }
-  $componentLogRoots = @($componentLogRoots | Sort-Object -Unique |
-      Where-Object { Test-Path $_ })
-  $componentFiles = @($componentLogRoots | ForEach-Object {
-      Get-ChildItem $_ -File -ErrorAction SilentlyContinue |
-          Where-Object {
-              $_.Name -match 'AzStackHciEnvironmentChecker|AzStackHciEnvironmentReport'
-          }
-  })
-  if ($componentFiles.Count -eq 0) {
-      [pscustomobject]@{
-          Status = 'NO FILES'
-          Detail = "No Environment Checker component files found under: $($componentLogRoots -join ', ')"
-      }
-  } else {
-      $componentFiles | Select-Object FullName, LastWriteTime, Length | Format-Table -AutoSize
-      Select-String -Path $componentFiles.FullName `
-          -Pattern 'ExternalDnsResolution|Test_External_Hostname_Resolution'
-  }
-  ```
+To search the Environment Checker's files on a node, run the block below. The Environment
+Checker writes them in different roots depending on how the validator was launched.
+`%USERPROFILE%\.AzStackHci` is for standalone or manual runs. Deployment validation writes
+under `C:\MasLogs`; legacy deployment, add-node or repair, and update paths use
+`$env:LocalRootFolderPath\MasLogs`. The block lists all existing roots and searches their
+contents for either name of the check. This step changes nothing:
 
-For the four not-evident surfaces, do not treat the absence of a matching entry as
-proof that the cluster is healthy. Use the shown PowerShell, event-log, portal, or
-component-log evidence instead.
+```powershell
+$componentLogRoots = @(
+    (Join-Path $env:USERPROFILE '.AzStackHci')
+    'C:\MasLogs'
+)
+if ($env:LocalRootFolderPath) {
+    $componentLogRoots += Join-Path $env:LocalRootFolderPath 'MasLogs'
+}
+$componentLogRoots = @($componentLogRoots | Sort-Object -Unique |
+    Where-Object { Test-Path $_ })
+$componentFiles = @($componentLogRoots | ForEach-Object {
+    Get-ChildItem $_ -File -ErrorAction SilentlyContinue |
+        Where-Object {
+            $_.Name -match 'AzStackHciEnvironmentChecker|AzStackHciEnvironmentReport'
+        }
+})
+if ($componentFiles.Count -eq 0) {
+    [pscustomobject]@{
+        Status = 'NO FILES'
+        Detail = "No Environment Checker component files found under: $($componentLogRoots -join ', ')"
+    }
+} else {
+    $componentFiles | Select-Object FullName, LastWriteTime, Length | Format-Table -AutoSize
+    Select-String -Path $componentFiles.FullName `
+        -Pattern 'ExternalDnsResolution|Test_External_Hostname_Resolution'
+}
+```
+
+No match on a node other than the one that ran the health check doesn't mean that node passed.
 
 ## Consequences if you do not fix this
 
@@ -757,7 +748,7 @@ Get-SolutionUpdateEnvironment | Format-List HealthState, HealthCheckDate
 ```
 
 Confirm `HealthState` is `Success` (not `Failure`) with a current `HealthCheckDate`, then
-re-read the health-check result (the query in "Where this failure appears" above): the
+re-read the health-check result (the first query in "Confirm the failure and see where it appears" above): the
 check should return no failing rows. You can also confirm the underlying resolution
 directly against every configured DNS server on each node. Do not use only the node's
 default resolver, because it can hide a configured server that still fails:
