@@ -65,7 +65,7 @@ The event and the report files below are written only on the machine that ran th
 | Azure portal | shown | During deployment, the portal's validation results come from the instance's `deploymentSettings/default` resource, property `properties.reportedProperties.validationStatus.steps`. A failed validator step there has `status` `Error`, and its `exception` holds the failing result records with their `Name` and `Detail`. This check runs in the step **Azure Local Hardware** (**Azure Stack HCI Hardware** on older versions). The **Updates** page doesn't show this check: it lists the results of the pre-update health check (`updateSummaries/default`, property `properties.healthCheckResult`), which doesn't run it. |
 | Windows event logs | shown | Log `AzStackHciEnvironmentChecker`, provider `AzStackHciEnvironmentChecker/Telemetry`, Event ID 17205 at level Warning: one event each time the check fails. The message is the check's result record in JSON, with `"Name": "AzStackHci_Hardware_Test_NetAdapter"`. A run that passes writes the combined result `"Name": "AzStackHci_Hardware_NetAdapter"` at level Information instead. The event is on the machine that ran the validator. |
 | Cluster logs using Get-ClusterLog | not-evident | The cluster log of the machine that ran the check, for a period that includes a failed check, has no line about it. The check reads the machine's adapters and doesn't touch a cluster resource. |
-| Windows Failover Cluster Manager | not-evident | While the check fails, no role, resource or node changes state because of it, and no failover clustering warning or error is logged. If the adapters of a machine that's already in a cluster go down, the other machines log Event ID 1135, the machine leaves the cluster and its roles move to other machines. That's the outage itself, not this check. |
+| Windows Failover Cluster Manager | not-evident | While the check fails, no role, resource or node changes state because of it, and no failover clustering warning or error is logged. If all the physical adapters of a machine that's already in a cluster go down, the other machines log Event ID 1135, the machine leaves the cluster and its roles move to other machines. That's the outage itself, not this check. One adapter going down while another stays Up doesn't remove the machine. |
 | Windows Admin Center (standalone host) | absent | Not characterized. |
 | Windows Admin Center in the Azure portal | absent | Not characterized. |
 | Component / tool log files (on disk) | shown | Each run of the validator writes `AzStackHciEnvironmentReport.json` and `AzStackHciEnvironmentReport.xml` under `$env:USERPROFILE\.AzStackHci` of the account that ran it, on the machine that ran it. The report holds the same result record under `Hardware`, with `"Name": "AzStackHci_Hardware_Test_NetAdapter"`. |
@@ -78,6 +78,8 @@ The cause can be one or more of the following:
 - NetAdapters must not be a USB device.
 - NetAdapters must not be virtual.
 - NetAdapters must be consistent across all Azure Local nodes.
+
+This check fails only when a machine has no physical adapter that meets the first four requirements. One adapter that's down, while another on the same machine qualifies, doesn't make it fail. Neither does a difference in adapters between machines, which is a separate consistency check.
 
 ## Mitigation Details
 
@@ -115,7 +117,7 @@ For each adapter in the list that this machine uses, look at its `Status`. `Disa
 Enable-NetAdapter -Name '<adapter name>' -Confirm:$false
 ```
 
-**Changes:** turns the adapter on in Windows. It doesn't change the adapter's IP address, VLAN or network intent settings. On a machine that's already in a cluster, the machine rejoins the cluster once its adapters are Up.
+**Changes:** turns the adapter on in Windows. It doesn't change the adapter's IP address, VLAN or network intent settings. If the machine left its cluster because all its adapters were down, it rejoins once they're Up.
 
 #### Step 4: Verify the fix
 
@@ -127,4 +129,35 @@ if ($upAdapters.Count -gt 0) { 'NETADAPTER_UP' } else { 'NO_NETADAPTER_UP' }
 $upAdapters | Format-Table Name, InterfaceDescription, Status, LinkSpeed -AutoSize
 ```
 
-When it prints `NETADAPTER_UP` on every machine, run the validation again.
+When it prints `NETADAPTER_UP` on every machine, run the validation again. On a machine that's already deployed, also do step 5.
+
+#### Step 5: On a deployed machine, check Network ATC
+
+After an adapter comes back Up, Network ATC can leave the network intent that uses it in `Failed` after its retries run out, and it stays there. This lists this machine's intents and prints `NETINTENT_FAILED` if one has failed, or `NETINTENT_OK` if none has:
+
+```powershell
+$intentStatus = @(Get-NetIntentStatus | Where-Object { $_.Host -eq $env:COMPUTERNAME })
+$failedIntents = @($intentStatus | Where-Object { $_.ConfigurationStatus -eq 'Failed' })
+if ($failedIntents.Count -gt 0) { 'NETINTENT_FAILED' } else { 'NETINTENT_OK' }
+$intentStatus | Format-Table IntentName, Host, ConfigurationStatus, ProvisioningStatus, Error, RetryCount -AutoSize
+```
+
+If it prints `NETINTENT_FAILED`, tell Network ATC to try again for each failed intent on this machine:
+
+```powershell
+$failedIntents = @(Get-NetIntentStatus | Where-Object { $_.Host -eq $env:COMPUTERNAME -and $_.ConfigurationStatus -eq 'Failed' })
+foreach ($intent in $failedIntents) { Set-NetIntentRetryState -Name $intent.IntentName -NodeName $env:COMPUTERNAME }
+```
+
+**Changes:** resets the retry state of the failed intents on this machine, so Network ATC applies them again. It doesn't change the intents' settings.
+
+#### Step 6: Verify Network ATC
+
+It can take a minute or more. This prints `NETINTENT_OK` when no intent on this machine is `Failed`:
+
+```powershell
+$intentStatus = @(Get-NetIntentStatus | Where-Object { $_.Host -eq $env:COMPUTERNAME })
+$failedIntents = @($intentStatus | Where-Object { $_.ConfigurationStatus -eq 'Failed' })
+if ($failedIntents.Count -gt 0) { 'NETINTENT_FAILED' } else { 'NETINTENT_OK' }
+$intentStatus | Format-Table IntentName, Host, ConfigurationStatus, ProvisioningStatus, Error, RetryCount -AutoSize
+```
