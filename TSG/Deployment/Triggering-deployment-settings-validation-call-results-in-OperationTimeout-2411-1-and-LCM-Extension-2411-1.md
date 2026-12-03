@@ -40,7 +40,7 @@ if ($dateformat.sShortDate -ne "M/d/yyyy" -or $dateFormat.sLongDate -ne "dddd, M
 ```
 
 # Cause
-Nodes are not set with Culture/Language settings matching en-US / English (United States) resulting in the DateTime format not being recognized. This issue is a regression in the latest build of the LCM Extension (version 30.2411.1.760), which includes the fix for the previous (from 2411.0 release) issue, but now results in this new issue. The fix for this is in progress. **The current workaround/mitigation steps are outlined below**.
+Nodes are not set with Culture/Language settings matching en-US / English (United States) resulting in the DateTime format not being recognized. This issue is a regression in LCM Extension version 30.2411.1.760, which includes the fix for the previous (from 2411.0 release) issue, but now results in this new issue. It is fixed in LCM Extension version 30.2411.2.789 (see the update at the top of this article). On a node that still has version 30.2411.1.760, use the workaround/mitigation steps below.
 
 # Mitigation
 1. From the Azure Portal, you only need to cleanup the cluster object in the resource group. Note it will have type Azure Local and has a lock on it which must be removed prior to deletion. You do not need to remove the Arc Machine, Storage Account or Keyvault as they can be reused.
@@ -56,3 +56,16 @@ Get-Service LcmController | Restart-Service
 3. Start the Azure Local Deployment Wizards over again.
 
 **Note:** If you did not do step 1 and instead attemp Validation again it will fail with the following error: "Validate Operation is not allowed in Current State [Disconnected] for HciCluster....."
+
+# Verify the fix
+
+1. On each node, run the date format check from [Issue Validation](#issue-validation) again. It should print `Expected Date format!` (in green). If it still prints `Date format is not expected!`, repeat step 2 of [Mitigation](#mitigation) on that node.
+2. On each node, confirm that the LCM Controller service is running:
+
+```
+Get-Service LcmController
+```
+
+The `Status` should be `Running`.
+
+3. In the Azure portal, run the deployment validation again. It should complete instead of failing with `OperationTimeout` after about 10 minutes. If it fails again with the same error, run the `Get-WinEvent` command from [Issue Validation](#issue-validation) on the seed node. If it shows a new event 31 error with `String was not recognized as a valid DateTime.` after the time you restarted the service, open a support case and include that event message and the output of the date format check from each node.
