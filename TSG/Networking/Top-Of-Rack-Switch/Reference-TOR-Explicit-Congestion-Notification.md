@@ -1,20 +1,12 @@
 <!-- tsg-metadata
 {
-	"schema": "azure-local-supportability/tsg-metadata/v1",
-	"document_type": "reference",
-	"products": ["Azure Local"],
-	"detector": {
-		"type": "none",
-		"signal": null
-	},
-	"validation": {
-		"fidelity_level": "L0",
-		"technical_grade": null,
-		"reproduction_substrate": "none",
-		"automation_status": "not-assessed",
-		"last_validated": "2026-09-09",
-		"spec_ref": ""
-	}
+  "schema": "azure-local-supportability/tsg-metadata/v2",
+  "document_type": "reference",
+  "products": ["Azure Local"],
+  "detector": {
+    "type": "none",
+    "signal": null
+  }
 }
 -->
 
@@ -90,7 +82,7 @@ Validate ECN under controlled load in both directions and across every active an
 ## Related Guidance
 
 - [Azure Local QoS Policy](./Reference-TOR-QOS-Policy-Configuration.md) defines the end-to-end RDMA QoS requirements and Cisco NX-OS implementation.
-- [Troubleshoot LLDP, DCBX, and PFC for RoCEv2](./Troubleshoot-TOR-LLDP-DCBX-PFC-RoCEv2.md) addresses a validated Mellanox ConnectX and Cisco NX-OS PFC failure. That case is separate from ECN marking and feedback validation.
+- [Troubleshoot LLDP, DCBX, and PFC for RoCEv2](./Troubleshoot-TOR-LLDP-DCBX-PFC-RoCEv2.md) addresses a validated LLDP/DCBX PFC failure for RoCEv2 storage on Cisco NX-OS, including the Mellanox ConnectX firmware agent. That case is separate from ECN marking and feedback validation.
 
 ## References
 

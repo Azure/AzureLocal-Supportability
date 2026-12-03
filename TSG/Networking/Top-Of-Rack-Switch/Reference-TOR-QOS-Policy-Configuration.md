@@ -1,19 +1,11 @@
 <!-- tsg-metadata
 {
-  "schema": "azure-local-supportability/tsg-metadata/v1",
+  "schema": "azure-local-supportability/tsg-metadata/v2",
   "document_type": "reference",
   "products": ["Azure Local"],
   "detector": {
     "type": "none",
     "signal": null
-  },
-  "validation": {
-    "fidelity_level": "L0",
-    "technical_grade": null,
-    "reproduction_substrate": "none",
-    "automation_status": "not-assessed",
-    "last_validated": "2026-09-09",
-    "spec_ref": ""
   }
 }
 -->
@@ -113,6 +105,9 @@ DCQCN is a commonly implemented RoCEv2 endpoint congestion-control algorithm, no
 > [!IMPORTANT]
 > Partial configuration does not close the congestion-control loop. NIC-side DCQCN without switch ECN receives no CE/CNP signal. Switch ECN without endpoint ECT participation cannot mark those packets as CE. A missing MTU, CoS mapping, PFC, ETS, or ECN configuration on any switch hop can also break the intended Storage behavior.
 
+> [!WARNING]
+> **Turn ECN on at both ends, or at neither.** The example WRED line below (`random-detect ... drop-probability 100 ... ecn`) marks ECT packets with CE, but it **drops** Non-ECT packets once the queue reaches 300 KB, as defined by [RFC 3168][rfc3168]. If the storage NICs do not send ECT, every storage packet above that queue depth is dropped, and the lossless storage class becomes lossy. Some RoCEv2 NICs send ECT only when endpoint congestion control (for example, DCQCN) is enabled. Before you apply the `ecn` WRED line, confirm with a packet capture or the NIC vendor's counters that the storage NICs emit ECT. If they do not, enable endpoint congestion control first, or leave switch ECN/WRED off for the storage queue.
+
 ## In Scope network patterns
 
 This QoS policy is applicable to the following Azure Local deployment models:
@@ -207,7 +202,7 @@ policy-map type queuing QOS_EGRESS_PORT
 - Only queues 3, 7, and default are actively used in this policy. All other queues are configured with 0% bandwidth and remain unused.
 - Bandwidth reservations are explicitly configured for queues 3 and 7. Queue 3 (RDMA) is guaranteed a minimum of 50% of the interface bandwidth and can use up to 98% if available. When congestion occurs, tail drop is performed and default traffic may be randomly dropped as needed. Queue 7 (Cluster Heartbeat) is reserved 1% of bandwidth for 25G interfaces and 2% for 10G interfaces. This ensures reliable delivery of critical heartbeat traffic.
 - The `random-detect ... ecn` command enables [Explicit Congestion Notification (ECN)](./Reference-TOR-Explicit-Congestion-Notification.md) for queue 3. When congestion is detected, the switch can mark ECT packets with CE instead of dropping them. The receiving endpoint must return transport-appropriate feedback, and the sender must reduce its rate.
-- The `random-detect minimum-threshold 300 kbytes maximum-threshold 300 kbytes drop-probability 100 weight 0` configuration sets the minimum and maximum WRED (Weighted Random Early Detection) thresholds. When queue depth reaches 300 kbytes, selected ECT packets are marked and selected Non-ECT packets can be dropped with a probability of 100%. The weight controls how quickly average queue size responds; a lower value makes the response immediate for short RDMA bursts.
+- The `random-detect minimum-threshold 300 kbytes maximum-threshold 300 kbytes drop-probability 100 weight 0` configuration sets the minimum and maximum WRED (Weighted Random Early Detection) thresholds. When queue depth reaches 300 kbytes, ECT packets are marked CE and Non-ECT packets are dropped with a probability of 100%. This is why the endpoints must emit ECT before this line is applied (see the ECN warning above). The weight controls how quickly average queue size responds; a lower value makes the response immediate for short RDMA bursts.
 - PFC is intended to prevent congestion loss for priority 3, but a PFC-enabled or no-drop class does not by itself prove zero discards. Verify ECN eligibility and queue-level mark, WRED-drop, tail-drop, and PFC counters on the deployed switch platform.
 
 ### Summary Table
@@ -292,7 +287,7 @@ interface Ethernet1/17
 
 In this example, the key points are the use of `priority-flow-control` and `service-policy`.
 
-- `priority-flow-control mode on send-tlv`: Enables PFC (IEEE 802.1Qbb) on the interface and advertises the PFC TLV over LLDP. On Cisco NX-OS, `send-tlv` typically requires DCBX to be enabled on the switch. If DCBX is enabled, the **switch-side willing mode must be False** because Azure Local uses the advertised TLVs for telemetry and does not participate in DCBX negotiation. See [Azure Local Network Requirements][AzureLocalPhysicalNetworkRequirements].
+- `priority-flow-control mode on send-tlv`: `mode on` forces PFC (IEEE 802.1Qbb) on the interface, independent of DCBX negotiation; this is the part that makes PFC operational. The optional `send-tlv` keyword only adds advertisement of the PFC TLV over LLDP for telemetry. On Cisco NX-OS, `send-tlv` typically requires DCBX to be enabled on the switch. If DCBX is enabled, the **switch-side willing mode must be False** because Azure Local uses the advertised TLVs for telemetry and does not participate in DCBX negotiation. See [Azure Local Network Requirements][AzureLocalPhysicalNetworkRequirements].
 - `service-policy type qos input AZLocal_SERVICES`: Applies a QoS policy, which maps storage and cluster traffic to a specific CoS value that PFC will act upon.
 
 The example above configures one Cisco NX-OS switch interface. Apply the same outcomes to every interface and switching hop in each active and failover Storage path, then validate the corresponding host and NIC state. Configuring one interface alone does not complete RDMA QoS.
@@ -318,7 +313,7 @@ Administrative configuration on one host or switch is not proof that RDMA QoS wo
 ## Related Guidance
 
 - For ECN codepoints, RoCEv2 and iWARP feedback behavior, packet evidence, and ECN-specific validation, see [Explicit Congestion Notification](./Reference-TOR-Explicit-Congestion-Notification.md).
-- For diagnosis and remediation of the validated Mellanox ConnectX and Cisco NX-OS LLDP/DCBX/PFC failure, see [Troubleshoot LLDP, DCBX, and PFC for RoCEv2](./Troubleshoot-TOR-LLDP-DCBX-PFC-RoCEv2.md). That failure case does not define the baseline design in this reference.
+- For diagnosis and remediation of the validated LLDP/DCBX/PFC failure for RoCEv2 storage on Cisco NX-OS (including the Mellanox ConnectX firmware agent), see [Troubleshoot LLDP, DCBX, and PFC for RoCEv2](./Troubleshoot-TOR-LLDP-DCBX-PFC-RoCEv2.md). That failure case does not define the baseline design in this reference.
 
 ## Terminology
 

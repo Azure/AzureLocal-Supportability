@@ -1,30 +1,22 @@
 <!-- tsg-metadata
 {
-    "schema": "azure-local-supportability/tsg-metadata/v1",
+    "schema": "azure-local-supportability/tsg-metadata/v2",
     "document_type": "troubleshoot",
     "products": ["Azure Local"],
     "detector": {
         "type": "command",
         "signal": "Get-NetAdapterQos and Cisco NX-OS show interface priority-flow-control"
-    },
-    "validation": {
-        "fidelity_level": "L3",
-        "technical_grade": null,
-        "reproduction_substrate": "hardware",
-        "automation_status": "manual",
-        "last_validated": "2026-09-09",
-        "spec_ref": "Appendix A: Test Evidence Matrix"
     }
 }
 -->
 
-# Troubleshoot LLDP, DCBX, and PFC on Mellanox ConnectX with Cisco NX-OS
+# Troubleshoot LLDP, DCBX, and PFC for RoCEv2 Storage on Cisco NX-OS
 
 | Field | Value |
 |---|---|
 | **Component** | Networking / Top-of-Rack Switch / RDMA (RoCEv2) |
 | **Severity** | High |
-| **Applicable Scenarios** | Azure Local clusters using Mellanox ConnectX RoCEv2 storage and Cisco NX-OS top-of-rack switches |
+| **Applicable Scenarios** | Azure Local clusters using RoCEv2 storage on Cisco NX-OS top-of-rack switches. The firmware remediation (Resolution Step 3) applies only to Mellanox ConnectX NICs. |
 | **Affected Versions** | Azure Local 23H2 and later |
 | **Audience** | Azure Local operators and network engineers |
 | **Document Version** | 1.0 (2026-06-10) |
@@ -32,7 +24,7 @@
 > [!IMPORTANT]
 > **Impact:** PFC can remain operationally off on the storage priority, causing RoCEv2 storage latency, stalls, RDMA health faults, and workload disruption. Diagnosis is read-only. Remediation changes switch and NIC firmware state and must follow the maintenance and storage-health gates in [Resolution](#resolution).
 
-This guide addresses one validated failure case: competing Windows and Mellanox firmware LLDP agents, followed by Cisco NX-OS PFC auto-negotiation that does not converge in the remediated single-agent state. It diagnoses that state and establishes three outcomes: a durable Windows LLDP agent, forced PFC on Cisco storage ports, and a disabled Mellanox firmware LLDP/DCBX agent.
+This guide addresses one validated failure case: competing Windows and Mellanox firmware LLDP agents, followed by Cisco NX-OS PFC auto-negotiation that does not converge in the remediated single-agent state. It diagnoses that state and establishes three outcomes: a durable Windows LLDP agent, forced PFC on Cisco storage ports, and a disabled Mellanox firmware LLDP/DCBX agent. The first two outcomes apply to any RoCEv2 cluster on Cisco NX-OS, including clusters with non-Mellanox NICs such as Intel E810. The third outcome applies only to Mellanox ConnectX NICs.
 
 The companion documents own the baseline design and protocol details:
 
@@ -59,9 +51,9 @@ The companion documents own the baseline design and protocol details:
 > the Resolution steps are not.
 
 > **Start here (fast path).** If you just need to get moving, follow these five moves; each links to the section with the full detail.
-> 1. **Match the scope and symptom.** Mellanox ConnectX RoCEv2 storage on Cisco NX-OS, with storage PFC failing to remain operational? If yes, continue. Otherwise, use the [QoS design reference](./Reference-TOR-QOS-Policy-Configuration.md) and platform-specific support guidance.
+> 1. **Match the scope and symptom.** RoCEv2 storage on Cisco NX-OS, with storage PFC failing to remain operational? If yes, continue. On Aruba CX, an LLDP `multiple_peers` error on storage ports is the same dual-agent conflict; see [Affected Configurations](#affected-configurations). Otherwise, use the [QoS design reference](./Reference-TOR-QOS-Policy-Configuration.md) and platform-specific support guidance.
 > 2. **Confirm it (read-only, safe in production).** Work the [Diagnosis Steps](#diagnosis-steps) to confirm the dual LLDP-agent conflict. If PFC is already correct, stop here.
-> 3. **Fix it (in a maintenance window).** Apply [Resolution](#resolution) Step 1 (make the Windows LLDP agent durable), Step 2 (force PFC at the switch), and Step 3 (disable the Mellanox firmware LLDP agent).
+> 3. **Fix it (in a maintenance window).** Apply [Resolution](#resolution) Step 1 (make the Windows LLDP agent durable), Step 2 (force PFC at the switch), and, on Mellanox nodes only, Step 3 (disable the Mellanox firmware LLDP agent).
 > 4. **Pick your Step 3 activation method.** Your topology (REDUNDANT vs NOT-REDUNDANT) and NIC generation decide which of Options 1 to 4 is safe; use the option table in Resolution Step 3.
 > 5. **Verify.** Run [Verification After Remediation](#verification-after-remediation) on both the host and the switch.
 
@@ -137,6 +129,12 @@ Operators may observe one or more of the following:
   storage port (MAC-based from NIC firmware and hostname-based from Windows)
 - On Cisco NX-OS: PFC auto mode fails to converge despite PFC being
   configured on both host and switch
+- On Aruba CX: `DCBx operational state: multiple_peers` and
+  `PFC operational state: inactive` on cluster storage ports. This was observed
+  on AOS-CX 10.16.1030. Earlier versions (for example, 10.13.1150) may silently
+  pick one LLDP peer and converge, which hides the dual-agent issue until an
+  upgrade exposes it. See the Aruba CX row in
+  [Affected Configurations](#affected-configurations).
 - Periodic storage latency spikes or SMB Direct connection drops during
   normal operation
 
@@ -144,9 +142,11 @@ Operators may observe one or more of the following:
 
 | Component | In scope | Stop condition |
 | --- | --- | --- |
-| NIC | Mellanox ConnectX-4 Lx through ConnectX-7; activation behavior varies by generation | Stop if no Mellanox ConnectX adapter is present. The WinMFT remediation does not apply. |
+| NIC | Any RoCEv2 NIC for Resolution Steps 1 and 2. Mellanox ConnectX-4 Lx through ConnectX-7 for Step 3; activation behavior varies by generation. | Without a Mellanox ConnectX adapter, skip Step 3 (the WinMFT remediation). Still apply Steps 1 and 2, and use the switch-side neighbor count in [Verification](#verification-after-remediation) to check for a competing non-Mellanox firmware agent. |
 | RDMA transport | RoCEv2 storage | Stop if storage uses iWARP; this PFC failure path does not apply. |
-| Switch | Cisco NX-OS; auto-PFC behavior validated on 10.3(4a) | For another switch operating system, use its supported diagnostics and configuration guidance. Do not reuse Cisco commands. |
+| Switch: Cisco NX-OS | Auto-PFC behavior validated on 10.3(4a) | None. This is the validated platform. |
+| Switch: Aruba CX (AOS-CX) | Dual-agent `multiple_peers` deadlock (see [Symptoms](#symptoms)). Inferred from a production deployment; not reproduced in the in-house Cisco test matrix. | Do not reuse Cisco commands. Remove the second LLDP agent with Resolution Step 3 (Mellanox), and force PFC with `flow-control priority rxtx 3` on each storage interface per the AOS-CX documentation. This Aruba syntax is not validated in this guide's lab; confirm it on your AOS-CX release before use. |
+| Switch: other operating systems | Potentially affected (untested) | Use the platform's supported diagnostics and configuration guidance. Do not reuse Cisco commands. |
 
 ## Contributing Factors
 
@@ -167,6 +167,8 @@ deployment:
 | Mellanox NIC firmware | NIC MAC address | ~30s | IEEE 802.1 DCBX (clean) | NIC firmware |
 
 The two agents advertise different identities on one physical link. Diagnosis must establish which agents are active before firmware state is changed.
+
+Switches react differently to the two identities. Cisco NX-OS sees one identity at a time. Aruba CX sees both at once and enters `DCBx operational state: multiple_peers`, where it refuses to negotiate DCBX with either agent and PFC goes inactive. The Aruba behavior is inferred from a production deployment; it was not reproduced in the in-house Cisco test matrix.
 
 ### Factor 2: Cisco Auto-Negotiation Detects CIN, Not IEEE
 
@@ -310,11 +312,7 @@ $rows = Invoke-Command -ComputerName $nodes -ScriptBlock {
         # treating any non-storage adapter as Mgmt/Compute so real uplinks are never
         # hidden. Adapters in NO intent are tagged "Other" so onboard/BMC LOMs do
         # not get mislabeled as mgmt/compute uplinks.
-        $role = if (-not $storageAdapters)                   { 'Storage (converged)' }
-                elseif ($storageAdapters -contains $nic.Name)  { 'Storage' }
-                elseif (-not $mgmtAdapters)                    { 'Mgmt/Compute' }
-                elseif ($mgmtAdapters -contains $nic.Name)     { 'Mgmt/Compute' }
-                else                                           { 'Other (not in ATC intent)' }
+        $role = if (-not $storageAdapters)                   { 'Storage (converged)' } elseif ($storageAdapters -contains $nic.Name)  { 'Storage' } elseif (-not $mgmtAdapters)                    { 'Mgmt/Compute' } elseif ($mgmtAdapters -contains $nic.Name)     { 'Mgmt/Compute' } else                                           { 'Other (not in ATC intent)' }
         # Card identity: two ports sharing the same Segment:Bus:Device are the two
         # ports of one dual-port card. Formatted in hex so it matches the
         # seg:bus:dev shown by `mst status -v` (for example 0000:8b:00). Slot is the
@@ -322,8 +320,7 @@ $rows = Invoke-Command -ComputerName $nodes -ScriptBlock {
         # 'Onboard' on some platforms; CardNo below is the reliable indicator).
         $hw   = Get-NetAdapterHardwareInfo -Name $nic.Name -ErrorAction SilentlyContinue
         $card = if ($hw) { '{0:x4}:{1:x2}:{2:x2}' -f $hw.Segment, $hw.Bus, $hw.Device } else { '' }
-        $slot = if ($hw -and $null -ne $hw.Slot -and $hw.Slot) { "Slot $($hw.Slot)" }
-                elseif ($hw) { 'Onboard' } else { '' }
+        $slot = if ($hw -and $null -ne $hw.Slot -and $hw.Slot) { "Slot $($hw.Slot)" } elseif ($hw) { 'Onboard' } else { '' }
         [pscustomobject]@{
             Node    = $env:COMPUTERNAME
             NIC     = $nic.Name                  # interface alias, e.g. 'ethernet 3'
@@ -400,9 +397,7 @@ $verdict = foreach ($g in ($rows | Group-Object Node)) {
         'Storage cards' = $sCards.Count
         'Mgmt cards'    = $mCards.Count
         Verdict         = if ($isRedundant) { 'REDUNDANT' } else { 'NOT-REDUNDANT' }
-        'Reset action'  = if (-not $hasMlx)     { 'n/a; Step 3 reset/reboot is Mellanox-only (use switch-side neighbor check)' }
-                          elseif ($isRedundant) { 'Live reset OK (no drain)' }
-                          else                  { 'DRAIN node first (Option 2 or 3)' }
+        'Reset action'  = if (-not $hasMlx)     { 'n/a; Step 3 reset/reboot is Mellanox-only (use switch-side neighbor check)' } elseif ($isRedundant) { 'Live reset OK (no drain)' } else                  { 'DRAIN node first (Option 2 or 3)' }
     }
 }
 ""
@@ -412,8 +407,8 @@ $verdict | Sort-Object Node | Format-Table -AutoSize
 "and the management/compute plane on that node. NOT-REDUNDANT means at least one"
 "of those planes has both its ports on a single card; resetting that card drops"
 "the whole plane, so drain the node first. Port/cable/switch redundancy is"
-"unaffected. If Reset action is n/a, stop because the node is outside this TSG's"
-"Mellanox ConnectX scope."
+"unaffected. If Reset action is n/a, the node has no Mellanox NICs: skip Step 3 on"
+"that node, but still apply Steps 1 and 2."
 "=============================================================================="
 ```
 
@@ -466,8 +461,7 @@ $intentRows = Invoke-Command -ComputerName $nodes -ScriptBlock {
                 IntentType = $intent.IntentType
                 Adapter    = $a
                 CardNumber = if ($pci -and $cardMap.ContainsKey($pci)) { $cardMap[$pci] } else { 'n/a' }
-                Slot       = if ($hw -and $null -ne $hw.Slot -and $hw.Slot) { "Slot $($hw.Slot)" }
-                             elseif ($hw) { 'Onboard' } else { '' }
+                Slot       = if ($hw -and $null -ne $hw.Slot -and $hw.Slot) { "Slot $($hw.Slot)" } elseif ($hw) { 'Onboard' } else { '' }
             }
         }
     }
@@ -572,10 +566,7 @@ $cardRedundancy = Invoke-Command -ComputerName $nodes -ScriptBlock {
         'Storage cards' = $storageCards.Count
         'Mgmt cards'    = $mgmtCards.Count
         Verdict         = if ($converged) { 'CONVERGED' } elseif ($isRedundant) { 'REDUNDANT' } else { 'NOT-REDUNDANT' }
-        'Reset action'  = if (-not $hasMlx)     { 'n/a; Step 3 reset/reboot is Mellanox-only (use switch-side neighbor check)' }
-                          elseif ($converged)   { 'DRAIN node first (converged: planes share cards; Option 2 or 3)' }
-                          elseif ($isRedundant) { 'Live reset OK (no drain)' }
-                          else                  { 'DRAIN node first (Option 2 or 3)' }
+        'Reset action'  = if (-not $hasMlx)     { 'n/a; Step 3 reset/reboot is Mellanox-only (use switch-side neighbor check)' } elseif ($converged)   { 'DRAIN node first (converged: planes share cards; Option 2 or 3)' } elseif ($isRedundant) { 'Live reset OK (no drain)' } else                  { 'DRAIN node first (Option 2 or 3)' }
     }
 } | Select-Object Node, 'Storage cards', 'Mgmt cards', Verdict, 'Reset action'
 
@@ -586,8 +577,8 @@ $cardRedundancy | Sort-Object Node | Format-Table -AutoSize
 "and the management/compute plane on that node. NOT-REDUNDANT means at least one"
 "of those planes has both its ports on a single card; resetting that card drops"
 "the whole plane, so drain the node first. Port/cable/switch redundancy is"
-"unaffected. If Reset action is n/a, stop because the node is outside this TSG's"
-"Mellanox ConnectX scope."
+"unaffected. If Reset action is n/a, the node has no Mellanox NICs: skip Step 3 on"
+"that node, but still apply Steps 1 and 2."
 "=============================================================================="
 ```
 
@@ -673,7 +664,7 @@ redundancy" in Step A): a whole-card reset drops the entire plane, so Resolution
 applied with the node drained. (Port and switch redundancy still exist: each plane
 has two ports across ToR-A and ToR-B.) The "Storage" rows
 give you the exact storage port list to force PFC ON in Resolution Step 2
-with `priority-flow-control mode on send-tlv`. The "Mgmt/Compute" rows are the ports to set explicitly PFC off in
+with `priority-flow-control mode on` (optionally with `send-tlv`). The "Mgmt/Compute" rows are the ports to set explicitly PFC off in
 Resolution Step 2. Applying a label or description to each Cisco switch port, such as
 `description Storage-Node01`, makes the policy
 self-documenting and reduces the risk of forcing PFC on the wrong port during
@@ -738,8 +729,7 @@ skip this and the Mellanox-specific steps.)
            Node           = $env:COMPUTERNAME
            WinMFT         = $ver
            Devices        = $devices.Count
-           'Device names' = if ($devices) { $devices -join ', ' }
-                            else { 'No Mellanox NICs on this host; firmware LLDP/DCBX is not host-readable (use switch-side check)' }
+           'Device names' = if ($devices) { $devices -join ', ' } else { 'No Mellanox NICs on this host; firmware LLDP/DCBX is not host-readable (use switch-side check)' }
        }
    } | Select-Object Node, WinMFT, Devices, 'Device names'
    $winmft | Sort-Object Node | Format-Table -AutoSize -Wrap
@@ -765,7 +755,7 @@ skip this and the Mellanox-specific steps.)
    single `mlxconfig` command by hand, substitute the device name that
    `mst status` reports on your node. If a `mlxconfig` command returns no output,
     the two most common causes are: the node has no Mellanox NICs, in which case
-    this TSG does not apply, or the device name used does not exist
+    Step 3 does not apply (Steps 1 and 2 still do), or the device name used does not exist
    on the node. Append `2>&1` to the command (as shown below) so any "device not
    found" error is shown instead of hidden.
 
@@ -803,8 +793,7 @@ Invoke-Command -ComputerName $nodes -ScriptBlock {
             Node                 = $env:COMPUTERNAME
             Name                 = $nic.Name
             InterfaceDescription = $nic.InterfaceDescription   # vendor and model
-            RdmaTransport        = if ($ndt) { $ndt.DisplayValue }
-                                   else { '(not reported by driver)' }
+            RdmaTransport        = if ($ndt) { $ndt.DisplayValue } else { '(not reported by driver)' }
         }
     }
 } | Select-Object Node, Name, InterfaceDescription, RdmaTransport |
@@ -830,7 +819,8 @@ Interpret the output:
   blank ("not reported by driver"), treat it as RoCEv2 regardless. Either way PFC is
   required, so continue with Step 2. ConnectX is also the vendor that runs the
     competing firmware LLDP agent this guide addresses.
-- **Stop:** If no Mellanox ConnectX adapter is present or storage uses iWARP, this TSG does not apply. Use the [Azure Local QoS Policy](./Reference-TOR-QOS-Policy-Configuration.md) and adapter-specific support guidance.
+- **Non-Mellanox RoCEv2 NICs (for example, Intel E810 configured for RoCEv2):** continue. Steps 1 and 2 of Resolution still apply; only the Mellanox firmware procedure in Step 3 does not. Use the switch-side neighbor count in [Verification](#verification-after-remediation) to check for a competing firmware LLDP agent on these NICs.
+- **Stop:** If storage uses iWARP, this TSG does not apply. Use the [Azure Local QoS Policy](./Reference-TOR-QOS-Policy-Configuration.md) and adapter-specific support guidance.
 
 ### Step 2: Check PFC Status on Host [READ-ONLY]
 
@@ -986,8 +976,7 @@ $lldp = Invoke-Command -ComputerName $nodes -ScriptBlock {
     }
     if (-not (Test-Path (Join-Path $mstDir 'mst.exe'))) {
         $fw += New-FwNote 'WinMFT not installed; firmware state not host-readable (use switch-side neighbor check)'
-    }
-    else {
+    } else {
         Push-Location $mstDir
         try {
             $devices = @((& .\mst.exe status 2>&1) |
@@ -1126,11 +1115,10 @@ $fwDcbx = Invoke-Command -ComputerName $nodes -ScriptBlock {
             Select-String 'mt\d+_pciconf\d+' -AllMatches |
             ForEach-Object { $_.Matches.Value } | Sort-Object -Unique)
         if (-not $devices) {
-            # WinMFT is installed but mst found no Mellanox devices. Stop because
-            # this node is outside the scope of this TSG.
-            $what = if ($nonMlx) { "No Mellanox NICs (this host has $($nonMlx -join ', '))." }
-                    else         { 'No Mellanox NICs on this host.' }
-            New-Note "$what Stop: this TSG does not apply to this node."
+            # WinMFT is installed but mst found no Mellanox devices. The firmware
+            # check does not apply to this node.
+            $what = if ($nonMlx) { "No Mellanox NICs (this host has $($nonMlx -join ', '))." } else         { 'No Mellanox NICs on this host.' }
+            New-Note "$what Firmware check skipped; Step 3 does not apply to this node (Steps 1 and 2 still do)."
             return
         }
         foreach ($dev in $devices) {
@@ -1326,7 +1314,7 @@ should still be applied.
 > depends on DCBX negotiation, so the later removal of the firmware DCBX agent
 > (Step 3) cannot drop lossless behavior on the storage fabric.
 
-> **Scope guard:** This step applies only to Cisco NX-OS switched storage. Stop if the storage links are switchless or use another switch operating system.
+> **Scope guard:** This step's commands are Cisco NX-OS commands. Stop if the storage links are switchless. For Aruba CX, use the AOS-CX command listed in [Affected Configurations](#affected-configurations). For another switch operating system, use its supported configuration guidance.
 
 Configure PFC to be enforced locally on each **storage port**, independent
 of DCBX negotiation. This is the single most impactful step and works
@@ -1342,7 +1330,7 @@ Ports" section first to build the storage port list.
 > you the exact storage switch ports per node and ToR. Apply forced PFC ON to
 > every storage port; do not apply it to any mgmt/compute port.
 
-**Precheck:** On each mapped storage port, capture the current interface configuration and PFC state. Keep this output as the rollback source.
+**Precheck:** On each mapped storage port **and** each mapped management/compute port, capture the current interface configuration and PFC state. This step changes both port groups, so keep this output for both as the rollback source.
 
 ```console
 show running-config interface ethernet 1/<port>
@@ -1355,14 +1343,16 @@ Stop if the port map is incomplete, the interface is not storage-facing, or the 
 
 ```
 interface ethernet 1/21-36
-  priority-flow-control mode on send-tlv
+  priority-flow-control mode on
 ```
 Note: Replace `ethernet 1/21-36` with the actual storage port range from the
 "Storage" rows of your port map. Storage ports are typically labeled
-`Switched-Storage` in the switch configuration. `send-tlv` matches the
-[Azure Local QoS Policy](./Reference-TOR-QOS-Policy-Configuration.md) baseline and keeps the
-switch advertising the PFC TLV over LLDP, so the DCBX telemetry this guide relies on
-remains available after PFC is forced.
+`Switched-Storage` in the switch configuration. `priority-flow-control mode on` is
+the remediation: it forces PFC locally, which is what removes the dependency on DCBX
+negotiation. If your baseline also advertises the PFC TLV over LLDP, as the
+[Azure Local QoS Policy](./Reference-TOR-QOS-Policy-Configuration.md) example does, you
+can keep or add the optional `send-tlv` keyword (`priority-flow-control mode on send-tlv`).
+`send-tlv` only controls TLV advertisement; it does not change whether PFC is forced on.
 
 **Set compute and management ports explicitly OFF:**
 
@@ -1411,7 +1401,7 @@ drop losslessness on the storage fabric with no DCBX fallback:
 copy running-config startup-config
 ```
 
-**Rollback:** Restore the captured interface configuration. If the prior state was PFC auto mode, apply it only long enough to return to the recorded state, verify the interface, and stop the remediation because Step 3 requires forced PFC to remain operational.
+**Rollback:** Restore the captured interface configuration on **both** port groups: the storage ports and the management/compute ports. Verify each restored interface with `show interface priority-flow-control`, then persist the restored state with `copy running-config startup-config`, so a later reload does not bring back the forced configuration. If the prior state was PFC auto mode, stop the remediation after the rollback, because Step 3 requires forced PFC to remain operational.
 
 **Effect:** PFC is always on for the RDMA priority class, regardless of
 LLDP or DCBX state. ETS and Application Priority are still configured
@@ -1422,8 +1412,10 @@ any DCB parameter.
 
 > **THIS STEP APPLIES ONLY TO MELLANOX ConnectX NICs.** The code blocks below use the Mellanox WinMFT tooling (`mst`, `mlxconfig`,
 > `mlxfwreset`). The preflight script in this step prints a `NIC CHECK:` line that
-> tells you whether this node has Mellanox NICs. If it reports none, **skip Step 3
-> and stop this TSG**. Do not apply these firmware commands to another adapter family.
+> tells you whether this node has Mellanox NICs. If it reports none, **skip Step 3**
+> on that node; Steps 1 and 2 still apply, and the switch-side neighbor count in
+> [Verification](#verification-after-remediation) shows whether another firmware agent
+> is still transmitting. Do not apply these firmware commands to another adapter family.
 
 > **COMPLETE STEP 1 AND STEP 2 FIRST.** This step removes the firmware DCBX/LLDP agent,
 > which is what currently negotiates PFC with the switch. Make sure the durable
@@ -1542,12 +1534,10 @@ if (-not $mellanoxNics) {
     "  Step 3 is Mellanox-specific and does NOT apply here. Skip Step 3 on this node."
     "  Steps 1 (durable Windows LLDP) and 2 (forced PFC) still apply to this cluster."
     "  The card-level topology verdict below is skipped automatically on this node."
-}
-elseif (-not $winMftPresent) {
+} elseif (-not $winMftPresent) {
     "NIC CHECK: Mellanox NICs present, but WinMFT (mst.exe) is not installed."
     "  Install WinMFT (see Prerequisites) on this node before running the Option commands below."
-}
-else {
+} else {
     "NIC CHECK: Mellanox NICs present and WinMFT is installed. Ready to proceed."
 }
 ""
@@ -1555,14 +1545,13 @@ else {
 # How many distinct Mellanox cards back each traffic plane on this node?
 # Two ports sharing the same PCI Segment/Bus/Device are one dual-port card.
 # This card-level redundancy verdict only governs the Step 3 PCIe card reset, so it
-# is computed only when Mellanox NICs are present. Otherwise, stop this TSG.
+# is computed only when Mellanox NICs are present. Otherwise, skip Step 3 on this node.
 if (-not $mellanoxNics) {
     "TOPOLOGY VERDICT: not computed on this node (no Mellanox NICs)."
     "  Step 3's Option 1/2/3 PCIe card reset and reboot procedures are Mellanox-only,"
     "  so the card-level redundancy verdict does not apply here."
-    "  STOP: this TSG does not apply to this node. Do not run the firmware commands below."
-}
-else {
+    "  Skip Step 3 on this node. Do not run the firmware commands below."
+} else {
     $storageAdapters = @((Get-NetIntent |
         Where-Object { $_.IntentType -match 'Storage' }).NetAdapterNamesAsList) |
         ForEach-Object { $_ -split '\s*,\s*' } | Where-Object { $_ }
@@ -1604,8 +1593,7 @@ else {
         }
         "  ACTION: Drain the node first, then use Option 2 (drain + live PCIe card reset)"
         "          or Option 3 (drain + reboot). Do NOT use Option 1 on a converged node."
-    }
-    elseif ($storageCards.Count -ge 2 -and $mgmtCards.Count -ge 2) {
+    } elseif ($storageCards.Count -ge 2 -and $mgmtCards.Count -ge 2) {
         "Storage plane spans $($storageCards.Count) card(s)."
         "Mgmt/Compute plane spans $($mgmtCards.Count) card(s)."
         ""
@@ -1613,8 +1601,7 @@ else {
         "  Each plane spans 2 or more cards."
         "  A gated live PCIe card reset keeps both planes up."
         "  ACTION: Option 1 (live PCIe card reset, no drain) is safe."
-    }
-    else {
+    } else {
         "Storage plane spans $($storageCards.Count) card(s)."
         "Mgmt/Compute plane spans $($mgmtCards.Count) card(s)."
         ""
@@ -1723,38 +1710,49 @@ if (-not (Test-Path (Join-Path $mstDir 'mst.exe'))) {
     if (Get-NetAdapter -Physical -ErrorAction SilentlyContinue |
             Where-Object { $_.InterfaceDescription -match 'Mellanox|ConnectX|NVIDIA' }) {
         Write-Warning "WinMFT (mst.exe) is not installed, but this node has Mellanox NICs. Install WinMFT (see Prerequisites) and re-run this block."
-    }
-    else {
+    } else {
         Write-Host "No Mellanox NICs on this node. Step 3 is Mellanox-specific and does not apply here; skip it. Steps 1 and 2 still apply to this cluster."
     }
-}
-else {
+} else {
     Push-Location $mstDir
+    try {
+        # Discover all Mellanox firmware devices on this node from `mst status`.
+        $devices = @(
+            (.\mst.exe status 2>&1) |
+                Select-String -Pattern 'mt\d+_pciconf\d+' -AllMatches |
+                ForEach-Object { $_.Matches.Value } |
+                Sort-Object -Unique
+        )
 
-    # Discover all Mellanox firmware devices on this node from `mst status`.
-    $devices = @(
-        (.\mst.exe status 2>&1) |
-            Select-String -Pattern 'mt\d+_pciconf\d+' -AllMatches |
-            ForEach-Object { $_.Matches.Value } |
-            Sort-Object -Unique
-    )
+        if (-not $devices) {
+            Write-Host "No Mellanox devices found via 'mst status'. Step 3 does not apply to this node; skip it. Steps 1 and 2 still apply to this cluster."
+        }
 
-    if (-not $devices) {
-        Write-Warning "No Mellanox devices found via 'mst status'. Stop: this TSG does not apply to this node."
+        # Write the setting to NVM on each device (both ports). Persists across reboots;
+        # not yet active until the NIC receives a PCIe card reset below.
+        $failed = @()
+        foreach ($dev in $devices) {
+            Write-Host "Writing firmware LLDP/DCBX-off setting to $dev ..."
+            .\mlxconfig.exe -y -d $dev set LLDP_NB_TX_MODE_P1=0 LLDP_NB_TX_MODE_P2=0 LLDP_NB_RX_MODE_P1=0 LLDP_NB_RX_MODE_P2=0 LLDP_NB_DCBX_P1=0 LLDP_NB_DCBX_P2=0
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "mlxconfig returned exit code $LASTEXITCODE for $dev."
+                $failed += $dev
+            }
+        }
+
+        if ($failed) {
+            Write-Error ("STAGING FAILED on: $($failed -join ', '). Do NOT reset or reboot any card. " +
+                "Fix the error above and re-run this block until every device succeeds.")
+        } elseif ($devices) {
+            Write-Host "Staging succeeded on every device: $($devices -join ', ')."
+        }
+    } finally {
+        Pop-Location
     }
-
-    # Write the setting to NVM on each device (both ports). Persists across reboots;
-    # not yet active until the NIC receives a PCIe card reset below.
-    foreach ($dev in $devices) {
-        Write-Host "Writing firmware LLDP/DCBX-off setting to $dev ..."
-        .\mlxconfig.exe -y -d $dev set LLDP_NB_TX_MODE_P1=0 LLDP_NB_TX_MODE_P2=0 LLDP_NB_RX_MODE_P1=0 LLDP_NB_RX_MODE_P2=0 LLDP_NB_DCBX_P1=0 LLDP_NB_DCBX_P2=0
-    }
-
-    Pop-Location
 }
 ```
 
-Confirm the staging command succeeds for every discovered device. If any write fails, stop before resetting or rebooting a card. Re-run Diagnosis Step 6 to record the current and next-boot values.
+Confirm the block prints `Staging succeeded on every device`. If it prints `STAGING FAILED`, stop before resetting or rebooting a card. Re-run Diagnosis Step 6 to record the current and next-boot values.
 
 #### Option 1: Live PCIe card reset, no drain (REDUNDANT topology only)
 
@@ -1777,12 +1775,10 @@ if (-not (Test-Path (Join-Path $mstDir 'mst.exe'))) {
     if (Get-NetAdapter -Physical -ErrorAction SilentlyContinue |
             Where-Object { $_.InterfaceDescription -match 'Mellanox|ConnectX|NVIDIA' }) {
         Write-Warning "WinMFT (mst.exe) is not installed, but this node has Mellanox NICs. Install WinMFT (see Prerequisites) and re-run this block."
-    }
-    else {
+    } else {
         Write-Host "No Mellanox NICs on this node. Step 3 is Mellanox-specific and does not apply here; skip it. Steps 1 and 2 still apply to this cluster."
     }
-}
-else {
+} else {
     Push-Location $mstDir
 
     # Re-discover the Mellanox devices on this node.
@@ -1881,8 +1877,7 @@ else {
         $status = "storage $upStorage/$baselineStorage, mgmt/compute $upMgmt/$baselineMgmt, SMB channels $smb/$baselineSmb, gateway $(if($gwOk){'ok'}else{'unreachable'})"
         if ($recovered) {
             Write-Host "Both planes recovered after $dev ($status)."
-        }
-        else {
+        } else {
             # A plane did not return to baseline within the timeout. Stop here so we
             # never reset the next card while a plane is still degraded.
             $downStorage = Get-DownNames $storageAdapters
@@ -1952,12 +1947,10 @@ if (-not (Test-Path (Join-Path $mstDir 'mst.exe'))) {
     if (Get-NetAdapter -Physical -ErrorAction SilentlyContinue |
             Where-Object { $_.InterfaceDescription -match 'Mellanox|ConnectX|NVIDIA' }) {
         Write-Warning "WinMFT (mst.exe) is not installed, but this node has Mellanox NICs. Install WinMFT (see Prerequisites) and re-run this block."
-    }
-    else {
+    } else {
         Write-Host "No Mellanox NICs on this node. Step 3 is Mellanox-specific and does not apply here; skip it. Steps 1 and 2 still apply to this cluster."
     }
-}
-else {
+} else {
     Push-Location $mstDir
 
     # Re-discover the Mellanox devices on this node.
@@ -2056,8 +2049,7 @@ else {
         $status = "storage $upStorage/$baselineStorage, mgmt/compute $upMgmt/$baselineMgmt, SMB channels $smb/$baselineSmb, gateway $(if($gwOk){'ok'}else{'unreachable'})"
         if ($recovered) {
             Write-Host "Both planes recovered after $dev ($status)."
-        }
-        else {
+        } else {
             # A plane did not return to baseline within the timeout. Stop here so we
             # never reset the next card while a plane is still degraded.
             $downStorage = Get-DownNames $storageAdapters
@@ -2178,6 +2170,14 @@ every card. A firmware or NVM component in the update package can in principle r
 setting to defaults, so this post-update re-check is mandatory. It was preserved in the
 in-house ConnectX-6 validation, but confirm on your hardware.
 
+> **Watch the update, not just the NIC.** Activating through a solution update means the update
+> itself must succeed. The update's SBE (Solution Builder Extension) applicability scan queries
+> each node's baseboard management controller (BMC, for example Dell iDRAC) over Redfish; a wedged
+> controller can stall the update independently of this change (see
+> [Known Limitations and Open Items](#known-limitations-and-open-items), "Activating via an Azure
+> Local solution update can stall on a wedged BMC"). That is a controller issue, not a
+> consequence of the firmware LLDP change.
+
 #### Notes that apply to all four options
 
 **Effect:** Removes the firmware LLDP agent's separate identity (the MAC-based
@@ -2289,8 +2289,7 @@ $verify = Invoke-Command -ComputerName $nodes -ScriptBlock {
     if (-not (Test-Path (Join-Path $mstDir 'mst.exe'))) {
         $rows += [pscustomobject]@{ Node = $env:COMPUTERNAME; Check = 'Mellanox FW LLDP/DCBX'
             Item = 'WinMFT not installed; not host-readable (use switch-side check)'; State = 'n/a'; Expected = 'n/a' }
-    }
-    else {
+    } else {
         Push-Location $mstDir
         try {
             $devices = @((& .\mst.exe status 2>&1) |
@@ -2366,11 +2365,14 @@ Expected: exactly one LLDP neighbor per port (your host's hostname), PFC Mode On
 > LLDP neighbor per storage port, your host's hostname, confirms the firmware LLDP
 > agent is silent and the Windows agent is the sole speaker. Two neighbors on a port
 > (your hostname plus a NIC MAC address as a second chassis-ID) mean a firmware LLDP
-> agent is still transmitting. Stop and repeat Step 3 for the affected Mellanox card.
+> agent is still transmitting. On a Mellanox node, stop and repeat Step 3 for the affected
+> card. On a non-Mellanox node, a second chassis-ID means the NIC has its own firmware
+> LLDP agent; Step 3 does not cover it, so use the NIC vendor's tooling to disable that
+> agent, or keep forced PFC (Step 2) in place, which keeps PFC on regardless.
 
 ## Prevention
 
-1. **Include forced PFC in Cisco NX-OS deployment templates.** Use `priority-flow-control mode on send-tlv` on storage-facing ports rather than DCBX-negotiated PFC. Keep the complete policy aligned with the [Azure Local QoS Policy](./Reference-TOR-QOS-Policy-Configuration.md).
+1. **Include forced PFC in Cisco NX-OS deployment templates.** Use `priority-flow-control mode on` on storage-facing ports rather than DCBX-negotiated PFC. Add the optional `send-tlv` keyword only if your baseline advertises the PFC TLV over LLDP. Keep the complete policy aligned with the [Azure Local QoS Policy](./Reference-TOR-QOS-Policy-Configuration.md).
 
 2. **Monitor for FW LLDP re-enablement.** NIC firmware updates or SBE
    updates may re-enable the Mellanox FW LLDP agent. Include a periodic
@@ -2405,6 +2407,28 @@ how the firmware change activates) reflects in-house testing on all four generat
 ConnectX-4 Lx requires a cold power cycle on the reboot path; ConnectX-5 Ex, ConnectX-6, and
 ConnectX-7 activate on a warm reboot, and every generation activates via the
 `mlxfwreset -l3` PCIe reset with no reboot.
+
+**Activating via an Azure Local solution update can stall on a wedged BMC (Dell
+iDRAC).** When you let a rolling Azure Local solution (SBE) update reboot the nodes to
+activate the firmware change (Option 4), the update's SBE applicability scan queries each
+node's local BMC over Redfish. In-house validation hit a case where one node's Dell iDRAC
+returned HTTP 500 on its Thermal endpoint while the iDRAC overall health was OK, and the
+update failed at roughly 47 percent, during the pre-apply scan, before any node was drained
+or any firmware was flashed. This is a single-node BMC fault, not a result of the LLDP or
+firmware change. Because it fails in the scan phase, nothing was applied, so nothing
+reverts: the SBE stays at the prior version until a fixed retry moves it forward. To
+recover: confirm the failing step is the SBE scan and the BMC is returning 500 (not a
+genuine firmware failure); find the node whose iDRAC Thermal endpoint returns 500 while its
+peers return 200; reset only that iDRAC (a BMC-only Manager.Reset, which does not touch the
+host OS or the cluster node); wait for the endpoint to return 200; then retry the update.
+The platform's own scan auto-retry does not clear a wedged iDRAC, so the BMC reset is the
+actual fix.
+
+**Aruba CX behavior and PFC syntax are not lab-validated in this guide.** The
+`multiple_peers` deadlock is inferred from a production deployment, and the AOS-CX
+`flow-control priority rxtx 3` syntax comes from the AOS-CX CLI documentation. Neither was
+applied on Aruba hardware in the in-house lab. Confirm command availability on your AOS-CX
+release before use.
 
 ## References
 
