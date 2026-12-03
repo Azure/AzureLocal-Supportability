@@ -815,7 +815,7 @@ If you restart the machine: **Changes:** restarts this machine and ends every pr
 > [!WARNING]
 > On a single-machine instance, this restart stops all running VMs.
 
-**Stop here and confirm.** Do this only if Step 6 printed `RESTART_REQUIRED`. If it also printed `CLUSTER_STATE_UNKNOWN`, first check in the Azure portal, or in Failover Cluster Manager on another machine, whether this machine is in a cluster. The administrator of this machine then decides when to restart it and restarts it: in a cluster of several machines, after [pausing and draining it](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance), then resumes it; on a single-machine instance, in a maintenance window after the VMs are shut down or saved. After the restart, run Steps 5, 6, and 7 again. Done when the script in Step 6 prints `NO_RESTART_NEEDED`.
+**Stop here and confirm.** Do this only if Step 6 printed `RESTART_REQUIRED`. If it also printed `CLUSTER_STATE_UNKNOWN`, first check in the Azure portal, or with `Get-ClusterNode` on another machine, whether this machine is in a cluster. The administrator of this machine then decides when to restart it and restarts it: in a cluster of several machines, after [pausing and draining it](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance), then resumes it; on a single-machine instance, in a maintenance window after the VMs are shut down or saved. After the restart, run Steps 5, 6, and 7 again. Done when the script in Step 6 prints `NO_RESTART_NEEDED`.
 
 ### Step 7: Delete leftover folders
 
