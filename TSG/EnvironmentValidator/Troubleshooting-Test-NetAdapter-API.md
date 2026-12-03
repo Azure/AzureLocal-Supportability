@@ -95,7 +95,7 @@ Common issues:
 
 ### Bring an interface back Up
 
-**Operator action.** If every physical adapter on a machine is down, you probably can't reach it over the network. A person signs in at the machine's console, for example through the remote console of its baseboard management controller (BMC), and runs the steps below there. Done when you're signed in at the console.
+**Operator action.** If every physical adapter on a machine is down, you probably can't reach it over the network. A person signs in at the machine's console, for example through the remote console of its baseboard management controller (BMC), opens Windows PowerShell as an administrator, and runs the steps below there. Done when you have an elevated PowerShell window on the machine's console.
 
 #### Step 1: List the adapters that aren't Up
 
@@ -107,21 +107,26 @@ Get-NetAdapter -Physical | Where-Object { $_.NdisPhysicalMedium -eq 14 -and $_.P
 
 For each adapter in the list that this machine uses, look at its `Status`. `Disabled` means the adapter is turned off in Windows: turn it on with step 3. `Disconnected` means it's on in Windows but has no link.
 
-**Operator action.** For an adapter that's `Disconnected`, a person checks its cable, its transceiver and the switch port it connects to, at the server and at the switch. Step 4 checks this. Done when step 4 prints `NETADAPTER_UP`.
+**Operator action.** For an adapter that's `Disconnected`, a person checks its cable, its transceiver and the switch port it connects to, at the server and at the switch. Step 4 checks this. Done when step 4 prints `NETADAPTER_UP` and `Get-NetAdapter -Name '<adapter name>'` shows that adapter's `Status` as `Up`.
 
 #### Step 3: Turn on each disabled adapter this machine uses
 
-**Stop here and confirm.** The machine's administrator decides which disabled adapters this machine uses: the ones cabled for its network intents. Replace `<adapter name>` with the `Name` from step 1, and run the command once for each of those adapters. Step 4 checks this. Done when step 4 prints `NETADAPTER_UP`.
+**Stop here and confirm.** Before an adapter is turned on, a cluster administrator (or, before deployment, the machine's administrator) confirms it's safe: the adapter is one this machine uses, cabled for its network intents, and nobody turned it off on purpose, for example for a known fault or a change in progress. If it was turned off on purpose, don't turn it on; escalate to whoever turned it off. Replace `<adapter name>` with the `Name` from step 1, and run the block once for each adapter that's safe to turn on. Done when the block shows that adapter's `Status` as `Up`.
 
 ```powershell
-Enable-NetAdapter -Name '<adapter name>' -Confirm:$false
+$adapterName = '<adapter name>'
+Enable-NetAdapter -Name $adapterName -Confirm:$false
+Start-Sleep -Seconds 15
+Get-NetAdapter -Name $adapterName | Format-Table Name, InterfaceDescription, Status, LinkSpeed -AutoSize
 ```
 
 **Changes:** turns the adapter on in Windows. It doesn't change the adapter's IP address, VLAN or network intent settings. If the machine left its cluster because all its adapters were down, it rejoins once they're Up.
 
+If the adapter shows `Disconnected` instead, see step 2. If turning it on disrupts the machine's network (another adapter drops, or you lose a connection that worked before), turn the same adapter off again in the same window with `Disable-NetAdapter -Name $adapterName -Confirm:$false`, and escalate to the cluster's network owner before you retry.
+
 #### Step 4: Verify the fix
 
-The link can take 15 seconds or more to come up. This prints `NETADAPTER_UP` and lists the adapters that meet this requirement, or prints `NO_NETADAPTER_UP` if none does yet:
+The link can take 15 seconds or more to come up. This prints `NETADAPTER_UP` and lists the adapters that meet the check's requirements, or prints `NO_NETADAPTER_UP` if none does yet. It's the check's own pass criterion: it doesn't tell you that every adapter you turned on is Up, so confirm those with step 3's output.
 
 ```powershell
 $upAdapters = @(Get-NetAdapter -Physical | Where-Object { $_.NdisMedium -eq 0 -and $_.Status -eq 'Up' -and $_.NdisPhysicalMedium -eq 14 -and $_.PnPDeviceID -notlike 'USB\*'})
@@ -129,35 +134,42 @@ if ($upAdapters.Count -gt 0) { 'NETADAPTER_UP' } else { 'NO_NETADAPTER_UP' }
 $upAdapters | Format-Table Name, InterfaceDescription, Status, LinkSpeed -AutoSize
 ```
 
-When it prints `NETADAPTER_UP` on every machine, run the validation again. On a machine that's already deployed, also do step 5.
+On a machine that's already in a cluster, also check that the machine is a running cluster member. This prints `CLUSTER_NODE_UP` when its state is `Up`, or `CLUSTER_NODE_NOT_UP` otherwise:
+
+```powershell
+$clusterNode = Get-ClusterNode -Name $env:COMPUTERNAME -ErrorAction Stop
+if ("$($clusterNode.State)" -eq 'Up') { 'CLUSTER_NODE_UP' } else { 'CLUSTER_NODE_NOT_UP' }
+$clusterNode | Format-Table Name, State -AutoSize
+```
+
+When it prints `NETADAPTER_UP` on every machine (and `CLUSTER_NODE_UP` on every machine that's in a cluster), run the validation again. On a machine that's already deployed, also do step 5.
 
 #### Step 5: On a deployed machine, check Network ATC
 
-After an adapter comes back Up, Network ATC can leave the network intent that uses it in `Failed` after its retries run out, and it stays there. This lists this machine's intents and prints `NETINTENT_FAILED` if one has failed, or `NETINTENT_OK` if none has:
+After an adapter comes back Up, Network ATC can leave the network intent that uses it in `Failed` after its retries run out, and it stays there. This lists each intent, its adapters and its status on this machine, and prints `NETINTENT_FAILED` if an intent on this machine has failed, or `NETINTENT_OK` if none has:
 
 ```powershell
 $intentStatus = @(Get-NetIntentStatus | Where-Object { $_.Host -eq $env:COMPUTERNAME })
-$failedIntents = @($intentStatus | Where-Object { $_.ConfigurationStatus -eq 'Failed' })
-if ($failedIntents.Count -gt 0) { 'NETINTENT_FAILED' } else { 'NETINTENT_OK' }
+if (@($intentStatus | Where-Object { $_.ConfigurationStatus -eq 'Failed' }).Count -gt 0) { 'NETINTENT_FAILED' } else { 'NETINTENT_OK' }
+Get-NetIntent | Select-Object IntentName, @{ n = 'Adapters'; e = { $_.NetAdapterNamesAsList -join ', ' } } | Format-Table -AutoSize
 $intentStatus | Format-Table IntentName, Host, ConfigurationStatus, ProvisioningStatus, Error, RetryCount -AutoSize
 ```
 
-If it prints `NETINTENT_FAILED`, tell Network ATC to try again for each failed intent on this machine:
+**Stop here and confirm.** If the intent that uses the adapter you turned on or recabled is `Failed` on this machine, a cluster administrator confirms that the intent uses that adapter and that what took the adapter down is fixed. Retry only that intent: replace `<intent name>` with its `IntentName`. Don't retry an intent whose fault isn't fixed, or one that doesn't use a recovered adapter; escalate those instead. Done when step 6 prints `NETINTENT_OK`.
 
 ```powershell
-$failedIntents = @(Get-NetIntentStatus | Where-Object { $_.Host -eq $env:COMPUTERNAME -and $_.ConfigurationStatus -eq 'Failed' })
-foreach ($intent in $failedIntents) { Set-NetIntentRetryState -Name $intent.IntentName -NodeName $env:COMPUTERNAME }
+Set-NetIntentRetryState -Name '<intent name>' -NodeName $env:COMPUTERNAME
 ```
 
-**Changes:** resets the retry state of the failed intents on this machine, so Network ATC applies them again. It doesn't change the intents' settings.
+**Changes:** resets the retry state of that intent on this machine, so Network ATC applies it again. It doesn't change the intent's settings.
 
 #### Step 6: Verify Network ATC
 
-It can take a minute or more. This prints `NETINTENT_OK` when no intent on this machine is `Failed`:
+It can take a minute or more, and an intent can pass through `Validating`, `Retrying`, `Pending` or `Provisioning` on the way. This prints `NETINTENT_OK` only when this machine has at least one intent status row and every row has `ConfigurationStatus` `Success` and `ProvisioningStatus` `Completed`. It prints `NETINTENT_NOT_READY` if a row is in any other state, and `NETINTENT_STATUS_UNKNOWN` if the status can't be read or has no row for this machine. Check that the intent you retried has its own row; if it doesn't, its status is unknown.
 
 ```powershell
-$intentStatus = @(Get-NetIntentStatus | Where-Object { $_.Host -eq $env:COMPUTERNAME })
-$failedIntents = @($intentStatus | Where-Object { $_.ConfigurationStatus -eq 'Failed' })
-if ($failedIntents.Count -gt 0) { 'NETINTENT_FAILED' } else { 'NETINTENT_OK' }
+$intentStatus = $null
+try { $intentStatus = @(Get-NetIntentStatus -ErrorAction Stop | Where-Object { $_.Host -eq $env:COMPUTERNAME }) } catch { $intentStatus = $null }
+if ($null -eq $intentStatus -or $intentStatus.Count -eq 0) { 'NETINTENT_STATUS_UNKNOWN' } elseif (@($intentStatus | Where-Object { "$($_.ConfigurationStatus)" -ne 'Success' -or "$($_.ProvisioningStatus)" -ne 'Completed' }).Count -gt 0) { 'NETINTENT_NOT_READY' } else { 'NETINTENT_OK' }
 $intentStatus | Format-Table IntentName, Host, ConfigurationStatus, ProvisioningStatus, Error, RetryCount -AutoSize
 ```
