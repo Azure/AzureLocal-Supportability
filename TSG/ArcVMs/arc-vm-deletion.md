@@ -50,8 +50,8 @@ It uses Azure CLI, which is installed on Azure Local machines. Sign in first wit
             $vmName = "$($tags.'VM-Name')"
             if (-not $vmName) { $vmName = "$($tags.ResourceName)" }
             $role = Get-ClusterGroup -Name $vmName -ErrorAction SilentlyContinue
-            $roleState = 'not found'
-            if ($role) { $roleState = "$($role.State) on $($role.OwnerNode)" }
+            $roleState = "'$vmName' not found"
+            if ($role) { $roleState = "'$($role.Name)' $($role.State) on $($role.OwnerNode)" }
             $rows += [pscustomobject]@{
                 Name          = "$($tags.ResourceName)"
                 ResourceGroup = "$($tags.ResourceGroup)"
@@ -100,7 +100,7 @@ It uses Azure CLI, which is installed on Azure Local machines. Sign in first wit
 
 | Output | What it means |
 | --- | --- |
-| `ORPHANED_ARC_VM_FOUND: <name> (resource group <rg>, ...)` | The VM runs on the cluster, but its Azure resource doesn't exist. This is the issue this article covers. Note the name and the resource group for the workaround below. |
+| `ORPHANED_ARC_VM_FOUND: <name> (resource group <rg>, ..., cluster role '<role name>' ...)` | The VM runs on the cluster, but its Azure resource doesn't exist. This is the issue this article covers. Note the name, the resource group and the cluster role name for the workaround below. |
 | `NO_ORPHANED_ARC_VMS` | Every Arc VM on the cluster still has its Azure resource. This issue isn't present. |
 | `NO_ARC_VMS_FOUND_ON_CLUSTER` | The cluster runs no Arc VMs, so nothing was checked. |
 | `ORPHAN_CHECK_INCOMPLETE: <reason>` | A query failed or returned nothing, so at least one VM wasn't checked. Fix the reason it gives (for example, sign in to Azure CLI) and run the check again. Don't read this as "no orphans". |
@@ -135,7 +135,7 @@ Microsoft resolved this issue via an emergency fix on February 2nd, 2025. All Ar
 
 The workaround removes the orphaned VM from the cluster for good. Step 2 attaches a new Azure resource to the VM that still runs on the cluster, the same VM and not a copy, and restarts it. Step 3 then deletes that VM. Use it only for a VM that its owner wants removed.
 
-1. **Stop here and confirm.** The VM's owner confirms which VM is to be removed, using the name and resource group the check in [Issue Validation](#issue-validation) printed, and approves its restart and permanent removal. Before you go on, save any data on the VM that is still needed somewhere else, arrange a way to recover it, and schedule a maintenance window for the restart. Done when the owner has approved the removal of that named VM and its data is saved or not needed. If the owner can't confirm, or recovery isn't arranged, stop and contact Microsoft Support.
+1. **Stop here and confirm.** The VM's owner confirms which VM is to be removed, using the name, resource group and cluster role name the check in [Issue Validation](#issue-validation) printed (record all three now; the cluster role name is needed to verify the cleanup), and approves its restart and permanent removal. Before you go on, save any data on the VM that is still needed somewhere else, arrange a way to recover it, and schedule a maintenance window for the restart. Done when the owner has approved the removal of that named VM and its data is saved or not needed. If the owner can't confirm, or recovery isn't arranged, stop and contact Microsoft Support.
 
 1. **Operator action.** In the Azure portal, recreate the Arc VM using the same values as the original orphaned VM for the below parameters. This needs an account that can create Arc VMs in that resource group. Done when the portal shows that the VM was created.
 
@@ -170,16 +170,20 @@ The workaround removes the orphaned VM from the cluster for good. Step 2 attache
 
 ## Verify the workaround
 
-**Stop here and confirm.** Confirm the names of the VMs you deleted in step 3 of the workaround, the ones the owner approved in step 1, and set `$cleanedUp` in the block below to those names. Then, on any machine in the cluster, in Windows PowerShell as an administrator, paste or run the whole block at once. It checks that each VM is gone from the cluster's MOC VM list and from its cluster roles, and changes nothing. Done when it prints `CLEANUP_COMPLETE` for every VM you deleted.
+**Stop here and confirm.** Confirm the VMs you deleted in step 3 of the workaround, the ones the owner approved in step 1, and set `$cleanedUp` in the block below to each VM's name and cluster role name, as you recorded them in step 1 before the delete. Then, on any machine in the cluster, in Windows PowerShell as an administrator, paste or run the whole block at once. It checks that each VM is gone from the cluster's MOC VM list and from its cluster roles, under both names, and changes nothing. Done when it prints `CLEANUP_COMPLETE` for every VM you deleted.
 
 ```powershell
 & {
     $ErrorActionPreference = 'Continue'
-    # The names of the VMs you deleted in step 3 of the workaround, as the check in Issue Validation printed them.
-    $cleanedUp = @('<VM name>')
+    # One entry per VM you deleted in step 3 of the workaround: its name and its cluster role name,
+    # as the check in Issue Validation printed them before the delete.
+    $cleanedUp = @(
+        @{ Name = '<VM name>'; ClusterRole = '<cluster role name>' }
+    )
     $cleanedUp = @($cleanedUp | Where-Object { $_ })
-    if (-not $cleanedUp.Count -or @($cleanedUp | Where-Object { $_ -match '^<.*>$' }).Count) {
-        'CLEANUP_CHECK_INCOMPLETE: set $cleanedUp to the name of each VM you deleted, then run this block again.'
+    $unset = @($cleanedUp | Where-Object { -not "$($_.Name)" -or -not "$($_.ClusterRole)" -or "$($_.Name)" -match '^<.*>$' -or "$($_.ClusterRole)" -match '^<.*>$' })
+    if (-not $cleanedUp.Count -or $unset.Count) {
+        'CLEANUP_CHECK_INCOMPLETE: set $cleanedUp to the name and cluster role name of each VM you deleted, then run this block again.'
         return
     }
     $problems = @()
@@ -218,9 +222,11 @@ The workaround removes the orphaned VM from the cluster for good. Step 2 attache
         foreach ($p in $problems) { "CLEANUP_CHECK_INCOMPLETE: $p" }
         return
     }
-    foreach ($name in $cleanedUp) {
-        $inMoc = @($mocVms | Where-Object { $_.Name -eq $name -or $_.VmName -eq $name })
-        $role = @($roles | Where-Object { $_.Name -eq $name })
+    foreach ($vm in $cleanedUp) {
+        $ids = @(@("$($vm.Name)", "$($vm.ClusterRole)") | Select-Object -Unique)
+        $name = "$($vm.Name) (cluster role '$($vm.ClusterRole)')"
+        $inMoc = @($mocVms | Where-Object { $ids -contains $_.Name -or $ids -contains $_.VmName })
+        $role = @($roles | Where-Object { $ids -contains $_.Name })
         if ($inMoc.Count -or $role.Count) {
             $where = @()
             foreach ($m in $inMoc) { $where += "in MOC group $($m.Group)" }
