@@ -18,7 +18,7 @@
 - [What the validator checks](#what-the-validator-checks)
 - [Symptoms](#symptoms)
 - [Terms](#terms)
-- [Where this failure appears](#where-this-failure-appears)
+- [Confirm the failure and see where it appears](#confirm-the-failure-and-see-where-it-appears)
 - [Collect results from every node](#collect-results-from-every-node)
 - [Classify the failure](#classify-the-failure)
 - [Examples of failing targets](#examples-of-failing-targets)
@@ -192,9 +192,9 @@ result from one node as cluster-wide success.
 | HTTP response | A web-layer status such as 200, 301, 403, 407, or 503. The responding server and final URL determine whether the response came from the required service or an intermediary. |
 | IPS or application firewall | A security control that can block or reset traffic after the network connection is established. |
 
-## Where this failure appears
+## Confirm the failure and see where it appears
 
-### PowerShell on an Azure Local node: shown
+### Run the validator in PowerShell
 
 Run the validator from an elevated PowerShell session:
 
@@ -220,7 +220,7 @@ detail. If the command emits no result at all, do not call the node healthy. Con
 the module is installed, the validator ran, and a fresh log or Event ID 17205 record was
 created.
 
-### Azure portal: shown
+### Check the Azure portal
 
 For an update, open the Azure Local resource, select **Updates**, and review the current
 environment or system health check. For deployment, add node, or upgrade, review the
@@ -230,7 +230,7 @@ The portal can show a persisted health result rather than the result of a target
 that ran seconds ago. Record the health-check timestamp. Use the fresh on-node command,
 event, and component log as the authority while validating a just-applied fix.
 
-### Windows event logs: shown
+### Read Event ID 17205
 
 Environment Checker writes serialized results to the
 `AzStackHciEnvironmentChecker` log as Event ID `17205`. Parse the JSON message and read
@@ -264,7 +264,7 @@ Get-WinEvent -LogName AzStackHciEnvironmentChecker `
 The top-level `Status` is commonly a numeric enum in serialized results. Use
 `AdditionalData.Status` and `AdditionalData.Detail` for the readable result.
 
-### Component and tool log files: shown
+### Read the component and tool log files
 
 Review these files on the node where the validator ran:
 
@@ -278,17 +278,20 @@ Search the log for the exact failed hostname, `FAILURE`, and the diagnostic obje
 after the failure. Preserve the UTC time, node name, requested URI, response URI, server
 header, exception, status code, retry count, latency, and TCP result.
 
-### Surfaces where this validator result is not evident
+### Where this failure appears
 
-- **Cluster logs (`Get-ClusterLog`)**: the external web probe is an Environment Checker
-  result and does not appear as a failover-cluster resource or membership event.
-- **Failover Cluster Manager**: this check does not create a failed clustered role,
-  resource, network, storage object, or node state.
-- **Windows Admin Center on a standalone host**: the specific validator result does not
-  appear there. Use the on-node validator, Event ID 17205, and component logs.
-- **Windows Admin Center in the Azure portal**: the specific validator result does not
-  appear in that experience. Use the Azure Local resource's **Updates** or operation
-  details blade instead.
+The system health check is driven from one machine, the node that owns the **Azure Stack HCI Update Service Cluster Group** role, and the check's event and report files are written only there. `Get-ClusterGroup -Name 'Azure Stack HCI Update Service Cluster Group'` shows the current owner. If the role has moved since the check ran, look on each machine.
+
+| Surface | Status | Evidence |
+| --- | --- | --- |
+| PowerShell on an Azure Local node | shown | On the machine that ran the health check, the Event ID 17205 block above lists each endpoint record with its `Name`, `Target`, `Status` and `Detail`; a target that failed reads `Status` `FAILURE`. After a system health check with a failing target, `Get-SolutionUpdateEnvironment` reports `HealthState` `Failure` with that run's `HealthCheckDate`. |
+| Azure portal | shown | On the cluster's **Updates** tab, the health check results list each failed endpoint record of the newest system health check by its display name, which names the service group, for example **Observability Services** or **1p metrics and logging**, with the status Failed and the record's severity, for example Critical. One unreachable URL can be listed under several groups. A target that passed isn't listed. The tab changes only after the next daily health check or `Invoke-SolutionUpdatePrecheck -SystemHealth`. |
+| Windows event logs | shown | Log `AzStackHciEnvironmentChecker`, provider `AzStackHciEnvironmentChecker/Telemetry`, Event ID 17205, on the machine that ran the health check only. Every check writes Event ID 17205, so filter the JSON message on `"TargetResourceType": "External Endpoint"`, as the block above does: each record's `Name` is the target's service group, for example `Azure_Arc_Urls`, and no record is named `AzStackHci_Connectivity_ExternalConnectivityFailures`. A run logs one record for each service group, target and node tested, with the node in `AdditionalData.Source`. A failure is logged at level Warning with `AdditionalData.Status` `FAILURE`, and a pass at level Information with `SUCCESS`. |
+| Cluster logs (`Get-ClusterLog`) | not-evident | The cluster logs of all machines, generated for a period that included a system health check in which a target failed, have no line naming an endpoint record, `External Endpoint` or `EnvironmentChecker`. The check makes web requests from each node; it doesn't touch a cluster resource, so the cluster service has nothing to record. |
+| Windows Failover Cluster Manager | not-evident | On every machine, during a system health check run in which a target failed, `Microsoft-Windows-FailoverClustering/Operational` has no event naming the check and no warning or error, and the System log has no failover clustering warning or error. All roles and resources, including the **Azure Stack HCI Update Service Cluster Group** role that runs the check, stay online. A check result is not a cluster resource state, so Failover Cluster Manager has nothing to show. |
+| Windows Admin Center (standalone host) | absent | Not characterized. |
+| Windows Admin Center in the Azure portal | absent | Not characterized. |
+| Component / tool log files (on disk) | shown | On the machine that ran the health check, the run's log, `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentChecker_<yyyyMMdd-HHmmss>.log`, has a `[CRITICAL] [Invoke-WebrequestEx] FAILURE:` line for each failed request, naming the node, the URL and the error, followed by the request's diagnostic record. The run's report, `AzStackHciEnvironmentReport_<yyyyMMdd-HHmmss>.json` in the same folder, holds the endpoint records under `Connectivity`, but in a run where a target failed, those records all read `SUCCESS`, so read the log. |
 
 ## Collect results from every node
 
