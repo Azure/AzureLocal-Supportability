@@ -37,16 +37,18 @@ Use this guide on Azure Local 2311.2 or later when you see any of these problems
 
 ## Where these problems appear
 
-| Admin surface | Status | What you see |
+The module reports its results only in PowerShell. Where they appear, and where they don't:
+
+| Surface | Status | Evidence |
 | --- | --- | --- |
-| PowerShell on an Azure Local machine | Shown | `Test-SupportAksArcKnownIssues` lists each test with its status and a message. This is the only place the module reports its results. |
-| Azure portal | Not evident | The module's results don't appear in the portal, and the system health check on the **Updates** page doesn't run these tests, so a passing health check doesn't rule out these problems. You may only see their effects, such as a failed solution update or an Azure Arc resource bridge whose status is **Offline**. |
-| Windows Failover Cluster Manager | Shown | For one test only: `Validate MOC Cloud Agent Running` fails when the `MOC Cloud Agent Service` resource in the MOC cloud agent role isn't **Online**, which Failover Cluster Manager shows under **Roles**. Other test results don't appear there. |
-| Windows event logs | Not evident | The module doesn't write its results to any Windows event log. |
-| Cluster logs (Get-ClusterLog) | Not evident | The module doesn't write its results to the cluster log. |
-| Windows Admin Center (standalone host) | Not evident | Windows Admin Center doesn't run these tests or show their results. The problems don't raise a Health Service fault, so its alerts don't list them. |
-| Windows Admin Center in the Azure portal | Not evident | Windows Admin Center in the Azure portal doesn't run these tests or show their results. The problems don't raise a Health Service fault, so its alerts don't list them. |
-| Component / tool log files (on disk) | Not evident | The module doesn't write a log file. To keep a record, start a transcript as shown in [Support](#support). |
+| PowerShell on an Azure Local node | shown | `Test-SupportAksArcKnownIssues`, run in Windows PowerShell 5.1 on the machine you're signed in to, lists each test with its `TestName`, `Status`, and `Message`. A test that found a problem shows `Failed` or `Error`, for example `Validate Cloud Agent Cluster Affinity Rule` with the message `Cloud Agent-CNO cluster affinity rule is not present.` This is the only place the module reports its results. |
+| Azure portal | not-evident | The cluster's **Updates** page shows the system health check results, and the system health check doesn't run these tests. A system health check started while a test was failing (`Invoke-SolutionUpdatePrecheck -SystemHealth`, read with `Get-SolutionUpdateEnvironment -FullHealthCheckDetails` on every machine) has no result that mentions the failing test. So a passing health check doesn't rule out these problems. You may only see their effects, such as a failed solution update or an Azure Arc resource bridge whose status is **Offline**. |
+| Windows event logs | not-evident | While a test was failing and the test ran, no event in the Environment Checker, Azure Stack, health, update, deployment, failover clustering, Application, System, or PowerShell logs on the machine that ran the test mentions the test or its message. The module doesn't write its results to an event log. |
+| Cluster logs (`Get-ClusterLog`) | not-evident | The cluster log of every machine, for a period that includes a test run while a test was failing, has no line about the test or its message. The module doesn't write its results to the cluster log. |
+| Windows Failover Cluster Manager | shown | For one test only: `Validate MOC Cloud Agent Running` fails with the message `MOC Cloud Agent is not running. Current state: Offline` when the `MOC Cloud Agent Service` resource in the MOC cloud agent role isn't **Online**, which Failover Cluster Manager shows under **Roles**. For other tests, such as a missing cloud agent affinity rule, no role, resource, or machine changes state while the test is failing, and no failover clustering event names the test. |
+| Windows Admin Center (standalone host) | absent | Not characterized. |
+| Windows Admin Center in the Azure portal | absent | Not characterized. |
+| Component / tool log files (on disk) | not-evident | While a test was failing and the test ran, no file written on the machine that ran the test under the Environment Checker and deployment log folders mentions the test or its message. The module doesn't write a log file. To keep a record, start a transcript as shown in [Support](#support). |
 
 ## Prerequisites
 
@@ -466,18 +468,37 @@ After any remediation, run this check. It runs only those two tests and changes 
 
 ### Verify the fix
 
-Run the test again, and list any test that failed:
+Run the test again. The block decides whether the fix is verified: it checks that tests actually ran and that every test passed. It prints one result line first, then the number of tests that ran, then each test that didn't pass:
 
 ```powershell
 . {
-    $results = @(Test-SupportAksArcKnownIssues)
+    $results = @()
+    $stopError = $null
+    try {
+        $results = @(Test-SupportAksArcKnownIssues)
+    } catch {
+        $stopError = $_
+    }
     $failed = @($results | Where-Object { $_.Status -in 'Failed', 'Error' })
-    $failed | Format-List TestName, Status, Message
-    "Tests run: $($results.Count). Failed or error: $($failed.Count)."
+    $warnings = @($results | Where-Object { $_.Status -eq 'Warning' })
+    $notPassed = @($results | Where-Object { $_.Status -ne 'Passed' })
+    $other = @($notPassed | Where-Object { $_.Status -ne 'Warning' })
+    if ($results.Count -eq 0) { 'NO-TESTS-RAN' }
+    elseif ($other.Count -gt 0) { 'FIX-NOT-VERIFIED' }
+    elseif ($warnings.Count -gt 0) { 'WARNINGS-TO-REVIEW' }
+    else { 'FIX-VERIFIED' }
+    "Tests run: $($results.Count). Failed or error: $($failed.Count). Warning: $($warnings.Count)."
+    if ($stopError) { "The test stopped with an error: $($stopError.Exception.Message)" }
+    $notPassed | Format-List TestName, Status, Message | Out-Host
 }
 ```
 
-The fix worked when no test is listed, no error is shown, and the last line shows `Failed or error: 0` with a test count above 0, for example `Tests run: 23. Failed or error: 0.` `Tests run: 0` means an error stopped the run. A `Warning` test isn't listed; handle it as described in the results table. If any test is listed, or an error remains, go back to [Test for issues with remediation](#test-for-issues-with-remediation) once, starting with the check for a solution update. If a test is still listed after that, see [Support](#support).
+What the first line means:
+
+- `FIX-VERIFIED`: tests ran, so the next line shows a count above 0, for example `Tests run: 23. Failed or error: 0. Warning: 0.`, and every test shows `Passed`. The fix worked.
+- `WARNINGS-TO-REVIEW`: tests ran and none failed, but the listed tests show `Warning`. Read the `Message` of each one and handle it as described in the results table in [Test for known issues](#test-for-known-issues). The remediation command doesn't change anything for a warning.
+- `FIX-NOT-VERIFIED`: the listed tests show `Failed`, `Error`, or another status that isn't `Passed` or `Warning`. Go back to [Test for issues with remediation](#test-for-issues-with-remediation) once, starting with the check for a solution update. If a test is still listed after that, see [Support](#support).
+- `NO-TESTS-RAN`: stop. The module returned no test results, so the fix isn't verified, even though the next line shows `Failed or error: 0`. The error printed above the result line, or the line `The test stopped with an error`, says why. Find that error in the results table in [Test for known issues](#test-for-known-issues), for example `Please ensure you are running this script directly on the host and not over remote powershell` or `Critical Test <test name> failed`, and do what that row says. Then run this check again. The fix is verified only when it prints `FIX-VERIFIED`.
 
 
 ## Support
