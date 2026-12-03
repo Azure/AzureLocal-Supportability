@@ -529,21 +529,31 @@ restart it.
 of this section) must tell the retry's attempt apart from older attempts in the
 agent log. Right before you retry with either option, run this block in an
 elevated Windows PowerShell 5.1 session on the node being registered, as the
-same account that will run the check. It prints `ARC42_CHECKPOINT_SAVED` and the
-time it saved.
+same account that will run the check. It prints `ARC42_CHECKPOINT_SAVED` with the
+time and the number of lines in the agent log at that moment; the check counts
+only a command that the agent writes after those lines. The file also keeps the
+time stamp of the log's first line, so the check can tell when the log was
+replaced.
 
 ```powershell
 & {
+    $agentLog = Join-Path $env:ProgramData 'AzureConnectedMachineAgent\Log\azcmagent.log'
     $checkpoint = Join-Path $env:TEMP 'arc42-retry-checkpoint.txt'
+    $lines = @()
+    if (Test-Path -LiteralPath $agentLog -PathType Leaf) {
+        $lines = @(Get-Content -LiteralPath $agentLog -ErrorAction Stop)
+    }
+    $cursor = $lines.Count
+    $firstLine = if ($cursor -gt 0 -and $lines[0] -match '^time="([^"]+)"') { $Matches[1] } else { 'none' }
     $now = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
-    Set-Content -LiteralPath $checkpoint -Value $now -Encoding Ascii -ErrorAction Stop
-    "ARC42_CHECKPOINT_SAVED: $now"
+    Set-Content -LiteralPath $checkpoint -Value @($now, $cursor, $firstLine) -Encoding Ascii -ErrorAction Stop
+    "ARC42_CHECKPOINT_SAVED: $now, agent log line $cursor"
 }
 ```
 
 **Changes:** writes one small file, `arc42-retry-checkpoint.txt`, holding only
-that time, in the `TEMP` folder of the account that runs it, and replaces an
-earlier one. It changes nothing else. The file stays through the cleanup in
+that time, the line count, and the time stamp of the log's first line, in the `TEMP` folder of the account that runs it, and
+replaces an earlier one. It changes nothing else. The file stays through the cleanup in
 step 4 and a restart, so the check can still read it; delete it after the check
 if you want to.
 
@@ -1136,9 +1146,12 @@ option 1 or option 2 above, after saving the checkpoint; for option 2, the
 administrator completes the device code sign-in in a browser, for example on a
 separate workstation. Then run the check below in an elevated Windows PowerShell
 5.1 session on the node being registered, as the account that saved the
-checkpoint. It changes nothing: it reads the checkpoint time and the newest
+checkpoint. It changes nothing: it reads the checkpoint and the newest
 `azcmagent connect` or `azcmagent disconnect` command in the agent log, and it
-looks only at a command logged at or after the checkpoint. It prints
+looks only at a command that the agent wrote after the lines the checkpoint
+counted. If the agent log was replaced since the checkpoint (it is shorter, or
+its first line changed), it uses a command logged in a later second than the
+checkpoint instead. It prints
 `ARC42_REGISTRATION_CONNECTED` when that command is a connect that connected the
 machine to Azure: the agent ends a successful connect with a
 `Machine overview page:` line.
@@ -1147,11 +1160,17 @@ machine to Azure: the agent ends a successful connect with a
 & {
     $agentLog = Join-Path $env:ProgramData 'AzureConnectedMachineAgent\Log\azcmagent.log'
     $checkpoint = Join-Path $env:TEMP 'arc42-retry-checkpoint.txt'
-    $since = $null
+    $saved = @()
     if (Test-Path -LiteralPath $checkpoint -PathType Leaf) {
-        $since = (Get-Content -LiteralPath $checkpoint -TotalCount 1 -ErrorAction Stop) -as [datetime]
+        $saved = @(Get-Content -LiteralPath $checkpoint -TotalCount 3 -ErrorAction Stop)
     }
-    if ($null -eq $since) {
+    $since = $null
+    $cursor = $null
+    if ($saved.Count -eq 3) {
+        $since = $saved[0] -as [datetime]
+        $cursor = $saved[1] -as [int]
+    }
+    if ($null -eq $since -or $null -eq $cursor) {
         'ARC42_NO_CHECKPOINT: save the checkpoint, retry, then run this check again'
         return
     }
@@ -1165,8 +1184,16 @@ machine to Azure: the agent ends a successful connect with a
     }
     $when = $null
     if ($start -ge 0 -and $lines[$start] -match '^time="([^"]+)"') { $when = $Matches[1] -as [datetime] }
-    if ($null -eq $when -or $when -lt $since) {
-        "ARC42_NO_NEW_ATTEMPT: the agent logged no connect or disconnect at or after the checkpoint"
+    $firstLine = if ($lines.Count -gt 0 -and $lines[0] -match '^time="([^"]+)"') { $Matches[1] } else { 'none' }
+    $sameLog = $lines.Count -ge $cursor -and ($cursor -eq 0 -or $firstLine -eq $saved[2])
+    $isNew = $false
+    if ($start -ge 0 -and $sameLog) {
+        $isNew = $start -ge $cursor
+    } elseif ($start -ge 0 -and $null -ne $when) {
+        $isNew = $when -gt $since
+    }
+    if (-not $isNew) {
+        "ARC42_NO_NEW_ATTEMPT: the agent logged no connect or disconnect after the checkpoint"
         return
     }
     $end = $lines.Count - 1
@@ -1200,8 +1227,8 @@ way or has not finished: read the error that the initialization command printed.
 retry stopped before it reached the agent, has not reached it yet, or did not
 run: read the error that the initialization command printed, and do not read an
 older result in the log as this retry's. `ARC42_NO_CHECKPOINT` means the
-checkpoint was not saved, or was saved by another account: save it, retry, and
-run the check again. `ARC42_AGENT_DISCONNECTED` means the agent logged a
+checkpoint was not saved, was saved by another account, or was saved by an
+earlier version of the checkpoint block: save it, retry, and run the check again. `ARC42_AGENT_DISCONNECTED` means the agent logged a
 successful disconnect after the checkpoint (the disconnect's lines include
 `Successfully deleted resource in Azure`), so the machine is not connected;
 `ARC42_DISCONNECT_OUTCOME_UNKNOWN` means a disconnect was attempted after the
@@ -1354,7 +1381,7 @@ with Microsoft support. Also include:
 
 | Date | Summary |
 | --- | --- |
-| 2026-12-03 | A new read-only check under **Which section to follow** reads only the newest connection attempt in `azcmagent.log`, so an older error 42 that a later attempt fixed no longer reads as the current problem. Section 3 now ends with a read-only check after the retry, which prints `ARC42_REGISTRATION_CONNECTED` when the newest connect attempt connected the machine. "Where this failure appears" is now a table of the eight places an administrator might look, with the Windows event logs, cluster logs, and Failover Cluster Manager marked not evident and the two Windows Admin Center entries marked not characterized. |
+| 2026-12-03 | A new read-only check under **Which section to follow** reads only the newest connection attempt in `azcmagent.log`, so an older error 42 that a later attempt fixed no longer reads as the current problem. Section 3 now ends with a read-only check after the retry, which prints `ARC42_REGISTRATION_CONNECTED` when the retry's connect attempt connected the machine; a checkpoint block saved right before the retry lets the check ignore every command already in the agent log, and the check reports a disconnect only when the agent logged that it succeeded. "Where this failure appears" is now a table of the eight places an administrator might look, with the Windows event logs, cluster logs, and Failover Cluster Manager marked not evident and the two Windows Admin Center entries marked not characterized. |
 | 2026-11-25 | Every Azure PowerShell sign-in in section 3 now runs `Disable-AzContextAutosave -Scope Process` first. `-Scope Process` alone does not stop Azure PowerShell from saving a client secret in `keystore.cache` or device code tokens in the shared token cache, and `Disconnect-AzAccount -Scope Process` does not remove them; section 3 now says so, names those locations, notes that a device code sign-in sets `EnableLoginByWam` to `false` for the user, and step 4 explains what to do if a sign-in ran without the command. The `AZURE_CONFIG_DIR` line now uses the system temporary folder, so it also works in PowerShell 7 on Linux and macOS, where `$env:TEMP` is not set. |
 | 2026-11-24 | The section 1 module block and its rollback now install from the repository in `$Repository`, which defaults to the PowerShell Gallery and can name an approved internal repository. Before it changes anything, the module block confirms that the repository is registered and has 4.0.2, when it must be installed, and every version it would remove, so the rollback can restore them; otherwise it stops with `No changes were made`. The rollback confirms the exact version with `Find-Module` and stops with `Nothing was installed` if it is missing. Section 1 lists the PowerShell Gallery download hosts that must be reachable. Section 3 adds a client secret sign-in that prompts with `Get-Credential` instead of placing the secret in script text, and step 4 states what each sign-out removes, clears `$credential`, deletes a certificate file copied only for this procedure, and keeps Azure CLI telemetry from recreating the procedure's profile folder. |
 | 2026-11-24 | Section 3 now skips the temporary **Azure Connected Machine Onboarding** assignment only when the identity's roles together grant every action of that role, not just `Microsoft.HybridCompute/machines/write`; it lists those actions and adds a read-only check that prints `COVERED`, `MISSING`, or `LOOKUP-FAILED`. Every Azure PowerShell sign-in now uses `-Scope Process` in a session used only for this procedure, and the Azure CLI uses a separate profile folder that step 4 removes, so cleanup no longer touches sign-ins saved earlier; step 4 warns against running `Disconnect-AzAccount` without `-Scope Process`. For a 403, the status code table, section 4, and step 4 now say that the fix is the permission, policy, or quota, and that the retry needs a fresh sign-in and token when the earlier one was cleared or is near expiry. |
