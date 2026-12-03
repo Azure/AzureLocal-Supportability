@@ -2,6 +2,8 @@
 
 Update service can be frequently terminated due to exceeding the maximum configured memory limit. If the service is terminated in this way during preparation, preparation may be unable to complete successfully.
 
+**Impact and owner:** while this happens, update preparation can't finish. Running VMs, storage, and the cluster keep running; only the update service is stopped and restarted. The cluster administrator fixes it with an account that can run PowerShell on every machine. No network or hardware change is needed.
+
 # Symptoms
 One symptom observed is that update service is continuously terminated in the middle of every update preparation attempt, while update service is waiting for the health check action plan to complete.
 
@@ -43,6 +45,8 @@ TimeCreated                      Id LevelDisplayName Message
 
 The same events can be viewed in Event Viewer, in the Windows Logs > Application log.
 
+Each event is written on the machine where the update service was running when it was terminated. If the update service cluster group has moved between machines, run the command on each machine.
+
 
 # Cause
 
@@ -54,6 +58,8 @@ There is a bug found in 2509 which is a memory leak in a serializer used by the 
 Health check result files are stored in the `C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\Updates\HealthCheck` directory on the infrastructure volume. Within that directory, there will be a subdirectory named `System` and additional subdirectories containing the names of installed updates like (for example) `Solution11.2508.1001.51` or `SBE4.1.2508.1`. Directories that correspond to updates that are already installed can be cleaned up.
 
 The following command can be used to clean up all the directories. Save this script on one of the cluster nodes and run.
+
+The script uses the default infrastructure volume path. Before you run it, check that `Test-Path "C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\Updates\HealthCheck"` returns `True`. If it returns `False`, don't edit the path; contact Microsoft Support.
 
 ```powershell
 $ErrorActionPreference = "Stop"
@@ -118,6 +124,11 @@ if ($removedHC)
 
 ## Remove failed Update action plan instances
 Delete all failed Update action plans except for the last failed one.
+
+**Changes:** deletes the records of failed update action plan runs, except the newest one. Installed updates, the cluster, and running VMs don't change.
+
+> [!WARNING]
+> Deleted action plan records can't be restored. To see which runs the block deletes, run its first three lines on their own first, then run `$failedUpdates` to list them. Nothing is deleted until the `foreach` loop runs.
 
 ```
 Import-Module ECEClient -DisableNameChecking
@@ -284,4 +295,19 @@ Invoke-Command -ComputerName $nodes -ScriptBlock {
 }
 ```
 
+# Verify the fix
 
+After a mitigation, start update preparation again, from the Azure portal or with `Start-SolutionUpdate`, and note the time you started it. While preparation runs, and again after it finishes, run this read-only block on the machine that owns the `Azure Stack HCI Update Service Cluster Group`.
+
+```powershell
+$last = Get-WinEvent -LogName Application |
+    Where-Object { $_.ProviderName -in @("AzureStack Agent Lifecycle Agent", "ResourceGovernorAgent") -and $_.Message -match "Azure Stack HCI Update Service: Memory Error Limit Reached" } |
+    Select-Object -First 1
+if ($last) { "Newest update service termination: $($last.TimeCreated)" } else { "No update service termination events found." }
+Get-ClusterGroup "Azure Stack HCI Update Service Cluster Group" | Format-Table Name, OwnerNode, State
+Get-SolutionUpdate | Format-Table DisplayName, State
+```
+
+Expected result: no termination events, or a newest termination that is older than the time you started preparation again; the cluster group `Online`; and, once preparation finishes, the update's `State` is `ReadyToInstall`. If the update service cluster group moved to another machine during preparation, run the block on that machine too.
+
+If the newest termination is later than the time you started preparation again, the update service was terminated again. Try the next mitigation in order. If terminations continue after the last-resort step, contact Microsoft Support, and include the output of this block and of the detection command in [Issue Validation](#issue-validation).
