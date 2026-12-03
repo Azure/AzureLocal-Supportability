@@ -74,19 +74,6 @@ if (-not $latest) {
 
 The same record is on the Windows event log as Event ID 17205 in `AzStackHciEnvironmentChecker`, and in the Azure portal on the cluster's **Updates** tab when a pre-update health check fails.
 
-**Where else you'll see this.** The event and the report files below are written only on the machine that ran the health check, so if you're not sure which machine that was, check each one. Where the result appears, and where it doesn't:
-
-| Surface | Status | Evidence |
-| --- | --- | --- |
-| PowerShell on an Azure Local node | shown | The block above prints the check's `Status` and `Detail` from the newest health-check result file. |
-| Azure portal | shown | When a pre-update health check fails on this check, the cluster's **Updates** tab shows the failure, as described above. |
-| Windows event logs | shown | Log `AzStackHciEnvironmentChecker`, provider `AzStackHciEnvironmentChecker/Telemetry`, Event ID 17205: one event each time the check runs. The message is the check's result record in JSON, with `"Name": "AzStackHci_ARBStack_ARBIsLocked"` and the resource ID of the ARB appliance it checked. |
-| Cluster logs (`Get-ClusterLog`) | not-evident | The cluster log of every machine, for a period that includes a health check, has no line about this check. A resource lock is set in Azure, not on a cluster resource. |
-| Windows Failover Cluster Manager | not-evident | While a health check runs, no role, resource or node changes state because of it, and no failover clustering event is logged for it. |
-| Windows Admin Center (standalone host) | absent | Not characterized. |
-| Windows Admin Center in the Azure portal | absent | Not characterized. |
-| Component / tool log files (on disk) | shown | Each health check writes a report pair, `C:\CloudContent\MASLogs\AzStackHciEnvironmentReport_<yyyyMMdd-HHmmss>.json` and `.xml`. The report holds the same result record under `ARBStack`, with its `Status` and `Detail`. |
-
 **Confirm directly against Azure (authoritative).** List the locks on the ARB appliance. First find the appliance, then list its locks:
 
 ```powershell
@@ -98,6 +85,21 @@ az lock list --resource "<arbName>" --resource-type "Microsoft.ResourceConnector
 ```
 
 Any rows returned are the locks that trip this check. No rows means the ARB is not locked.
+
+#### Where this failure appears
+
+The system health check is driven from one machine, the node that owns the **Azure Stack HCI Update Service Cluster Group** role, and the check's event and report files are written only there. `Get-ClusterGroup -Name 'Azure Stack HCI Update Service Cluster Group'` shows the current owner. If the role has moved since the check ran, look on each machine.
+
+| Surface | Status | Evidence |
+| --- | --- | --- |
+| PowerShell on an Azure Local node | shown | The step 1 block prints the check's `Status` and `Detail` from the newest system health check result file, `Updates\HealthCheck\System\HealthCheckResult.EnvironmentChecker.<timestamp>.json` on the infrastructure share. The Update service writes that file only for the daily system health check and `Invoke-SolutionUpdatePrecheck -SystemHealth`. A run that fails still writes it if it reached the Environment Checker step (after a validator exception it holds only the exception records), and only the newest few runs are kept. A pre-update health check for a specific update writes to `Updates\HealthCheck\<update name>\` instead, and a standalone Environment Checker run writes no file. Not every run includes every check, so the newest file may have no record for this one. If there is no file, or no record for the check, use Event ID 17205 on the machine that ran the check. |
+| Azure portal | shown | On the cluster's **Updates** tab, the health check results list each check that failed in the newest system health check, by its display name, here **ARB should not be Locked**, with the status Failed and the check's severity (Informational). A check that passed isn't listed. The tab changes only after the next daily health check or `Invoke-SolutionUpdatePrecheck -SystemHealth`. |
+| Windows event logs | shown | Log `AzStackHciEnvironmentChecker`, provider `AzStackHciEnvironmentChecker/Telemetry`, Event ID 17205, on the machine that ran the health check only. Every check writes Event ID 17205, so filter the JSON message on `"Name": "AzStackHci_ARBStack_ARBIsLocked"`. A failure is logged at level Warning with `AdditionalData.Status` `FAILURE`, and a pass at level Information with `SUCCESS`. |
+| Cluster logs (`Get-ClusterLog`) | not-evident | The cluster logs of all machines, generated for a period that included a system health check, have no line naming the check, `EnvironmentChecker` or the ARB. A resource lock is set in Azure, not on a cluster resource, so the cluster service never sees it. |
+| Windows Failover Cluster Manager | not-evident | On every machine, during a system health check run, `Microsoft-Windows-FailoverClustering/Operational` has no event naming the check and no warning or error, and the System log has no failover clustering warning or error. All roles and resources, including the **Azure Stack HCI Update Service Cluster Group** role that runs the check, stay online. A check result is not a cluster resource state, so Failover Cluster Manager has nothing to show. |
+| Windows Admin Center (standalone host) | absent | Not characterized. |
+| Windows Admin Center in the Azure portal | absent | Not characterized. |
+| Component / tool log files (on disk) | shown | On the machine that ran the health check, each run writes a report pair, `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentReport_<yyyyMMdd-HHmmss>.json` and `.xml`. The JSON holds the check's record under `ARBStack`, with `Name` `AzStackHci_ARBStack_ARBIsLocked`, its `Status` and `AdditionalData.Detail`. The run's log on the same machine, `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentChecker_<yyyyMMdd-HHmmss>.log`, has lines tagged `[Test-ARBIsNotLocked]` for the validator's steps (signing in to Azure with the managed identity, then looking for locks), but not the result. |
 
 ### 2. What it looks like: example failure signatures
 
