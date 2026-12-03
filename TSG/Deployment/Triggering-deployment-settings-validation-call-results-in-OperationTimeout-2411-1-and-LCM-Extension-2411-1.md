@@ -48,27 +48,42 @@ if ($dateformat.sShortDate -ne "M/d/yyyy" -or $dateFormat.sLongDate -ne "dddd, M
 
 ### Check the LCM extension version on each node
 
-The LCM (lifecycle manager) extension is the Azure Arc extension **AzureEdgeLifecycleManager**, which sets up the LCM Controller service on each node. The fix for this issue is LCM Extension version 30.2411.2.789 or later, and the workaround in this article is only for version 30.2411.1.760. On each node, run this check. It changes nothing.
+The LCM (lifecycle manager) extension is the Azure Arc extension **AzureEdgeLifecycleManager**, which sets up the LCM Controller service on each node. The fix for this issue is LCM Extension version 30.2411.2.789 or later, and the workaround in this article is only for version 30.2411.1.760. On each node, run this check. It changes nothing. It reads the version that the Azure Arc extension service reports as active, and whether its last enable succeeded, from the extension's own state and status files, not from the downloaded package folders.
 
 ```powershell
 & {
-    $folder = 'C:\Packages\Plugins\Microsoft.AzureStack.Orchestration.LcmController'
-    $versions = @(Get-ChildItem -LiteralPath $folder -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.Name -as [version] } | Where-Object { $_ } | Sort-Object -Descending)
-    if ($versions.Count -eq 0) { 'LCM_EXTENSION_NOT_FOUND' }
-    elseif ($versions[0] -ge [version]'30.2411.2.789') { "LCM_EXTENSION_FIXED $($versions[0])" }
-    elseif ($versions[0] -eq [version]'30.2411.1.760') { "LCM_EXTENSION_AFFECTED $($versions[0])" }
-    else { "LCM_EXTENSION_OTHER $($versions[0])" }
+    $root = 'C:\Packages\Plugins\Microsoft.AzureStack.Orchestration.LcmController'
+    $stateFile = 'C:\ProgramData\GuestConfig\extension_logs\Microsoft.AzureStack.Orchestration.LcmController\state.json'
+    $state = $null
+    try { $state = Get-Content -LiteralPath $stateFile -Raw -ErrorAction Stop | ConvertFrom-Json } catch { }
+    if (-not $state) {
+        if (Test-Path -LiteralPath $root) { 'LCM_EXTENSION_UNKNOWN: the extension state file could not be read' } else { 'LCM_EXTENSION_NOT_FOUND' }
+        return
+    }
+    $version = "$($state.ExtensionVersion)" -as [version]
+    $status = ''
+    $latest = Get-ChildItem -LiteralPath (Join-Path $root "$($state.ExtensionVersion)\status") -Filter '*.status' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($latest) { try { $status = "$((Get-Content -LiteralPath $latest.FullName -Raw | ConvertFrom-Json)[0].status.status)" } catch { } }
+    $detail = "version $($state.ExtensionVersion), state $($state.ExtensionState), handler status '$status'"
+    if (-not $version) { "LCM_EXTENSION_UNKNOWN: $detail" }
+    elseif ($version -eq [version]'30.2411.1.760') { "LCM_EXTENSION_AFFECTED: $detail" }
+    elseif ($state.SequenceNumberStarted -ne $state.SequenceNumberFinished -or $status -eq 'transitioning') { "LCM_EXTENSION_IN_PROGRESS: $detail" }
+    elseif ($version -ge [version]'30.2411.2.789' -and "$($state.ExtensionState)" -eq 'ENABLED' -and -not $state.ErrorMsg -and $status -eq 'success') { "LCM_EXTENSION_FIXED: $detail" }
+    elseif ($version -lt [version]'30.2411.1.760') { "LCM_EXTENSION_OTHER: $detail" }
+    else { "LCM_EXTENSION_UNKNOWN: $detail" }
 }
 ```
 
 | Result | Meaning | Next step |
 | --- | --- | --- |
-| `LCM_EXTENSION_FIXED` | The node has the fix. | The registry workaround is not needed on this node. If validation still times out, follow [Mitigation](#mitigation) Option 1 from its step 1. |
+| `LCM_EXTENSION_FIXED` | The active extension is 30.2411.2.789 or later and was enabled successfully. | The registry workaround is not needed on this node. If validation still times out, follow [Mitigation](#mitigation) Option 1 from its step 1. |
 | `LCM_EXTENSION_AFFECTED` | The node has the version with this issue. | Follow [Mitigation](#mitigation) Option 1. Use Option 2 only if you can't update the extension yet. |
-| `LCM_EXTENSION_OTHER` | Another version. | For a version before 30.2411.1.760, see the [2411.0 article](https://github.com/Azure/AzureLocal-Supportability/blob/main/TSG/Deployment/Triggering-deployment-settings-validation-call-results-in-OperationTimeout-2411-0.md). Otherwise, update the extension as in [Mitigation](#mitigation) Option 1. |
+| `LCM_EXTENSION_IN_PROGRESS` | An install, update or enable of the extension has not finished. | Wait a few minutes and run the check again. Don't clean up or undo anything until it prints `LCM_EXTENSION_FIXED` or `LCM_EXTENSION_AFFECTED`. |
+| `LCM_EXTENSION_UNKNOWN` | The check could not tell which version is active or whether it was enabled successfully. The rest of the line shows what it read. | Check **AzureEdgeLifecycleManager** on the node's **Extensions** page in the Azure portal: its version and status. Treat the node as not fixed until the portal shows version 30.2411.2.789 or later with status **Succeeded**. |
+| `LCM_EXTENSION_OTHER` | An active version older than 30.2411.1.760. | For a version before 30.2411.1.760, see the [2411.0 article](https://github.com/Azure/AzureLocal-Supportability/blob/main/TSG/Deployment/Triggering-deployment-settings-validation-call-results-in-OperationTimeout-2411-0.md). Otherwise, update the extension as in [Mitigation](#mitigation) Option 1. |
 | `LCM_EXTENSION_NOT_FOUND` | The LCM extension is not installed on this node yet. | This article does not apply until the extension is installed. |
 
-The Azure portal shows the same version for **AzureEdgeLifecycleManager** on the node's **Extensions** page under **Azure Arc** > **Machines**.
+The Azure portal shows the same version and its status for **AzureEdgeLifecycleManager** on the node's **Extensions** page under **Azure Arc** > **Machines**.
 
 # Cause
 Nodes are not set with Culture/Language settings matching en-US / English (United States) resulting in the DateTime format not being recognized. This issue is a regression in LCM Extension version 30.2411.1.760, which includes the fix for the previous (from 2411.0 release) issue, but now results in this new issue. It is fixed in LCM Extension version 30.2411.2.789 (see the update at the top of this article). On a node that still has version 30.2411.1.760, use the workaround/mitigation steps below.
@@ -83,12 +98,25 @@ Use Option 1 whenever you can. Option 2 is only a workaround for a node that sti
 
 ```powershell
 & {
-    $folder = 'C:\Packages\Plugins\Microsoft.AzureStack.Orchestration.LcmController'
-    $versions = @(Get-ChildItem -LiteralPath $folder -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.Name -as [version] } | Where-Object { $_ } | Sort-Object -Descending)
-    if ($versions.Count -eq 0) { 'LCM_EXTENSION_NOT_FOUND' }
-    elseif ($versions[0] -ge [version]'30.2411.2.789') { "LCM_EXTENSION_FIXED $($versions[0])" }
-    elseif ($versions[0] -eq [version]'30.2411.1.760') { "LCM_EXTENSION_AFFECTED $($versions[0])" }
-    else { "LCM_EXTENSION_OTHER $($versions[0])" }
+    $root = 'C:\Packages\Plugins\Microsoft.AzureStack.Orchestration.LcmController'
+    $stateFile = 'C:\ProgramData\GuestConfig\extension_logs\Microsoft.AzureStack.Orchestration.LcmController\state.json'
+    $state = $null
+    try { $state = Get-Content -LiteralPath $stateFile -Raw -ErrorAction Stop | ConvertFrom-Json } catch { }
+    if (-not $state) {
+        if (Test-Path -LiteralPath $root) { 'LCM_EXTENSION_UNKNOWN: the extension state file could not be read' } else { 'LCM_EXTENSION_NOT_FOUND' }
+        return
+    }
+    $version = "$($state.ExtensionVersion)" -as [version]
+    $status = ''
+    $latest = Get-ChildItem -LiteralPath (Join-Path $root "$($state.ExtensionVersion)\status") -Filter '*.status' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($latest) { try { $status = "$((Get-Content -LiteralPath $latest.FullName -Raw | ConvertFrom-Json)[0].status.status)" } catch { } }
+    $detail = "version $($state.ExtensionVersion), state $($state.ExtensionState), handler status '$status'"
+    if (-not $version) { "LCM_EXTENSION_UNKNOWN: $detail" }
+    elseif ($version -eq [version]'30.2411.1.760') { "LCM_EXTENSION_AFFECTED: $detail" }
+    elseif ($state.SequenceNumberStarted -ne $state.SequenceNumberFinished -or $status -eq 'transitioning') { "LCM_EXTENSION_IN_PROGRESS: $detail" }
+    elseif ($version -ge [version]'30.2411.2.789' -and "$($state.ExtensionState)" -eq 'ENABLED' -and -not $state.ErrorMsg -and $status -eq 'success') { "LCM_EXTENSION_FIXED: $detail" }
+    elseif ($version -lt [version]'30.2411.1.760') { "LCM_EXTENSION_OTHER: $detail" }
+    else { "LCM_EXTENSION_UNKNOWN: $detail" }
 }
 ```
 
@@ -126,13 +154,36 @@ Get-Service LcmController | Restart-Service
 
 Once a node has LCM Extension 30.2411.2.789 or later, the workaround is no longer needed there. The US formats can safely stay: they are the formats that a node deployed in English uses, and they change only how the System account formats dates.
 
-**Stop here and confirm.** The administrator decides whether to keep the US formats or to restore the values recorded in Option 2, step 1. Restore them only on a node where the version check prints `LCM_EXTENSION_FIXED`; on a node with 30.2411.1.760, validation times out again. To restore them, replace the placeholders in the commands below with the recorded values. Done when the command in Option 2, step 1, run again, prints the recorded values.
+The restore restarts the LCM Controller service, which runs deployment and lifecycle operations such as updates and adding a node, so restore only when none is running or about to start, and plan it like other management maintenance. First run this check. It changes nothing.
+
+```powershell
+& {
+    try {
+        $running = @(Get-SolutionUpdate -ErrorAction Stop | Where-Object { "$($_.State)" -match '^(Downloading|Preparing|HealthChecking|Installing)' })
+        if ($running.Count -gt 0) { 'UPDATE_RUNNING'; $running | ForEach-Object { "$($_.Version): $($_.State)" } } else { 'NO_UPDATE_RUNNING' }
+    } catch {
+        'UPDATE_STATE_UNKNOWN: ' + $_.Exception.Message
+    }
+}
+```
+
+`NO_UPDATE_RUNNING` means no update is in progress. `UPDATE_RUNNING` means an update is in progress: wait until it finishes. `UPDATE_STATE_UNKNOWN` means the check could not read the update state, for example because the instance is not deployed yet; then rely on the **Deployments** page in the Azure portal.
 
 **Changes:** sets the System account's short and long date formats back to the values that you recorded, and restarts the LCM Controller service. It does not change any other setting.
 
+**Plan for:** a time when no deployment, update or other lifecycle operation is running or scheduled; the restart interrupts an operation that is running.
+
+**Stop here and confirm.** The administrator decides whether to keep the US formats or to restore the values recorded in Option 2, step 1. Restore them only on a node where the version check prints `LCM_EXTENSION_FIXED` (on a node with 30.2411.1.760, validation times out again), only after the check above printed `NO_UPDATE_RUNNING`, and only when the instance's **Deployments** page shows no deployment in progress. To restore them, paste each recorded value on its own line between `@'` and `'@` in the commands below, exactly as the record step printed it; this form keeps apostrophes as they are, for example in `d 'de' MMMM 'de' yyyy`. Done when the command in Option 2, step 1, run again, prints the recorded values.
+
 ```powershell
-Set-ItemProperty -Path "Registry::HKEY_USERS\S-1-5-18\Control Panel\International\" -Name sShortDate -Value '<recorded sShortDate>'
-Set-ItemProperty -Path "Registry::HKEY_USERS\S-1-5-18\Control Panel\International\" -Name sLongDate -Value '<recorded sLongDate>'
+$recordedShortDate = @'
+<recorded sShortDate>
+'@
+$recordedLongDate = @'
+<recorded sLongDate>
+'@
+Set-ItemProperty -Path "Registry::HKEY_USERS\S-1-5-18\Control Panel\International\" -Name sShortDate -Value $recordedShortDate
+Set-ItemProperty -Path "Registry::HKEY_USERS\S-1-5-18\Control Panel\International\" -Name sLongDate -Value $recordedLongDate
 Get-Service LcmController | Restart-Service
 ```
 
