@@ -150,7 +150,7 @@ The check only opens a TCP connection. It doesn't send HTTP or HTTPS requests, a
 | Windows Failover Cluster Manager | not-evident | Scope checked: during and after a failed run, no cluster group or resource changed state, and the FailoverClustering logs had no warning or error. The check isn't a cluster role, resource, or node state. |
 | Windows Admin Center (standalone host) | absent | Not characterized. |
 | Windows Admin Center in the Azure portal | absent | Not characterized. |
-| Component / tool log files (on disk) | shown | When you run the validator yourself, it writes `AzStackHciEnvironmentReport.json` and `AzStackHciEnvironmentReport.xml` to `$HOME\.AzStackHci` for the account that ran it, or to the folder you pass in `-OutputPath`. The report lists `AzStackHci_MOCStack_Network_Port` for each node with its status and the detail `MOCStack mandatory network port is currently disabled.` `AzStackHciEnvironmentChecker.log` in the same folder records the run. |
+| Component / tool log files (on disk) | shown | When you run the validator yourself, it writes `AzStackHciEnvironmentReport.json` and `AzStackHciEnvironmentReport.xml` to `$HOME\.AzStackHci` for the account that ran it, or to the folder you pass in `-OutputPath`. The report lists `AzStackHci_MOCStack_Network_Port` for each node with its status and the detail `MOCStack mandatory network port is currently disabled.` `AzStackHciEnvironmentChecker.log` in the same folder records the run. During deployment, the validation task writes its log to `C:\CloudDeployment\Logs\EnvironmentValidatorFull.*.log` on the machine that ran the validation; that log is where the original deployment validation run is recorded when no one reran the validator by hand. |
 
 ## Troubleshooting
 
