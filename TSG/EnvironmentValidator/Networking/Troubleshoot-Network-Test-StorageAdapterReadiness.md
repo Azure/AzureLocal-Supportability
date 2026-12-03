@@ -80,9 +80,9 @@ The IP requirements depend on the storage addressing mode:
 | --- | --- |
 | Automatic storage IP | Before Network ATC configures the adapter, it must have no Manual or DHCP IPv4 addresses. DHCP must be disabled. |
 | Customized storage IP, deployment | The deployment inputs must specify the node, adapter, IPv4 address and subnet mask. The IP does **not** have to be configured on the adapter before validation; the deployment process configures it. An adapter with no preconfigured IP is allowed when the node's customized IP entry is present. |
-| Customized storage IP, Add Node, new node not listed in the existing storage IP configuration | Each storage adapter on the new node must have exactly one Manual IPv4 address, in an existing storage subnet for that adapter, without duplicating an existing node's storage IP. Zero IPs, DHCP, multiple IPs, an address outside those subnets or a duplicate address fail validation. |
+| Customized storage IP, Add Node, new node not listed in the existing storage IP configuration | Each storage adapter on the new node must have exactly one Manual IPv4 address in `Preferred` state, without duplicating a configured existing-node IP or another new node's IP for the same storage adapter. Zero IPs, DHCP, multiple IPs, a state other than `Preferred`, or a duplicate address fail validation. |
 
-Use the approved storage network plan to identify the addressing mode, adapter names, IP addresses, subnet masks and VLAN IDs. A switchless layout can have more than one subnet for the same adapter name across existing nodes. Match the planned link and VLAN; don't choose an arbitrary address just because it falls within one of those subnets.
+Use the approved storage network plan to identify the addressing mode, adapter names, IP addresses, subnet masks and VLAN IDs. In a switchless layout, the same adapter name can use different subnets on different nodes. This check doesn't compare the new node's subnet or prefix length with existing-node configuration. Configure the IP and prefix for the intended link and VLAN according to the approved plan; passing this check doesn't establish that those settings provide storage connectivity.
 
 ## Where this failure appears
 
@@ -213,7 +213,13 @@ When you have fixed every failing result, run the validation again from where yo
 Use this section when validation reports a failure like:
 
 ```text
-Node [<node>] adapter [<adapter>] has no StorageAdapterIPInfo entry. AddNode with customized storage IPs requires exactly one Manual IPv4 address in an existing storage subnet for this adapter, without duplicating an existing node's IP.
+Node [<node>] adapter [<adapter>] has no StorageAdapterIPInfo entry. AddNode with customized storage IPs requires exactly one Manual IPv4 address in Preferred state without duplicating an existing node's IP for this adapter.
+```
+
+For conflicting addresses on multiple new nodes, the result can instead report:
+
+```text
+Duplicate IPv4 address [<ip>] is configured on nodes [<node-1>, <node-2>] for storage adapter [<adapter>] (expected VLAN [<vlan>]). Assign a unique storage IPv4 address to each node.
 ```
 
 The existing storage IP configuration doesn't need to list the new node for this check to validate its preconfigured address. Don't add a node entry to internal configuration files just to bypass this message.
@@ -230,16 +236,16 @@ Get-NetIPInterface -InterfaceAlias $adapterName -AddressFamily IPv4 -ErrorAction
     Format-Table InterfaceAlias, Dhcp
 ```
 
-Expected result: exactly one IPv4 address with `PrefixOrigin` = `Manual`, the prefix length from the approved storage network plan, and DHCP disabled. No rows from the first command mean no Manual or DHCP IPv4 address is configured; that doesn't satisfy the customized-IP requirement.
+Expected result: exactly one IPv4 address with `PrefixOrigin` = `Manual` and `AddressState` = `Preferred`, the IP and prefix length from the approved storage network plan, and DHCP disabled. No rows from the first command mean no Manual or DHCP IPv4 address is configured; that doesn't satisfy the customized-IP requirement. A state of `Duplicate`, `Tentative`, `Invalid` or `Deprecated` also doesn't satisfy the readiness check.
 
-Compare the IP address with `existing subnets` in the failure's `AdditionalData.Detail` and the approved storage network plan. If necessary, inspect the corresponding adapter on **each existing node**, without changing it:
+Review `AdditionalData.Detail` for the observed IP, prefix and address state, or for the duplicate IP and conflicting node names. Compare address ownership with the approved allocation records. If necessary, inspect the corresponding adapter on **each existing node and each other node being added**, without changing it:
 
 ```powershell
 Get-NetIPAddress -InterfaceAlias "<storage-adapter>" -AddressFamily IPv4 -ErrorAction Stop |
-    Format-Table InterfaceAlias, IPAddress, PrefixLength, PrefixOrigin
+    Format-Table InterfaceAlias, IPAddress, PrefixLength, PrefixOrigin, AddressState
 ```
 
-Replace `<storage-adapter>` with the adapter name in the storage intent. Use each address together with its prefix length to identify its subnet. The new address must be in a subnet for that same adapter and must not be assigned to an existing node. A missing ping response is not proof that an address is unused. Confirm availability with the network administrator or the authoritative IP allocation records.
+Replace `<storage-adapter>` with the corresponding adapter name in the storage intent. Duplicate comparisons between new nodes are scoped to the same storage adapter name/network definition, not to all adapters across isolated storage networks. For that adapter, the new address must not duplicate a configured existing-node IP or an address on another new node. A missing ping response is not proof that an address is unused. Confirm availability with the network administrator or the authoritative IP allocation records. Don't infer the intended subnet or prefix from an adapter name alone in a switchless layout.
 
 If a command fails, or the addressing mode, subnet or address ownership is uncertain, stop and involve the network administrator or Microsoft Support before changing anything.
 
@@ -250,8 +256,9 @@ If a command fails, or the addressing mode, subnet or address ownership is uncer
 | No Manual IPv4 address | Configure one unused static IPv4 address and its prefix length from the approved storage network plan. |
 | A DHCP address | Disable IPv4 DHCP and configure the approved static address. |
 | More than one Manual or DHCP IPv4 address | Keep the one approved static address, remove only the extra IPv4 addresses, and disable IPv4 DHCP. |
-| An address outside the adapter's existing storage subnets | Replace it with an unused address in the planned subnet for that adapter and link. |
-| An address already assigned to an existing node | Allocate a different unused address to the new node. Don't change the existing node's address. |
+| `AddressState` is `Duplicate`, or the address conflicts with a configured existing-node IP or another new node's IP for the same storage adapter | Allocate a different unused address to the affected new node. Resolve every conflicting new-node result; don't change an existing node's address. |
+| `AddressState` is `Tentative` | Allow address initialization to complete, then repeat the diagnostics. If it doesn't become `Preferred`, stop and involve the network administrator or Microsoft Support. |
+| `AddressState` is `Invalid`, `Deprecated`, or unknown | Verify the new node's static IP configuration against the approved plan and correct it through the approved provisioning procedure. Stop if the address doesn't become `Preferred`. |
 
 **Changes:** adjusts IPv4 addressing only on the new node's unprovisioned storage adapter. Don't set a default gateway on it, change a management adapter, or change any existing cluster member.
 
@@ -262,7 +269,7 @@ If a command fails, or the addressing mode, subnet or address ownership is uncer
 
 If connectivity is unexpectedly affected, use console access to restore only the settings changed on the new node, using the recorded values and the same provisioning procedure. Don't retry Add Node until the network administrator has confirmed that the restored or corrected address won't conflict with the running cluster.
 
-Run the diagnostic commands again for every storage adapter on the new node. Expected result: one approved Manual IPv4 address on each adapter, no DHCP address or extra Manual address, and no existing-node IP conflict. Resume the failed Add Node operation using the workflow in [Add a node to Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/manage/add-server). Confirm that this test passes in the new validation output. If it still fails, collect the current result and the IP configuration and contact Microsoft Support; don't remove the required static IP as a workaround.
+Run the diagnostic commands again for every storage adapter on every node being added. Expected result: one approved Manual IPv4 address in `Preferred` state on each adapter, no DHCP address or extra Manual address, and no conflict with configured existing-node IPs or other new-node IPs for that same storage adapter. Resume the failed Add Node operation using the workflow in [Add a node to Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/manage/add-server). Confirm that this test passes in the new validation output. If it still fails, collect the current result and the IP configuration and contact Microsoft Support; don't remove the required static IP as a workaround.
 
 ### Customized storage IP: missing deployment configuration
 
@@ -295,7 +302,7 @@ For **2610**, if the planned addresses are correct, use the temporary workaround
 Use this workaround only for **2610 Add Node with customized storage adapter IPs** when the operation fails with the null `IPAddress` exception above. Don't use it for initial deployment, automatic storage IP addressing, or an actionable configuration failure.
 
 > [!WARNING]
-> This temporarily skips the entire storage adapter readiness check, not just the missing-IP lookup. Before proceeding, manually confirm the new node's storage adapter names, Up status, exactly one approved Manual IPv4 per adapter, subnet membership, unique IPs, expected VLAN IDs and absence of a default gateway. Keep the existing nodes' storage configuration unchanged.
+> This temporarily skips the entire storage adapter readiness check, not just the missing-IP lookup. Before proceeding, manually confirm the new node's storage adapter names, Up status, exactly one approved Manual IPv4 in `Preferred` state per adapter, IPs and prefixes from the approved plan, no IP conflicts within each storage network (including other nodes being added), expected VLAN IDs and absence of a default gateway. Keep the existing nodes' storage configuration unchanged.
 
 1. On the node running Environment Validator for the failed Add-Server operation, open an elevated PowerShell window. Don't apply the exclusion only on the new node unless validation runs there. Confirm that the operation uses the installed Environment Checker modules on this node. If you can't identify the validation node or module, stop and contact Microsoft Support.
 
