@@ -57,7 +57,7 @@ Get-NetAdapter -Physical | Where-Object { $_.NdisMedium -eq 0 -and $_.Status -eq
 
 ### Where this failure appears
 
-The event and the report files below are written only on the machine that ran the validator, so check each machine that reported the failure.
+The event and the report files below are written only on the machine that ran the validator. During deployment and add node, that's the machine running the deployment, even when the failing machine named in the record is another one. For a run you start yourself, it's the machine you ran it on.
 
 | Surface | Status | Evidence |
 | --- | --- | --- |
@@ -68,7 +68,7 @@ The event and the report files below are written only on the machine that ran th
 | Windows Failover Cluster Manager | not-evident | While the check fails, no role, resource or node changes state because of it, and no failover clustering warning or error is logged. If all the physical adapters of a machine that's already in a cluster go down, the other machines log Event ID 1135, the machine leaves the cluster and its roles move to other machines. That's the outage itself, not this check. One adapter going down while another stays Up doesn't remove the machine. |
 | Windows Admin Center (standalone host) | absent | Not characterized. |
 | Windows Admin Center in the Azure portal | absent | Not characterized. |
-| Component / tool log files (on disk) | shown | Each run of the validator writes `AzStackHciEnvironmentReport.json` and `AzStackHciEnvironmentReport.xml` on the machine that ran it: a run you start yourself writes them under `$env:USERPROFILE\.AzStackHci` of your account, and deployment and add-node runs write them under `$env:LocalRootFolderPath\MASLogs` as `AzStackHciEnvironmentReport*.json`. A later run renames the previous copy with a date suffix, so open the newest file that holds the record. The report holds the same result record under `Hardware`, with `"Name": "AzStackHci_Hardware_Test_NetAdapter"`. |
+| Component / tool log files (on disk) | shown | Each run of the validator writes `AzStackHciEnvironmentReport.json` and `AzStackHciEnvironmentReport.xml` on the machine that ran it: a run you start yourself writes them under `$env:USERPROFILE\.AzStackHci` of your account, and deployment and add-node runs write them under `$env:LocalRootFolderPath\MASLogs`, with the same two names. Copies there with a date in the name are earlier reports that another operation renamed before its own run; they can still hold an earlier run's results, including this check's record, so check them by content and time. A later run (one you start yourself, a deployment or add-node retry, or on a deployed cluster the pre-update health check) replaces the `Hardware` results in these files, so copy the file before you run the validation again. The report holds the same result record under `Hardware`, with `"Name": "AzStackHci_Hardware_Test_NetAdapter"`. |
 
 ## Cause
 
@@ -163,7 +163,7 @@ Resume-ClusterNode -Name $env:COMPUTERNAME
 
 In any other case, including `CLUSTER_NODE_STATE_UNKNOWN`, escalate to the cluster administrator with the check's output.
 
-When it prints `NETADAPTER_UP` on every machine (and `CLUSTER_NODE_UP` on every machine that's in a cluster), run the validation again. On a machine that's already deployed, also do step 5.
+When it prints `NETADAPTER_UP` on every machine (and `CLUSTER_NODE_UP` on every machine that's in a cluster), run the validation again. That run replaces the `Hardware` results in the report files, so if you need the failing record, copy `AzStackHciEnvironmentReport.json` first. On a machine that's already deployed, also do step 5.
 
 #### Step 5: On a deployed machine, check Network ATC
 
