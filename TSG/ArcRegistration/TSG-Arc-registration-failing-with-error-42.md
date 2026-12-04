@@ -27,6 +27,72 @@ Registering an Azure Local machine with Azure Arc (`Invoke-AzStackHciArcInitiali
 **Severity:** High. New-node registration blocks deployment or adding that node.
 This error alone does not establish an outage on existing nodes.
 
+**At a glance**
+
+- **Impact:** the machine being registered cannot be connected to Azure Arc, so
+  deployment, or adding that machine to an instance, stops. Machines that are
+  already registered, and the workloads on them, are not affected, and the fix
+  needs no workload downtime.
+- **Who acts:** the node administrator, with a token from an identity that
+  holds the registration roles. The subscription owner is also needed in two
+  cases. When the token comes from the managed identity of another registered
+  machine (section 3, option 1, step 1), which can apply to the common 401 case,
+  the owner checks that identity's roles and, if needed, creates the temporary
+  **Azure Connected Machine Onboarding** assignment and removes it after the
+  retry. For a 403, policy, or quota failure (cause 4), the owner makes the role,
+  provider, or policy change.
+- **What it involves:** no hardware or firmware action. The checks take seconds;
+  the retried initialization can install an update and restart the machine
+  being registered.
+
+**Most common case: status 401 on a current image**
+
+1. Run the block under [Which section to follow](#which-section-to-follow).
+   Continue only if it prints `ARC42_LATEST_STATUS_401`; for any other result,
+   follow the row it names.
+2. Run the module block in [section 1](#1-azaccounts-version-on-the-system-is-incorrect).
+   Continue only if it prints `ARC42-MODULE-GATE: KEEP-MODULES`; otherwise follow
+   section 1.
+3. Get a plain-text ARM token with
+   [section 3](#3-arm-access-token-is-passed-incorrectly), option 1, steps 1 and
+   2, or use device code sign-in (option 2). With another machine's managed
+   identity, the subscription owner checks its role first and, if step 1 creates
+   an assignment, removes it after the retry.
+4. Run the checkpoint block at the start of section 3's resolution, retry the
+   initialization with the token (section 3, step 3), then clear the token and
+   sign out (step 4).
+5. Run the check at the end of section 3. You're done when it prints
+   `ARC42_REGISTRATION_CONNECTED`.
+
+**Terms used in this article**
+
+- **Image recipe:** the file `%SystemRoot%\System32\AzureLocalImage\OSImageRecipe.xml`
+  on the machine, which lists the module versions that its image requires.
+- **ARM access token:** a short-lived Azure Resource Manager credential that
+  registration uses to create the machine's Azure Arc resource.
+- **SecureString:** a PowerShell type that holds text in protected form.
+  Az.Accounts 5.x returns the token as a `SecureString`, which must be converted
+  to plain text before it is passed to the initialization command.
+- **`AZCM0042`:** the Azure Connected Machine agent's error code for a failure to
+  create the Azure resource; the agent's process exit code is 42.
+
+### Where this failure appears
+
+The agent log and the result of the check under
+[Which section to follow](#which-section-to-follow) are on the machine being
+registered, so run the check and read the log there.
+
+| Surface | Status | Evidence |
+| --- | --- | --- |
+| PowerShell on an Azure Local node | shown | On the machine being registered, the block under [Which section to follow](#which-section-to-follow) prints the newest attempt's result, for example `ARC42_LATEST_STATUS_401` when Azure rejected the token. |
+| Azure portal | not-evident | Right after the failed attempt, the registration resource group holds no machine resource for it, because the attempt creates none, so **Azure Arc > Machines** does not list the machine and shows no error for it. A missing machine alone does not identify error 42; check the subscription, resource group, filters, and permissions first. |
+| Windows event logs | not-evident | A failed `azcmagent connect` writes no event to any Windows event log on the machine; every log written during the attempt, on that machine, holds nothing about it. The agent records the attempt only in its own log (last row). |
+| Cluster logs (`Get-ClusterLog`) | not-evident | While a machine is being registered, it is not a member of a cluster yet, so there is no cluster log for it to show this failure in. |
+| Windows Failover Cluster Manager | not-evident | While a machine is being registered, it is not a cluster node yet, so Failover Cluster Manager shows no node, role, or resource for it. |
+| Windows Admin Center (standalone host) | absent | Not characterized. |
+| Windows Admin Center in the Azure portal | absent | Not characterized. |
+| Component / tool log files (on disk) | shown | On the machine being registered, `%ProgramData%\AzureConnectedMachineAgent\Log\azcmagent.log` records each attempt, starting with a `msg="Agent Command: connect` line. An attempt that Azure rejected for its token adds `AZCM0042: Failed to Create Resource` and `get resource failed with status code 401`; a successful attempt ends with a `Machine overview page:` line. Older attempts stay in the log, so read the newest one. Remove tokens and other secrets before you share the log. |
+
 ## Error
 
 ```text
@@ -63,7 +129,71 @@ temporary role assignment again.
 
 ### Which section to follow
 
-Read the status code of the failed attempt in `azcmagent.log` first:
+Read the status code of the newest connection attempt in `azcmagent.log` first.
+The log keeps earlier attempts, including ones that failed before a later attempt
+succeeded, so a search of the whole log or of its last lines can still find an
+old error 42 after the problem is fixed. Read only the newest attempt.
+
+Run this block in an elevated Windows PowerShell 5.1 session on the node being
+registered. It changes nothing. It finds the newest `azcmagent connect` command
+in the agent log, reads that attempt's lines up to the next agent command, and
+prints one result:
+
+```powershell
+& {
+    $agentLog = Join-Path $env:ProgramData 'AzureConnectedMachineAgent\Log\azcmagent.log'
+    if (-not (Test-Path -LiteralPath $agentLog -PathType Leaf)) {
+        'ARC42_AGENT_LOG_NOT_FOUND'
+        return
+    }
+    $lines = @(Get-Content -LiteralPath $agentLog -ErrorAction Stop)
+    $start = -1
+    for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+        if ($lines[$i] -match 'msg="Agent Command: connect\b') { $start = $i; break }
+    }
+    if ($start -lt 0) {
+        'ARC42_NO_CONNECT_ATTEMPT_IN_LOG'
+        return
+    }
+    $end = $lines.Count - 1
+    for ($i = $start + 1; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match 'msg="Agent Command: ') { $end = $i - 1; break }
+    }
+    $attempt = $lines[$start..$end] -join "`n"
+    $when = if ($lines[$start] -match '^time="([^"]+)"') { $Matches[1] } else { 'an unknown time' }
+    if ($attempt -notmatch 'AZCM0042|exitcode\s*:\s*42') {
+        "ARC42_LATEST_ATTEMPT_NOT_42: the newest connect attempt, at $when, did not fail with error 42"
+        return
+    }
+    $codes = @([regex]::Matches($attempt, '(?i)(?:\bstatus code |\bhttpStatusCode:\s*)(\d{3})\b') | ForEach-Object { [int]$_.Groups[1].Value })
+    $status = if ($codes.Count) { $codes[-1] } else { 0 }
+    if ($attempt -match 'RequestDisallowedByPolicy|QuotaExceeded' -or $status -eq 403) {
+        "ARC42_LATEST_PERMISSION_POLICY_QUOTA: attempt at $when"
+    } elseif ($status -eq 401) {
+        "ARC42_LATEST_STATUS_401: attempt at $when"
+    } elseif ($status -eq 429) {
+        "ARC42_LATEST_STATUS_429: attempt at $when"
+    } elseif ($status -ge 500 -and $status -le 599) {
+        "ARC42_LATEST_STATUS_5XX: status $status, attempt at $when"
+    } elseif ($status -ge 400) {
+        "ARC42_LATEST_STATUS_OTHER_4XX: status $status, attempt at $when"
+    } else {
+        "ARC42_LATEST_NO_STATUS_CODE: attempt at $when"
+    }
+}
+```
+
+| The block prints | Meaning |
+| --- | --- |
+| `ARC42_LATEST_STATUS_401` | The newest attempt failed with error 42 and status 401. Follow the `status code 401` row below. |
+| `ARC42_LATEST_PERMISSION_POLICY_QUOTA` | The newest attempt failed with a 403, `RequestDisallowedByPolicy`, or `QuotaExceeded`. Follow the 403 row below. |
+| `ARC42_LATEST_STATUS_429` or `ARC42_LATEST_STATUS_5XX` | Throttling or a service failure. Follow the 429 or 5xx row below. |
+| `ARC42_LATEST_STATUS_OTHER_4XX` | Follow the "Another 4xx status" row below. |
+| `ARC42_LATEST_NO_STATUS_CODE` | The attempt failed with error 42 but logged no status code. Read the attempt's lines in the log and [contact Microsoft support](#when-to-contact-microsoft-support) if they name no cause. |
+| `ARC42_LATEST_ATTEMPT_NOT_42` | The newest attempt did not fail with error 42. An older error 42 in the log is history, not the current problem. If registration still fails, read the error it reports now. |
+| `ARC42_NO_CONNECT_ATTEMPT_IN_LOG` or `ARC42_AGENT_LOG_NOT_FOUND` | The agent log holds no connection attempt. Read the error that the initialization command printed instead; this check cannot classify it. |
+
+Then follow the row for the status that the newest attempt shows:
 
 | The failed attempt shows | Follow | Who acts |
 | --- | --- | --- |
@@ -73,7 +203,7 @@ Read the status code of the failed attempt in `azcmagent.log` first:
 | A 5xx status, such as 500, 502, 503, or 504 | A transient service failure. Retry the initialization later and check [Azure Service Health](https://learn.microsoft.com/en-us/azure/service-health/overview) for the region. Do not change modules, roles, or policies to fix the service failure. A retry with a token (section 3, option 1) is a new attempt: repeat [option 1](#3-arm-access-token-is-passed-incorrectly), steps 1 to 3, before it to get a fresh token and, if that option needs it, the temporary role assignment again, and clean up again afterward as in step 4. A device code retry (option 2) needs only a new sign-in. If it persists, [contact Microsoft support](#when-to-contact-microsoft-support) | The node administrator; Microsoft support if it persists |
 | Another 4xx status | Read the error code on the same line. If it does not name an authorization, policy, or quota error, [contact Microsoft support](#when-to-contact-microsoft-support) | Microsoft support |
 | The section 1 block prints `UNKNOWN-STOP` | [Contact Microsoft support](#when-to-contact-microsoft-support) | Microsoft support |
-| A different exit code, such as 26 (network error) | Not this article. Use the [agent exit codes](https://learn.microsoft.com/en-us/azure/azure-arc/servers/troubleshoot-agent-onboard#agent-exit-codes) and [network requirements](https://learn.microsoft.com/en-us/azure/azure-arc/servers/network-requirements) | Depends on the code; for 26, the network administrator |
+| A different exit code, such as 26 (network error) | Not this article. Use the [agent exit codes](https://learn.microsoft.com/en-us/azure/azure-arc/servers/troubleshoot-agent-onboard#agent-exit-codes) and [network requirements](https://learn.microsoft.com/en-us/azure/azure-arc/servers/network-requirements), which list the outbound HTTPS endpoints that the agent needs | Depends on the code; for 26, the network administrator |
 
 ### Version-dependent behavior
 
@@ -90,20 +220,6 @@ version, from an installed module, or from the `11.x` versus `12.x` train alone.
 See [Azure PowerShell secret handling](https://learn.microsoft.com/en-us/powershell/azure/protect-secrets)
 for the token-type change and [Azure Local release information](https://learn.microsoft.com/en-us/azure/azure-local/release-information-23h2)
 for release support status. The module requirement remains a per-node recipe check.
-
-### Where this problem appears
-
-- **PowerShell on the node:** The initialization command reports bootstrap failure and `ArcAgentConnectionException`; `Get-ArcBootstrapStatus` reads the bootstrap status without retrying registration.
-- **Azure portal:** Check the intended resource group under **Azure Arc > Machines** for the expected machine. When resource creation fails, the machine does not appear there; absence alone does not identify a token problem. Check the subscription, resource group, filters, and permissions before concluding it was not created.
-- **Windows event logs:** Not characterized; it is not established whether this failure is recorded in any Windows event log. Use the PowerShell status above and the log files below instead; bootstrap diagnostics are Event Tracing for Windows (ETW) trace files named `Microsoft-AzureStack-Bootstrap-Diagnostics-EventSource-<timestamp>.etl` in the bootstrap logs directory.
-- **Windows Admin Center (standalone host):** If an existing connection to the server is available, use its **PowerShell** tool to run `Get-ArcBootstrapStatus`; read the same bootstrap status rather than interpreting an unrelated server-health alert as error 42.
-- **Component / tool log files:** The agent's `%ProgramData%\AzureConnectedMachineAgent\Log\azcmagent.log` records each connection attempt, including the `AZCM0042` and status code lines shown above; `himds.log` records heartbeat and identity activity ([agent log locations](https://learn.microsoft.com/en-us/azure/azure-arc/servers/agent-overview#windows-agent-installation-details)). The bootstrap logs directory `%SystemRoot%\System32\Bootstrap\Logs` holds the `.etl` trace files, `arcInstallLog-<timestamp>.txt`, and `setup.log`; setup logs describe installation, not necessarily the registration failure. Match timestamps to the failed attempt and remove tokens or other secrets before sharing diagnostics.
-
-For a new machine that is not yet registered or clustered:
-
-- **Cluster logs:** not applicable to the pre-cluster registration failure on a node that has not joined a cluster.
-- **Failover Cluster Manager:** not applicable to the pre-cluster registration failure because the affected machine is not yet a clustered node or role.
-- **Windows Admin Center in Azure:** not applicable before this machine is connected to Azure Arc; this experience requires an Arc-connected machine ([requirements](https://learn.microsoft.com/en-us/windows-server/manage/windows-admin-center/azure/manage-arc-hybrid-machines#hybrid-machine-requirements)).
 
 ## Potential causes
 1. Az.Accounts version on the system is incorrect.
@@ -408,6 +524,41 @@ The initialization command accepts that sign-in in one of two ways
 
 With either option, retrying initialization can install an update on the node and
 restart it.
+
+**Before you retry, save a checkpoint.** The check after the retry (at the end
+of this section) must tell the retry's attempt apart from older attempts in the
+agent log. Right before you retry with either option, run this block in an
+elevated Windows PowerShell 5.1 session on the node being registered, as the
+same account that will run the check. It prints `ARC42_CHECKPOINT_SAVED` with the
+time and the number of lines in the agent log at that moment; the check counts
+only a command that the agent writes after those lines. The file also keeps the
+time stamp of the log's first line, so the check can tell when the log was
+replaced.
+
+```powershell
+& {
+    $agentLog = Join-Path $env:ProgramData 'AzureConnectedMachineAgent\Log\azcmagent.log'
+    $checkpoint = Join-Path $env:LOCALAPPDATA 'arc42-retry-checkpoint.txt'
+    $lines = @()
+    if (Test-Path -LiteralPath $agentLog -PathType Leaf) {
+        $lines = @(Get-Content -LiteralPath $agentLog -ErrorAction Stop)
+    }
+    $cursor = $lines.Count
+    $firstLine = if ($cursor -gt 0 -and $lines[0] -match '^time="([^"]+)"') { $Matches[1] } else { 'none' }
+    $now = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
+    Set-Content -LiteralPath $checkpoint -Value @($now, $cursor, $firstLine) -Encoding Ascii -ErrorAction Stop
+    "ARC42_CHECKPOINT_SAVED: $now, agent log line $cursor"
+}
+```
+
+**Changes:** writes one small file, `arc42-retry-checkpoint.txt`, holding only
+that time (always in the same `yyyy-MM-ddTHH:mm:ssZ` form, whatever the regional
+format), the line count, and the time stamp of the log's first line, in the
+local application data folder (`%LOCALAPPDATA%`) of the account that runs it, and
+replaces an earlier one. It changes nothing else. The file stays through the
+cleanup in step 4, a Remote Desktop sign-out, and a restart, so the check can
+still read it when that account signs in again; delete it after the check if you
+want to.
 
 **Automation boundary.** A script or an on-box assistant can classify the failed attempt from `azcmagent.log`
 (401 here, 403 or a policy or quota error in [cause 4](#4-permissions-policy-or-quota-http-403-or-a-policy-or-quota-error), 429 or 5xx to retry later),
@@ -993,8 +1144,103 @@ with the code it displays. No token conversion or module change is needed.
 node's registration configuration, and, when an update is required, install it
 and restart the node.
 
-Verify resolution using the original bootstrap status and the node's Azure Arc
-registration state. If registration still fails, retain the complete sanitized
+**Operator action.** The node administrator retries the initialization with
+option 1 or option 2 above, after saving the checkpoint; for option 2, the
+administrator completes the device code sign-in in a browser, for example on a
+separate workstation. Then run the check below in an elevated Windows PowerShell
+5.1 session on the node being registered, as the account that saved the
+checkpoint. It changes nothing: it reads the checkpoint and the newest
+`azcmagent connect` or `azcmagent disconnect` command in the agent log, and it
+looks only at a command that the agent wrote after the lines the checkpoint
+counted. If the agent log was replaced since the checkpoint (it is shorter, or
+its first line changed), it uses a command logged in a later second than the
+checkpoint instead. It prints
+`ARC42_REGISTRATION_CONNECTED` when that command is a connect that connected the
+machine to Azure: the agent ends a successful connect with a
+`Machine overview page:` line.
+
+```powershell
+& {
+    $agentLog = Join-Path $env:ProgramData 'AzureConnectedMachineAgent\Log\azcmagent.log'
+    $checkpoint = Join-Path $env:LOCALAPPDATA 'arc42-retry-checkpoint.txt'
+    $saved = @()
+    if (Test-Path -LiteralPath $checkpoint -PathType Leaf) {
+        $saved = @(Get-Content -LiteralPath $checkpoint -TotalCount 3 -ErrorAction Stop)
+    }
+    $since = $null
+    $cursor = $null
+    if ($saved.Count -eq 3) {
+        $since = $saved[0] -as [datetime]
+        $cursor = $saved[1] -as [int]
+    }
+    if ($null -eq $since -or $null -eq $cursor) {
+        'ARC42_NO_CHECKPOINT: no checkpoint saved by this account; if a retry already ran, read Agent Status with azcmagent show before retrying'
+        return
+    }
+    $lines = @()
+    if (Test-Path -LiteralPath $agentLog -PathType Leaf) {
+        $lines = @(Get-Content -LiteralPath $agentLog -ErrorAction Stop)
+    }
+    $start = -1
+    for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+        if ($lines[$i] -match 'msg="Agent Command: (connect|disconnect)\b') { $start = $i; break }
+    }
+    $when = $null
+    if ($start -ge 0 -and $lines[$start] -match '^time="([^"]+)"') { $when = $Matches[1] -as [datetime] }
+    $firstLine = if ($lines.Count -gt 0 -and $lines[0] -match '^time="([^"]+)"') { $Matches[1] } else { 'none' }
+    $sameLog = $lines.Count -ge $cursor -and ($cursor -eq 0 -or $firstLine -eq $saved[2])
+    $isNew = $false
+    if ($start -ge 0 -and $sameLog) {
+        $isNew = $start -ge $cursor
+    } elseif ($start -ge 0 -and $null -ne $when) {
+        $isNew = $when -gt $since
+    }
+    if (-not $isNew) {
+        "ARC42_NO_NEW_ATTEMPT: the agent logged no connect or disconnect after the checkpoint"
+        return
+    }
+    $end = $lines.Count - 1
+    for ($i = $start + 1; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match 'msg="Agent Command: ') { $end = $i - 1; break }
+    }
+    $attempt = $lines[$start..$end] -join "`n"
+    $stamp = $when.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
+    if ($lines[$start] -match 'msg="Agent Command: disconnect') {
+        if ($attempt -match 'msg="Successfully deleted resource in Azure"') {
+            "ARC42_AGENT_DISCONNECTED: a disconnect at $stamp succeeded"
+        } else {
+            "ARC42_DISCONNECT_OUTCOME_UNKNOWN: a disconnect at $stamp logged no success"
+        }
+    } elseif ($attempt -match 'AZCM0042|exitcode\s*:\s*42') {
+        "ARC42_LATEST_ATTEMPT_FAILED: the connect attempt at $stamp failed with error 42"
+    } elseif ($attempt -match 'msg="Machine overview page: ') {
+        'ARC42_REGISTRATION_CONNECTED'
+    } else {
+        "ARC42_LATEST_ATTEMPT_NOT_CONNECTED: the connect attempt at $stamp did not report a connection"
+    }
+}
+```
+
+`ARC42_REGISTRATION_CONNECTED` means the fix worked. `ARC42_LATEST_ATTEMPT_FAILED`
+means the retry failed with error 42 again: run the block under
+[Which section to follow](#which-section-to-follow) to read its status code.
+`ARC42_LATEST_ATTEMPT_NOT_CONNECTED` means the retry's attempt failed in another
+way or has not finished: read the error that the initialization command printed.
+`ARC42_NO_NEW_ATTEMPT` means the agent logged nothing for this retry, so the
+retry stopped before it reached the agent, has not reached it yet, or did not
+run: read the error that the initialization command printed, and do not read an
+older result in the log as this retry's. `ARC42_NO_CHECKPOINT` means the
+checkpoint was not saved, was saved by another account, or was saved by an
+earlier version of the checkpoint block. Do not retry the initialization only to
+get past this result: if a retry already ran, run `azcmagent show` and read its
+`Agent Status`, where `Connected` means the retry worked. Save the checkpoint
+before the next retry, as the account that runs this check. `ARC42_AGENT_DISCONNECTED` means the agent logged a
+successful disconnect after the checkpoint (the disconnect's lines include
+`Successfully deleted resource in Azure`), so the machine is not connected;
+`ARC42_DISCONNECT_OUTCOME_UNKNOWN` means a disconnect was attempted after the
+checkpoint but the log does not show that it succeeded: run
+`azcmagent show` and read its `Agent Status`. Also confirm the result in the bootstrap status (`Get-ArcBootstrapStatus`)
+and in the Azure portal under **Azure Arc > Machines**. If registration still fails, retain the complete sanitized
 error and follow the [agent troubleshooting guidance](https://learn.microsoft.com/en-us/azure/azure-arc/servers/troubleshoot-agent-onboard)
 instead of repeating module downgrades. If you stop here and option 1, step 1
 created a role assignment, remove it first, then clear the token as in step 4.
@@ -1129,6 +1375,8 @@ with Microsoft support. Also include:
   output and the `Get-Module -ListAvailable -Name Az.Accounts` inventory.
 - The `AZCM0042` and status code lines from
   `%ProgramData%\AzureConnectedMachineAgent\Log\azcmagent.log`.
+- The result line that the block under [Which section to follow](#which-section-to-follow)
+  printed, which names the newest attempt's status and time.
 
 > [!IMPORTANT]
 > Bootstrap logs, PowerShell transcripts, and command history can contain access
@@ -1139,6 +1387,7 @@ with Microsoft support. Also include:
 
 | Date | Summary |
 | --- | --- |
+| 2026-12-03 | A new read-only check under **Which section to follow** reads only the newest connection attempt in `azcmagent.log`, so an older error 42 that a later attempt fixed no longer reads as the current problem. Section 3 now ends with a read-only check after the retry, which prints `ARC42_REGISTRATION_CONNECTED` when the retry's connect attempt connected the machine; a checkpoint block saved right before the retry lets the check ignore every command already in the agent log, and the check reports a disconnect only when the agent logged that it succeeded. The checkpoint time is written in one fixed form whatever the regional format, and the checkpoint file is kept in `%LOCALAPPDATA%`, so it survives a Remote Desktop sign-out and a restart. "Where this failure appears" is now a table of the eight places an administrator might look, with the Windows event logs, cluster logs, and Failover Cluster Manager marked not evident and the two Windows Admin Center entries marked not characterized. |
 | 2026-11-25 | Every Azure PowerShell sign-in in section 3 now runs `Disable-AzContextAutosave -Scope Process` first. `-Scope Process` alone does not stop Azure PowerShell from saving a client secret in `keystore.cache` or device code tokens in the shared token cache, and `Disconnect-AzAccount -Scope Process` does not remove them; section 3 now says so, names those locations, notes that a device code sign-in sets `EnableLoginByWam` to `false` for the user, and step 4 explains what to do if a sign-in ran without the command. The `AZURE_CONFIG_DIR` line now uses the system temporary folder, so it also works in PowerShell 7 on Linux and macOS, where `$env:TEMP` is not set. |
 | 2026-11-24 | The section 1 module block and its rollback now install from the repository in `$Repository`, which defaults to the PowerShell Gallery and can name an approved internal repository. Before it changes anything, the module block confirms that the repository is registered and has 4.0.2, when it must be installed, and every version it would remove, so the rollback can restore them; otherwise it stops with `No changes were made`. The rollback confirms the exact version with `Find-Module` and stops with `Nothing was installed` if it is missing. Section 1 lists the PowerShell Gallery download hosts that must be reachable. Section 3 adds a client secret sign-in that prompts with `Get-Credential` instead of placing the secret in script text, and step 4 states what each sign-out removes, clears `$credential`, deletes a certificate file copied only for this procedure, and keeps Azure CLI telemetry from recreating the procedure's profile folder. |
 | 2026-11-24 | Section 3 now skips the temporary **Azure Connected Machine Onboarding** assignment only when the identity's roles together grant every action of that role, not just `Microsoft.HybridCompute/machines/write`; it lists those actions and adds a read-only check that prints `COVERED`, `MISSING`, or `LOOKUP-FAILED`. Every Azure PowerShell sign-in now uses `-Scope Process` in a session used only for this procedure, and the Azure CLI uses a separate profile folder that step 4 removes, so cleanup no longer touches sign-ins saved earlier; step 4 warns against running `Disconnect-AzAccount` without `-Scope Process`. For a 403, the status code table, section 4, and step 4 now say that the fix is the permission, policy, or quota, and that the retry needs a fresh sign-in and token when the earlier one was cleared or is near expiry. |
