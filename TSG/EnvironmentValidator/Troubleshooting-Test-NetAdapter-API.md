@@ -57,7 +57,7 @@ Get-NetAdapter -Physical | Where-Object { $_.NdisMedium -eq 0 -and $_.Status -eq
 
 ### Where this failure appears
 
-The event and the report files below are written only on the machine that ran the validator. During deployment and add node, that's the machine running the deployment, even when the failing machine named in the record is another one. For a run you start yourself, it's the machine you ran it on.
+The event and the report files below are written only on the machine that ran the validator. During deployment, that's the machine running the deployment. During add node, it's the cluster machine that owned the `Azure Stack HCI Orchestrator Service Cluster Group` (`ECE Windows Service Cluster Group` on older clusters) when the add-node operation ran. That isn't necessarily the machine that ran the deployment or the one you started the add-node operation on, and it isn't the machine being added. `Get-ClusterGroup | Where-Object { $_.Name -in 'Azure Stack HCI Orchestrator Service Cluster Group', 'ECE Windows Service Cluster Group' } | Format-Table Name, OwnerNode`, run on a machine that's already in the cluster, shows the group's current owner as `OwnerNode`. If it shows no row, the owner can't be read, so check every machine in the cluster. If the group has moved since the failure, check the other machines in the cluster too. In both cases the failing machine named in the record can be another one. For a run you start yourself, it's the machine you ran it on.
 
 | Surface | Status | Evidence |
 | --- | --- | --- |
@@ -163,7 +163,7 @@ Resume-ClusterNode -Name $env:COMPUTERNAME
 
 In any other case, including `CLUSTER_NODE_STATE_UNKNOWN`, escalate to the cluster administrator with the check's output.
 
-When it prints `NETADAPTER_UP` on every machine (and `CLUSTER_NODE_UP` on every machine that's in a cluster), run the validation again. That run replaces the `Hardware` results in the report files, so if you need the failing record, copy `AzStackHciEnvironmentReport.json` first. On a machine that's already deployed, also do step 5.
+When it prints `NETADAPTER_UP` on every machine (and `CLUSTER_NODE_UP` on every machine that's in a cluster), run the validation again. That run replaces the `Hardware` results in the report files, so if you need the failing record, copy `AzStackHciEnvironmentReport.json` first, from the machine that [Where this failure appears](#where-this-failure-appears) names for the run that failed. On a machine that's already deployed, also do step 5.
 
 #### Step 5: On a deployed machine, check Network ATC
 
