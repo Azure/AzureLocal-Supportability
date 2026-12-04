@@ -168,13 +168,15 @@ per-solution steps, see the Solution Builder Extension guidance under **Related*
 ### 3. Re-run the check
 
 Right before you start the rerun, run this block on the node that will run the check, in the
-account you'll use for step 4. It records the start time for step 4 and prints it.
+account you'll use for step 4. If you don't know which node will run it, run the block on every
+node. It records the start time for step 4 and prints it. The file stays in place if you sign out
+or the node restarts, so you can run step 4 from a new session.
 
-**Changes:** writes one small file, `sbe-rerun-start.txt`, in your `TEMP` folder. Nothing else
-changes.
+**Changes:** writes one small file, `sbe-rerun-start.txt`, in your local application data folder
+(`$env:LOCALAPPDATA`). Nothing else changes.
 
 ```powershell
-$startFile = Join-Path $env:TEMP 'sbe-rerun-start.txt'
+$startFile = Join-Path $env:LOCALAPPDATA 'sbe-rerun-start.txt'
 $rerunStart = (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
 try {
     Set-Content -LiteralPath $startFile -Value $rerunStart -Encoding ASCII -ErrorAction Stop
@@ -198,14 +200,15 @@ of its own, and a benign skip writes **SUCCESS**.
 ### 4. Verify the fix
 
 After the step 3 rerun finishes, and before you start another one, run this read-only block on the
-node that ran the check, in the same account. It reads the start time that step 3 recorded and
+node that ran the check, in the same account. If you ran the step 3 block on every node, run this
+block on every node too. It reads the start time that step 3 recorded and
 reads only the Event ID 17205 results written since then, so a result from an earlier run can't
 count and no result from the rerun is left out. If the start time wasn't recorded, it prints
 `SBE_NO_RERUN_START` and stops. If the event log can't be read, it stops with the error instead of
 reporting a count.
 
 ```powershell
-$startFile = Join-Path $env:TEMP 'sbe-rerun-start.txt'
+$startFile = Join-Path $env:LOCALAPPDATA 'sbe-rerun-start.txt'
 $rerunStart = $null
 try {
     $rerunStart = [datetime]::Parse((Get-Content -LiteralPath $startFile -ErrorAction Stop | Select-Object -First 1), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
@@ -233,8 +236,11 @@ if (-not $rerunStart) {
 The fix worked when the count is above 0 and no `Test-SolutionExtensionModule` result shows
 `FAILURE`. A validated module shows no `Test-SolutionExtensionModule` row at all, because the check
 writes a result only when it fails or skips; the other SBE health results in the count show that the
-rerun ran. If the count is 0, the rerun hasn't written its results yet: wait for it to finish and
-run the block again. Also confirm that no new `SBEContentIntegrityErrors_*.txt` is written on the
+rerun ran. If the count is 0 while the rerun is still running, it hasn't written its results yet:
+wait for it to finish and run the block again. If the count is still 0 after the rerun has finished,
+this node didn't run the check. Run this block on the other nodes where you ran the step 3 block;
+if you ran that block only on this node, run it on every node before the next rerun. If no node
+shows a result after a finished rerun, see [When to escalate](#when-to-escalate). Also confirm that no new `SBEContentIntegrityErrors_*.txt` is written on the
 next run. In the portal, the SBE health check clears from red on the next validation pass.
 
 ## When to escalate
@@ -251,6 +257,9 @@ next run. In the portal, the SBE health check clears from red on the next valida
   issue; escalate to the OEM.
 - The sibling SBE health checks also fail (see **Related**), which can indicate a broader SBE
   configuration or credential problem rather than a content-integrity one.
+- A rerun finishes, but the verify block in step 4 counts 0 SBE health results on every node.
+  Include the rerun's own result (the update precheck or the deployment validation step) and the
+  output of the step 4 block from each node.
 
 ## Related
 
