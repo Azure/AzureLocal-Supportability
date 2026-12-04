@@ -7,7 +7,7 @@ Update service can be frequently terminated due to exceeding the maximum configu
 # Symptoms
 One symptom observed is that update service is continuously terminated in the middle of every update preparation attempt, while update service is waiting for the health check action plan to complete.
 
-# Issue Validation
+# Issue Validation
 To confirm the scenario that you are encountering is the issue documented in this article, confirm you are seeing the following behavior(s)
 
 ## PowerShell script
@@ -52,7 +52,7 @@ Each event is written on the machine where the update service was running when i
 
 There is a bug found in 2509 which is a memory leak in a serializer used by the update service cache. This leak can be exacerbated by a large number of health check result objects. These objects are retained even for installed updates and are reported in the corresponding update object returned by `Get-SolutionUpdate`.
 
-# Mitigation Details
+# Mitigation Details
 
 ## Remove health check result files for installed updates
 Health check result files are stored in the `C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\Updates\HealthCheck` directory on the infrastructure volume. Within that directory, there will be a subdirectory named `System` and additional subdirectories containing the names of installed updates like (for example) `Solution11.2508.1001.51` or `SBE4.1.2508.1`. Directories that correspond to updates that are already installed can be cleaned up.
@@ -128,7 +128,7 @@ Delete all failed Update action plans except for the last failed one.
 **Changes:** deletes the records of failed update action plan runs, except the newest one. Installed updates, the cluster, and running VMs don't change.
 
 > [!WARNING]
-> Deleted action plan records can't be restored. To see which runs the block deletes, run its first three lines on their own first, then run `$failedUpdates` to list them. Nothing is deleted until the `foreach` loop runs.
+> Deleted action plan records can't be restored. To see which runs the block deletes, run its first three lines on their own first, then run `$failedUpdates | Format-Table InstanceID, ActionPlanName, Status, LastModifiedDateTime -AutoSize` to list them. Nothing is deleted until the `foreach` loop runs.
 
 ```
 Import-Module ECEClient -DisableNameChecking
@@ -325,3 +325,5 @@ Get-SolutionUpdate | Format-Table DisplayName, State
 Expected result: on every machine you checked, no termination events, or a newest termination that is older than the start time the preparation block printed (both times are UTC); the cluster group `Online`; and, once preparation finishes, the update's `State` is `ReadyToInstall`.
 
 If any machine prints `EVENT_LOG_NOT_READ`, that machine wasn't checked: fix the cause in the error (for example, run PowerShell as an administrator) and run the block there again. If the newest termination on any machine is later than the start time the preparation block printed, the update service was terminated again. Try the next mitigation in order. If terminations continue after the last-resort step, contact Microsoft Support, and include the output of this block from each machine and of the detection command in [Issue Validation](#issue-validation).
+
+If every machine was read and none shows a termination later than the start time, but once preparation ends the update's `State` isn't `ReadyToInstall`, the update service wasn't terminated during this preparation. Don't apply another mitigation from this article: for `HealthCheckFailed`, find and fix the failed health checks with the PowerShell steps in [Troubleshoot health check failures](https://learn.microsoft.com/azure/azure-local/manage/troubleshoot-health-check-failures?pivots=management-tool-powershell#viewing-health-check-or-readiness-results), not **Try again** in the Azure portal, because this update was prepared with PowerShell; for another failed state, see [Troubleshoot solution updates](https://learn.microsoft.com/azure/azure-local/update/update-troubleshooting-23h2). Then prepare again with the preparation block above.
