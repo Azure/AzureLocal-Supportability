@@ -91,7 +91,7 @@ The script counts only the leftover folders that [Mitigation Details](#mitigatio
 - If `InspectionErrors` is more than `0`, the script could not read everything under TEMP, so the counts below can be too low. Do not use them to decide that the issue is absent or fixed. `FirstError` shows the first problem, for example access denied or a path that does not exist. Run the script again from an elevated session. If `FirstError` says the TEMP path does not exist, this node has no `HCIOrchestrator` TEMP folder and the issue is not present. Otherwise, if the errors persist, see [When to contact Microsoft support](#when-to-contact-microsoft-support).
 - If `OlderThanOneDay` is more than `0`, this issue is present on the node. `RemovableSizeGB` is the space that the mitigation frees. Note it and `SystemDriveFreeGB`, and continue with [Mitigation Details](#mitigation-details) on this node.
 - If `InspectionErrors` is `0`, `OlderThanOneDay` is `0`, and `LeftoverFolders` is `0`, this issue is not present on the node. Do not continue.
-- If `OlderThanOneDay` is `0` but `LeftoverFolders` is more than `0`, the folders were changed in the last day and a running update can still be using them. Do not remove them now; run the script again tomorrow.
+- If `OlderThanOneDay` is `0` but `LeftoverFolders` is more than `0`, the folders were changed in the last day and a running update can still be using them. Do not remove them now; run the script again at least 24 hours later. If `OlderThanOneDay` is still `0` and `LeftoverFolders` is still more than `0` then, something keeps changing these folders; see [When to contact Microsoft support](#when-to-contact-microsoft-support).
 
 ## Mitigation Details
 
@@ -167,6 +167,7 @@ Contact Microsoft support if any of these happen:
 - The same folder still cannot be removed after you run the script again later.
 - `OlderThanOneDay` is still more than `0` after the mitigation script reports no errors.
 - `InspectionErrors` stays above `0` when you run Issue Validation again from an elevated session.
+- `OlderThanOneDay` is still `0` while `LeftoverFolders` is more than `0` when you run Issue Validation again 24 hours or more later.
 - On a build with the fix (a node has the `AzStackHci.EnvironmentChecker.NugetsForUpdate` folder), new random-named folders more than one day old appear on a node that has that folder, or new folders come back on every node after each update.
 
 Include the Issue Validation output from before and after the mitigation, the mitigation script output, and the solution version from `Get-SolutionUpdateEnvironment`.
