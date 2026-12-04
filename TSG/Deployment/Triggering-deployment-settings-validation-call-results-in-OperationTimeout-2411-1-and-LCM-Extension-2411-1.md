@@ -66,6 +66,7 @@ The LCM (lifecycle manager) extension is the Azure Arc extension **AzureEdgeLife
     if ($latest) { try { $status = "$((Get-Content -LiteralPath $latest.FullName -Raw | ConvertFrom-Json)[0].status.status)" } catch { } }
     $detail = "version $($state.ExtensionVersion), state $($state.ExtensionState), handler status '$status'"
     if (-not $version) { "LCM_EXTENSION_UNKNOWN: $detail" }
+    elseif ("$($state.ExtensionState)" -like 'FAILED_*' -or ("$($state.ExtensionState)" -eq 'INSTALLED' -and "$($state.ErrorMsg)")) { "LCM_EXTENSION_FAILED: $detail, error '$($state.ErrorMsg)'" }
     elseif ($state.SequenceNumberStarted -ne $state.SequenceNumberFinished -or $status -eq 'transitioning') { "LCM_EXTENSION_IN_PROGRESS: $detail" }
     elseif ($version -eq [version]'30.2411.1.760') { "LCM_EXTENSION_AFFECTED: $detail" }
     elseif ($version -ge [version]'30.2411.2.789' -and "$($state.ExtensionState)" -eq 'ENABLED' -and -not $state.ErrorMsg -and $status -eq 'success') { "LCM_EXTENSION_FIXED: $detail" }
@@ -76,10 +77,11 @@ The LCM (lifecycle manager) extension is the Azure Arc extension **AzureEdgeLife
 
 | Result | Meaning | Next step |
 | --- | --- | --- |
-| `LCM_EXTENSION_FIXED` | The active extension is 30.2411.2.789 or later and was enabled successfully. | The registry workaround is not needed on this node. If validation still times out, follow [Mitigation](#mitigation) Option 1 from its step 1. |
+| `LCM_EXTENSION_FIXED` | The active extension is 30.2411.2.789 or later and was enabled successfully. | The registry workaround is not needed on this node. If validation still times out, follow [Mitigation](#mitigation) Option 1 from its step 1 once. If it times out again, follow [Verify the fix](#verify-the-fix), step 3. |
 | `LCM_EXTENSION_AFFECTED` | The node has the version with this issue. | Follow [Mitigation](#mitigation) Option 1. Use Option 2 only if you can't update the extension yet. |
-| `LCM_EXTENSION_IN_PROGRESS` | An install, update or enable of the extension has not finished. | Wait a few minutes and run the check again. Don't clean up or undo anything until it prints `LCM_EXTENSION_FIXED` or `LCM_EXTENSION_AFFECTED`. |
-| `LCM_EXTENSION_UNKNOWN` | The check could not tell which version is active or whether it was enabled successfully. The rest of the line shows what it read. | Check **AzureEdgeLifecycleManager** on the node's **Extensions** page in the Azure portal: its version and status. Treat the node as not fixed until the portal shows version 30.2411.2.789 or later with status **Succeeded**. |
+| `LCM_EXTENSION_IN_PROGRESS` | An install, update or enable of the extension has not finished. | Wait a few minutes and run the check again. Don't clean up or undo anything until it prints `LCM_EXTENSION_FIXED` or `LCM_EXTENSION_AFFECTED`. If it still prints this after 30 minutes, follow the next step for `LCM_EXTENSION_UNKNOWN`. |
+| `LCM_EXTENSION_FAILED` | The last install, update or enable of the extension failed. The rest of the line shows the version and the error. | Update the extension again as in [Mitigation](#mitigation) Option 1. If it fails again, open a support case and include this line. Until the extension is fixed, a node whose line shows version 30.2411.1.760 can use Option 2. |
+| `LCM_EXTENSION_UNKNOWN` | The check could not tell which version is active or whether it was enabled successfully. The rest of the line shows what it read. | Check **AzureEdgeLifecycleManager** on the node's **Extensions** page in the Azure portal: its version and status. Treat the node as not fixed until the portal shows version 30.2411.2.789 or later with status **Succeeded**. If the portal shows the update failed, update the extension once more as in [Mitigation](#mitigation) Option 1. If it fails again, use Option 2 on that node and open a support case. |
 | `LCM_EXTENSION_OTHER` | An active version older than 30.2411.1.760. | For a version before 30.2411.1.760, see the [2411.0 article](https://github.com/Azure/AzureLocal-Supportability/blob/main/TSG/Deployment/Triggering-deployment-settings-validation-call-results-in-OperationTimeout-2411-0.md). Otherwise, update the extension as in [Mitigation](#mitigation) Option 1. |
 | `LCM_EXTENSION_NOT_FOUND` | The LCM extension is not installed on this node yet. | This article does not apply until the extension is installed. |
 
@@ -112,6 +114,7 @@ Use Option 1 whenever you can. Option 2 is only a workaround for a node that sti
     if ($latest) { try { $status = "$((Get-Content -LiteralPath $latest.FullName -Raw | ConvertFrom-Json)[0].status.status)" } catch { } }
     $detail = "version $($state.ExtensionVersion), state $($state.ExtensionState), handler status '$status'"
     if (-not $version) { "LCM_EXTENSION_UNKNOWN: $detail" }
+    elseif ("$($state.ExtensionState)" -like 'FAILED_*' -or ("$($state.ExtensionState)" -eq 'INSTALLED' -and "$($state.ErrorMsg)")) { "LCM_EXTENSION_FAILED: $detail, error '$($state.ErrorMsg)'" }
     elseif ($state.SequenceNumberStarted -ne $state.SequenceNumberFinished -or $status -eq 'transitioning') { "LCM_EXTENSION_IN_PROGRESS: $detail" }
     elseif ($version -eq [version]'30.2411.1.760') { "LCM_EXTENSION_AFFECTED: $detail" }
     elseif ($version -ge [version]'30.2411.2.789' -and "$($state.ExtensionState)" -eq 'ENABLED' -and -not $state.ErrorMsg -and $status -eq 'success') { "LCM_EXTENSION_FIXED: $detail" }
@@ -189,7 +192,7 @@ Get-Service LcmController | Restart-Service
 
 # Verify the fix
 
-1. On each node, run the [version check](#check-the-lcm-extension-version-on-each-node) again. After Option 1 it prints `LCM_EXTENSION_FIXED`. After Option 2, run the date format check from [Issue Validation](#issue-validation) too: it should print `Expected Date format!` (in green). If it still prints `Date format is not expected!`, repeat Option 2, step 2, on that node.
+1. On each node, run the [version check](#check-the-lcm-extension-version-on-each-node) again. After Option 1 it prints `LCM_EXTENSION_FIXED`. After Option 2, run the date format check from [Issue Validation](#issue-validation) too: it should print `Expected Date format!` (in green). If it still prints `Date format is not expected!`, repeat Option 2, step 2, on that node in a Windows PowerShell window opened with **Run as administrator**, and check that both `Set-ItemProperty` commands complete without an error. If the check still prints `Date format is not expected!` after that, open a support case and include the output of the date format check and of Option 2, step 2.
 2. On each node, confirm that the LCM Controller service is running:
 
 ```powershell
@@ -198,4 +201,45 @@ Get-Service LcmController
 
 The `Status` should be `Running`.
 
-3. In the Azure portal, run the deployment validation again. It should complete instead of failing with `OperationTimeout` after about 10 minutes. If it fails again with the same error, run the `Get-WinEvent` command from [Issue Validation](#issue-validation) on the seed node. If it shows a new event 31 error with `String was not recognized as a valid DateTime.` after the time you restarted the service, open a support case and include that event message and the output of the version check and the date format check from each node.
+3. In the Azure portal, run the deployment validation again. It should complete instead of failing with `OperationTimeout` after about 10 minutes. If it fails again with the same error, run this check on the seed node. It changes nothing. It counts only the event 31 date errors logged since the LCM Controller service last started, so errors from before the fix are not counted.
+
+```powershell
+& {
+    $log = 'Microsoft.AzureStack.LCMController.EventSource/Admin'
+    $invariant = [System.Globalization.CultureInfo]::InvariantCulture
+    $since = $null
+    $why = ''
+    try {
+        $service = Get-CimInstance -ClassName Win32_Service -Filter "Name = 'LcmController'" -ErrorAction Stop
+        if ($service -and $service.ProcessId) { $since = (Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $($service.ProcessId)" -ErrorAction Stop).CreationDate }
+    } catch { $why = ': ' + $_.Exception.Message }
+    if (-not $since) {
+        'LCM_SERVICE_NOT_RUNNING' + $why
+        return
+    }
+    $since = $since.ToUniversalTime()
+    $xpath = "*[System[EventID=31 and TimeCreated[@SystemTime>='" + $since.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $invariant) + "']]]"
+    $events = @()
+    try {
+        $events = @(Get-WinEvent -LogName $log -FilterXPath $xpath -ErrorAction Stop | Where-Object { $_.Message -match 'String was not recognized as a valid DateTime' })
+    } catch {
+        if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') {
+            'EVENT_LOG_NOT_READ: ' + $_.Exception.Message
+            return
+        }
+    }
+    if ($events.Count -gt 0) {
+        'NEW_DATE_ERROR'
+        $events | ForEach-Object { $_.TimeCreated.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', $invariant) + ' UTC ' + $_.Message }
+    } else {
+        'NO_NEW_DATE_ERROR: no event 31 date error since the LCM Controller service started at ' + $since.ToString('yyyy-MM-dd HH:mm:ss', $invariant) + ' UTC'
+    }
+}
+```
+
+| Result | Meaning | Next step |
+| --- | --- | --- |
+| `NEW_DATE_ERROR` | The service still fails to read a date. Each line after it shows the time (UTC) and the message of one event. | Open a support case and include these lines and the output of the version check and the date format check from each node. |
+| `NO_NEW_DATE_ERROR` | The service has not logged the date error since it started, so the timeout has another cause that this article does not cover. | Open a support case and include the portal error and the output of the version check from each node. |
+| `LCM_SERVICE_NOT_RUNNING` | The LCM Controller service is not running, so validation can't work on this node. If the check could not read the service's state, the rest of the line shows why. | Run `Start-Service LcmController`, then run the validation and this check again. If the service doesn't stay running, open a support case. |
+| `EVENT_LOG_NOT_READ` | The check could not read the LCM Controller event log. The rest of the line shows why. | Run the check again in a Windows PowerShell window opened with **Run as administrator**. If it still prints this, open a support case and include this line. |
