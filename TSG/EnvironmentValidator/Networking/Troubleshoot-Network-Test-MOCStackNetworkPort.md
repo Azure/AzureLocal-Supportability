@@ -382,7 +382,7 @@ Test-NetConnection -ComputerName internetbeacon.msedge.net -Port 80
 
 Both should show `TcpTestSucceeded : True`. Then run the Environment Validator again, for example by retrying the deployment or add-node validation. The result for `AzStackHci_MOCStack_Network_Port` should change to `SUCCESS` for every node.
 
-To rerun only this check for the node you're signed in to, use this read-only block in an elevated PowerShell session (**Run as administrator**), because it opens a PowerShell remoting session to the node. It works only with Environment Checker 10.2509 and earlier. Later versions skip this check: they print `No tests to run.` and return no result, and the rest of the block after that command doesn't run. The `finally` clause still closes the remoting session.
+To rerun only this check for the node you're signed in to, use this read-only block in an elevated PowerShell session (**Run as administrator**), because it opens a PowerShell remoting session to the node. It works only with Environment Checker 10.2509 and earlier; [When this check runs](#when-this-check-runs) shows how to see your version. Later versions skip this check and return no result. Versions 10.2510 through 10.2512 print nothing. Version 10.2601 and later print `No tests to run.`, and the rest of the block after that command doesn't run. In every version, the `finally` clause closes the remoting session.
 
 ```powershell
 # Read-only: rerun only this check for this node (Environment Checker 10.2509 and earlier)
@@ -410,7 +410,7 @@ netsh winhttp show advproxy
 
 Expected result: the output includes a `"Proxy"` value with your proxy server. If it doesn't, the proxy isn't configured on this node, and the check still runs. Go back to [If your network requires a proxy server](#if-your-network-requires-a-proxy-server).
 
-Then run the Environment Validator again. Because the check is skipped when a WinHTTP proxy is set, `AzStackHci_MOCStack_Network_Port` no longer appears in the results: it reports neither `SUCCESS` nor `FAILURE`, and the rerun block above returns no result for it. If the proxy is shown but validation still reports this failure, collect the output of `netsh winhttp show advproxy` and the report files listed under [Where this failure appears](#where-this-failure-appears), and contact Microsoft Support.
+Then run the Environment Validator again. Because the check is skipped when a WinHTTP proxy is set, `AzStackHci_MOCStack_Network_Port` no longer appears in the results: it reports neither `SUCCESS` nor `FAILURE`, and with Environment Checker 10.2509 and earlier the rerun block above returns no result for it. With version 10.2510 and later the rerun block returns no result whether or not a proxy is set, so its output doesn't show whether the proxy took effect; rely on the `netsh winhttp show advproxy` output above instead. If the proxy is shown but validation still reports this failure, collect the output of `netsh winhttp show advproxy` and the report files listed under [Where this failure appears](#where-this-failure-appears), and contact Microsoft Support.
 
 ## Notes
 
