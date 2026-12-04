@@ -75,8 +75,9 @@ It uses Azure CLI, which is installed on Azure Local machines. Sign in first wit
                 $text = ($out -join ' ').Trim()
                 if ($exitCode -eq 0 -and $text) {
                     $row.Azure = 'present'
-                } elseif ($text -match '\((ResourceNotFound|ParentResourceNotFound)\)') {
+                } elseif ($text -match '\((ResourceNotFound|ParentResourceNotFound|ResourceGroupNotFound)\)') {
                     $row.Azure = 'missing'
+                    if ($text -match '\(ResourceGroupNotFound\)') { $row.Detail = 'no longer exists' }
                 } elseif ($text) {
                     $row.Detail = $text.Substring(0, [Math]::Min(300, $text.Length))
                 } else {
@@ -87,7 +88,11 @@ It uses Azure CLI, which is installed on Azure Local machines. Sign in first wit
     }
     $orphans = @($rows | Where-Object { $_.Azure -eq 'missing' })
     $unknown = @($rows | Where-Object { $_.Azure -ne 'present' -and $_.Azure -ne 'missing' })
-    foreach ($o in $orphans) { "ORPHANED_ARC_VM_FOUND: $($o.Name) (resource group $($o.ResourceGroup), subscription $($o.Subscription), cluster role $($o.ClusterRole))" }
+    foreach ($o in $orphans) {
+        $rgNote = ''
+        if ($o.Detail) { $rgNote = ", which $($o.Detail)" }
+        "ORPHANED_ARC_VM_FOUND: $($o.Name) (resource group $($o.ResourceGroup)$rgNote, subscription $($o.Subscription), cluster role $($o.ClusterRole))"
+    }
     foreach ($p in $problems) { "ORPHAN_CHECK_INCOMPLETE: $p" }
     foreach ($u in $unknown) { "ORPHAN_CHECK_INCOMPLETE: could not read $($u.Name) in Azure: $($u.Detail)" }
     if (-not $orphans.Count -and -not $problems.Count -and -not $unknown.Count) {
@@ -100,10 +105,10 @@ It uses Azure CLI, which is installed on Azure Local machines. Sign in first wit
 
 | Output | What it means |
 | --- | --- |
-| `ORPHANED_ARC_VM_FOUND: <name> (resource group <rg>, ..., cluster role '<role name>' ...)` | The VM runs on the cluster, but its Azure resource doesn't exist. This is the issue this article covers. Note the name, the resource group and the cluster role name for the workaround below. |
+| `ORPHANED_ARC_VM_FOUND: <name> (resource group <rg>, ..., cluster role '<role name>' ...)` | The VM runs on the cluster, but its Azure resource doesn't exist. This is the issue this article covers. Note the name, the resource group and the cluster role name for the workaround below. If the line says the resource group no longer exists, it was deleted too; step 2 of the workaround covers that. |
 | `NO_ORPHANED_ARC_VMS` | Every Arc VM on the cluster still has its Azure resource. This issue isn't present. |
 | `NO_ARC_VMS_FOUND_ON_CLUSTER` | The cluster runs no Arc VMs, so nothing was checked. |
-| `ORPHAN_CHECK_INCOMPLETE: <reason>` | A query failed or returned nothing, so at least one VM wasn't checked. Fix the reason it gives (for example, sign in to Azure CLI) and run the check again. Don't read this as "no orphans". |
+| `ORPHAN_CHECK_INCOMPLETE: <reason>` | A query failed or returned nothing, so at least one VM wasn't checked. Fix the reason it gives (for example, sign in to Azure CLI, or use an account that can read the VM's resource group) and run the check again. Don't read this as "no orphans". If it keeps printing the same reason, contact Microsoft Support. |
 
 The check reads the cluster-wide list of VMs, so one machine is enough. The resource group on the cluster can be in lowercase; resource group names aren't case-sensitive in Azure.
 
@@ -156,6 +161,8 @@ The workaround removes the orphaned VM from the cluster for good. Step 2 attache
     The check in [Issue Validation](#issue-validation) prints the VM name and the resource group of each orphaned VM. It reads them from the VM's own tags on the cluster, so it also works for VMs created with Azure CLI. The resource group's **Deployments** list doesn't show VMs created with Azure CLI, so don't rely on it to find the resource group.
 
     Use the same image as the original VM. Recreating with a different image hasn't been verified.
+
+    If the check reported that the resource group no longer exists, create the resource group again first, with the same name, in the same subscription, and recreate the VM in it. Creating a resource group needs an account that can create resource groups in that subscription (for example, Contributor on the subscription); access granted on the deleted resource group was deleted with it. If the VM's image was in that resource group, it was deleted with it: add the same image again first, or stop and contact Microsoft Support.
 
     If the recreate fails, stop and contact Microsoft Support. Don't go on to step 3.
 
@@ -239,6 +246,6 @@ The workaround removes the orphaned VM from the cluster for good. Step 2 attache
 }
 ```
 
-The cleanup is done only when the block prints `CLEANUP_COMPLETE` for every VM you deleted. `CLEANUP_NOT_COMPLETE` means the VM is still on the cluster: wait a few minutes and run the block again, and if it stays, contact Microsoft Support. `CLEANUP_CHECK_INCOMPLETE` means a query failed, so nothing was confirmed; fix the reason it gives and run the block again. Then run the check in [Issue Validation](#issue-validation): it should print `NO_ORPHANED_ARC_VMS` or `NO_ARC_VMS_FOUND_ON_CLUSTER`, with no `ORPHANED_ARC_VM_FOUND` or `ORPHAN_CHECK_INCOMPLETE` line.
+The cleanup is done only when the block prints `CLEANUP_COMPLETE` for every VM you deleted. `CLEANUP_NOT_COMPLETE` means the VM is still on the cluster: wait a few minutes and run the block again, and if it stays, contact Microsoft Support. `CLEANUP_CHECK_INCOMPLETE` means a query failed or the names weren't set, so nothing was confirmed; fix the reason it gives and run the block again, and if the same reason keeps coming back, contact Microsoft Support. Then run the check in [Issue Validation](#issue-validation): it should print `NO_ORPHANED_ARC_VMS` or `NO_ARC_VMS_FOUND_ON_CLUSTER`, with no `ORPHANED_ARC_VM_FOUND` or `ORPHAN_CHECK_INCOMPLETE` line.
 
 If you require further assistance, contact Microsoft Support.
