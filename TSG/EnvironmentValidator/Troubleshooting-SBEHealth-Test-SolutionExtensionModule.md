@@ -238,15 +238,16 @@ if (-not $rerunStart) {
     $before = @($sbeResults | Where-Object { $_.Name -like '*Test-SBEPropertiesValid*' -or $_.Name -like '*Test-SBECredentialsValid*' })
     $after = @($sbeResults | Where-Object { $_.Name -like 'SBEHealth_*' -or $_.Name -like '*Test-S2DFirmwareBinariesPresent*' -or $_.Name -like '*Copy-SBEContentLocalToNode*' -or $_.Name -like '*Test-SBEContentIntegrity*' -or $_.Name -like '*Import-SolutionExtensionModule*' -or $_.Name -like '*Get-SBEHealthCheckResult*' })
     $otherFailed = @($sbeResults | Where-Object { $_.Status -ne 'SUCCESS' -and $module -notcontains $_ -and $before -notcontains $_ -and $after -notcontains $_ })
-    $runs = @($sbeResults | Where-Object { $_.Run } | Select-Object -ExpandProperty Run -Unique)
+    # Count only the SBE health runs' own IDs; earlier results can carry another validator's ID or partner text
+    $runs = @($sbeResults | Where-Object { $_.Run -like '*\SBEHealth\*' } | Select-Object -ExpandProperty Run -Unique)
     if ($sbeResults.Count -eq 0) {
         'SBE_NO_RESULTS_YET: no SBE health result on this node since the start time.'
-    } elseif ($runs.Count -gt 1) {
-        "SBE_MORE_THAN_ONE_RUN: results from $($runs.Count) validation runs since the start time, so they can't be tied to your rerun."
     } elseif (@($module | Where-Object { $_.Status -ne 'SUCCESS' }).Count -gt 0) {
         'SBE_MODULE_STILL_FAILING: Test-SolutionExtensionModule still reports a failure.'
     } elseif (@($before | Where-Object { $_.Status -ne 'SUCCESS' }).Count -gt 0) {
         'SBE_MODULE_NOT_CHECKED: an earlier SBE check failed, so Test-SolutionExtensionModule did not run.'
+    } elseif ($runs.Count -gt 1) {
+        "SBE_MORE_THAN_ONE_RUN: results from $($runs.Count) SBE health runs since the start time and no failure, so they can't be tied to your rerun."
     } elseif ($module.Count -gt 0) {
         'SBE_MODULE_SKIPPED: Test-SolutionExtensionModule skipped health testing, which is not a failure.'
     } elseif ($after.Count -gt 0) {
@@ -267,13 +268,14 @@ an update, and the later SBE content steps. The block reads each result's top-le
 field the product keeps current; partner results have no other status field. The list also shows any other SBE health result that isn't
 `SUCCESS`; a failure there belongs to that check, not to this one. The other result lines:
 
-- `SBE_MODULE_STILL_FAILING`: the module still can't be validated. Go back to step 1 with the new
-  `Detail`.
+- `SBE_MODULE_STILL_FAILING`: the module still can't be validated in at least one SBE health run
+  since the start time. Go back to step 1 with the new `Detail`.
 - `SBE_MODULE_NOT_CHECKED`: `Test-SBEPropertiesValid` or `Test-SBECredentialsValid` failed, so the
   module check didn't run. Fix that check first (see **Related**), then repeat step 3.
-- `SBE_MORE_THAN_ONE_RUN`: another validation run, such as the scheduled daily health check, wrote
-  results in the same window. A scheduled run checks the installed SBE, not the one you re-staged,
-  so its results don't count. Run the step 3 block again right before your next rerun.
+- `SBE_MORE_THAN_ONE_RUN`: more than one SBE health run, such as the scheduled daily health check,
+  wrote results in the same window, and none of them failed the module, properties, or credentials
+  check. A scheduled run checks the installed SBE, not the one you re-staged, so its results don't
+  show that your rerun passed. Run the step 3 block again right before your next rerun.
 - `SBE_NO_RESULTS_YET` or `SBE_MODULE_RESULT_NOT_FOUND` while your rerun is still running: it hasn't
   written its results yet. Wait for it to finish and run the block again.
 - `SBE_NO_RESULTS_YET` after your rerun has finished: this node didn't run the check. Run this block
