@@ -77,13 +77,15 @@ The LCM (lifecycle manager) extension is the Azure Arc extension **AzureEdgeLife
 
 | Result | Meaning | Next step |
 | --- | --- | --- |
-| `LCM_EXTENSION_FIXED` | The active extension is 30.2411.2.789 or later and was enabled successfully. | The registry workaround is not needed on this node. If validation still times out, follow [Mitigation](#mitigation) Option 1 from its step 1 once. If it times out again, follow [Verify the fix](#verify-the-fix), step 3. |
-| `LCM_EXTENSION_AFFECTED` | The node has the version with this issue. | Follow [Mitigation](#mitigation) Option 1. Use Option 2 only if you can't update the extension yet. |
+| `LCM_EXTENSION_FIXED` | The active extension is 30.2411.2.789 or later and was enabled successfully. | The registry workaround is not needed on this node. If validation fails with `installed version [...] is not equal to the required version`, install the required version as in [Mitigation](#mitigation) Option 1, step 2. If validation still times out, follow [Mitigation](#mitigation) Option 1 from its step 1 once. If it times out again, follow [Verify the fix](#verify-the-fix), step 3. |
+| `LCM_EXTENSION_AFFECTED` | The node has the version with this issue. | Follow [Mitigation](#mitigation) Option 1. Use Option 2 only if you can't install the fixed extension yet. |
 | `LCM_EXTENSION_IN_PROGRESS` | An install, update or enable of the extension has not finished. | Wait a few minutes and run the check again. Don't clean up or undo anything until it prints `LCM_EXTENSION_FIXED` or `LCM_EXTENSION_AFFECTED`. If it still prints this after 30 minutes, follow the next step for `LCM_EXTENSION_UNKNOWN`. |
-| `LCM_EXTENSION_FAILED` | The last install, update or enable of the extension failed. The rest of the line shows the version and the error. | Update the extension again as in [Mitigation](#mitigation) Option 1. If it fails again, open a support case and include this line. Until the extension is fixed, a node whose line shows version 30.2411.1.760 can use Option 2. |
-| `LCM_EXTENSION_UNKNOWN` | The check could not tell which version is active or whether it was enabled successfully. The rest of the line shows what it read. | Check **AzureEdgeLifecycleManager** on the node's **Extensions** page in the Azure portal: its version and status. Treat the node as not fixed until the portal shows version 30.2411.2.789 or later with status **Succeeded**. If the portal shows the update failed, update the extension once more as in [Mitigation](#mitigation) Option 1. If it fails again, use Option 2 on that node and open a support case. |
-| `LCM_EXTENSION_OTHER` | An active version older than 30.2411.1.760. | For a version before 30.2411.1.760, see the [2411.0 article](https://github.com/Azure/AzureLocal-Supportability/blob/main/TSG/Deployment/Triggering-deployment-settings-validation-call-results-in-OperationTimeout-2411-0.md). Otherwise, update the extension as in [Mitigation](#mitigation) Option 1. |
+| `LCM_EXTENSION_FAILED` | The last install, update or enable of the extension failed. The rest of the line shows the version and the error. | Install the extension again as in [Mitigation](#mitigation) Option 1, step 2. If it fails again, open a support case and include this line. Until the extension is fixed, a node whose line shows version 30.2411.1.760 can use Option 2. |
+| `LCM_EXTENSION_UNKNOWN` | The check could not tell which version is active or whether it was enabled successfully. The rest of the line shows what it read. | Check **AzureEdgeLifecycleManager** on the node's **Extensions** page in the Azure portal: its version and status. Treat the node as not fixed until the portal shows version 30.2411.2.789 with status **Succeeded**. If the portal shows that the installation failed, install the extension once more as in [Mitigation](#mitigation) Option 1, step 2. If it fails again, use Option 2 on that node and open a support case. |
+| `LCM_EXTENSION_OTHER` | An active version older than 30.2411.1.760. | For a version before 30.2411.1.760, see the [2411.0 article](https://github.com/Azure/AzureLocal-Supportability/blob/main/TSG/Deployment/Triggering-deployment-settings-validation-call-results-in-OperationTimeout-2411-0.md). Otherwise, install the fixed extension as in [Mitigation](#mitigation) Option 1. |
 | `LCM_EXTENSION_NOT_FOUND` | The LCM extension is not installed on this node yet. | This article does not apply until the extension is installed. |
+
+Option 1 is only for an instance whose deployment has not completed. If the instance is already deployed, don't use Option 1 for any result, and keep the date formats as they are unless the check prints `LCM_EXTENSION_FIXED`. Open a support case with the check's output if it prints `LCM_EXTENSION_AFFECTED`, `LCM_EXTENSION_FAILED`, `LCM_EXTENSION_UNKNOWN` or `LCM_EXTENSION_OTHER`, or still prints `LCM_EXTENSION_IN_PROGRESS` after 30 minutes.
 
 The Azure portal shows the same version and its status for **AzureEdgeLifecycleManager** on the node's **Extensions** page under **Azure Arc** > **Machines**.
 
@@ -92,11 +94,15 @@ Nodes are not set with Culture/Language settings matching en-US / English (Unite
 
 # Mitigation
 
-Use Option 1 whenever you can. Option 2 is only a workaround for a node that still has LCM Extension 30.2411.1.760 and can't be updated yet.
+Use Option 1 whenever you can. Option 2 is only a workaround for a node that still has LCM Extension 30.2411.1.760 and can't get the fixed extension yet.
 
-## Mitigation option 1 (recommended): update the LCM extension
+## Mitigation option 1 (recommended): install the fixed LCM extension from the deployment wizard
 
-**Operator action.** In the Azure portal, an administrator opens each node under **Azure Arc** > **Machines**, then **Extensions**, and updates **AzureEdgeLifecycleManager** to version 30.2411.2.789 or later, as described in [Upgrade extensions](https://learn.microsoft.com/azure/azure-arc/servers/manage-vm-extensions-portal#upgrade-extensions). Done when the version check below, run on each node, prints `LCM_EXTENSION_FIXED` on every node. It changes nothing.
+Don't use **Update** for **AzureEdgeLifecycleManager** on a machine's **Extensions** page. Microsoft Learn lists it among the extensions that shouldn't be updated manually, because that can cause issues during deployment ([Extensions not supported for manual upgrade](https://learn.microsoft.com/azure/azure-local/manage/arc-extension-management#extensions-not-supported-for-manual-upgrade)). It can also install a later version than the deployment requires, and validation then fails with `Mandatory extension [Lcm controller] installed version [...] is not equal to the required version [30.2411.2.789]` ([known issues in Azure Local 24xx releases](https://learn.microsoft.com/azure/azure-local/previous-releases/known-issues-24)).
+
+1. **Operator action.** From the Azure Portal, you only need to cleanup the cluster object in the resource group. Note it will have type Azure Local and has a lock on it which must be removed prior to deletion. You do not need to remove the Arc Machine, Storage Account or Keyvault as they can be reused. Done when the cluster object is no longer listed in the resource group.
+2. **Operator action.** In the Azure portal, an administrator starts the Azure Local deployment wizard again. In the wizard's list of machines, the administrator selects each machine to be clustered and then **Install extensions**. The installation takes about 15 minutes. When it has finished on every machine, the administrator selects **Add machines** to refresh the list and checks that **AzureEdgeLifecycleManager** shows version 30.2411.2.789 for each machine. Don't validate yet. Done when every machine shows that version and the check in step 3 prints `LCM_EXTENSION_FIXED` on every node.
+3. On each node, run this check before you validate. It changes nothing. Done when it prints `LCM_EXTENSION_FIXED` on every node. For any other result, follow its row in the [version check](#check-the-lcm-extension-version-on-each-node) table.
 
 ```powershell
 & {
@@ -123,12 +129,9 @@ Use Option 1 whenever you can. Option 2 is only a workaround for a node that sti
 }
 ```
 
-Then:
+4. **Operator action.** In the Azure portal deployment wizard, the administrator selects **Validate selected machines** and continues the deployment. Done when the deployment validation completes without the `OperationTimeout` error.
 
-1. **Operator action.** From the Azure Portal, you only need to cleanup the cluster object in the resource group. Note it will have type Azure Local and has a lock on it which must be removed prior to deletion. You do not need to remove the Arc Machine, Storage Account or Keyvault as they can be reused. Done when the cluster object is no longer listed in the resource group.
-2. **Operator action.** In the Azure portal, an administrator starts the Azure Local Deployment Wizard over again. Done when the deployment validation completes without the `OperationTimeout` error.
-
-## Mitigation option 2 (only if the extension can't be updated yet): change the System account's date format
+## Mitigation option 2 (only if the fixed extension can't be installed yet): change the System account's date format
 
 1. On each node, record the current date formats of the System account. This changes nothing. Save the output: you need it to undo the change.
 
@@ -170,13 +173,16 @@ The restore restarts the LCM Controller service, which runs deployment and lifec
 }
 ```
 
-`NO_UPDATE_RUNNING` means no update is in progress. `UPDATE_RUNNING` means an update is in progress: wait until it finishes. `UPDATE_STATE_UNKNOWN` means the check could not read the update state, for example because the instance is not deployed yet; then rely on the **Deployments** page in the Azure portal.
+The rule depends on whether the instance is deployed, that is, whether its deployment has completed:
+
+- **Before the instance is deployed**, the check normally prints `UPDATE_STATE_UNKNOWN`, because the update service isn't set up yet. You can restore when the instance's **Deployments** page in the Azure portal shows no deployment in progress.
+- **After the instance is deployed**, you can restore only when the check prints `NO_UPDATE_RUNNING`. `UPDATE_RUNNING` means an update is in progress: wait until it finishes, then run the check again. `UPDATE_STATE_UNKNOWN` means the check could not read the update state, and an update can be running: don't restore. Run the check again later. If it keeps printing `UPDATE_STATE_UNKNOWN`, keep the US formats, which can safely stay.
 
 **Changes:** sets the System account's short and long date formats back to the values that you recorded, and restarts the LCM Controller service. It does not change any other setting.
 
 **Plan for:** a time when no deployment, update or other lifecycle operation is running or scheduled; the restart interrupts an operation that is running.
 
-**Stop here and confirm.** The administrator decides whether to keep the US formats or to restore the values recorded in Option 2, step 1. Restore them only on a node where the version check prints `LCM_EXTENSION_FIXED` (on a node with 30.2411.1.760, validation times out again), only after the check above printed `NO_UPDATE_RUNNING`, and only when the instance's **Deployments** page shows no deployment in progress. To restore them, paste each recorded value on its own line between `@'` and `'@` in the commands below, exactly as the record step printed it; this form keeps apostrophes as they are, for example in `d 'de' MMMM 'de' yyyy`. Done when the command in Option 2, step 1, run again, prints the recorded values.
+**Stop here and confirm.** The administrator decides whether to keep the US formats or to restore the values recorded in Option 2, step 1. Restore them only on a node where the version check prints `LCM_EXTENSION_FIXED` (on a node with 30.2411.1.760, validation times out again), and only when the check above allows it: before the instance is deployed, `UPDATE_STATE_UNKNOWN` and no deployment in progress on its **Deployments** page; after it is deployed, only `NO_UPDATE_RUNNING`. To restore them, paste each recorded value on its own line between `@'` and `'@` in the commands below, exactly as the record step printed it; this form keeps apostrophes as they are, for example in `d 'de' MMMM 'de' yyyy`. Done when the command in Option 2, step 1, run again, prints the recorded values.
 
 ```powershell
 $recordedShortDate = @'
