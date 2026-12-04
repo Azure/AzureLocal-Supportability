@@ -297,11 +297,12 @@ Invoke-Command -ComputerName $nodes -ScriptBlock {
 
 # Verify the fix
 
-After a mitigation, start preparation again for the update you were preparing, with preparation only, so nothing is installed. Note the time you start it. To find the update's `ResourceId`, run `Get-SolutionUpdate | Format-Table ResourceId, DisplayName, State`.
+After a mitigation, start preparation again for the update you were preparing, with preparation only, so nothing is installed. The block prints the time it starts preparation, in UTC; note it. To find the update's `ResourceId`, run `Get-SolutionUpdate | Format-Table ResourceId, DisplayName, State`.
 
-**Changes:** starts preparation (download and pre-update health checks) for that one update. It doesn't install the update, and running VMs aren't affected.
+**Changes:** starts preparation (download and pre-update health checks) for that one update. It doesn't install the update, and running VMs aren't affected. After preparing with `-PrepareOnly`, install this update with PowerShell, not the Azure portal: starting it from the portal after a PowerShell preparation isn't supported.
 
 ```powershell
+"Preparation started (UTC): $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture))"
 Get-SolutionUpdate -Id '<ResourceId of the update you were preparing>' | Start-SolutionUpdate -PrepareOnly
 ```
 
@@ -312,7 +313,7 @@ try {
     $last = Get-WinEvent -LogName Application -ErrorAction Stop |
         Where-Object { $_.ProviderName -in @("AzureStack Agent Lifecycle Agent", "ResourceGovernorAgent") -and $_.Message -match "Azure Stack HCI Update Service: Memory Error Limit Reached" } |
         Select-Object -First 1
-    if ($last) { "Newest update service termination on $($env:COMPUTERNAME): $($last.TimeCreated)" } else { "No update service termination events found on $($env:COMPUTERNAME)." }
+    if ($last) { "Newest update service termination on $($env:COMPUTERNAME) (UTC): $($last.TimeCreated.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture))" } else { "No update service termination events found on $($env:COMPUTERNAME)." }
 }
 catch {
     "EVENT_LOG_NOT_READ on $($env:COMPUTERNAME): the Application log couldn't be read, so this result says nothing about terminations. Error: $($_.Exception.Message)"
@@ -321,6 +322,6 @@ Get-ClusterGroup "Azure Stack HCI Update Service Cluster Group" | Format-Table N
 Get-SolutionUpdate | Format-Table DisplayName, State
 ```
 
-Expected result: on every machine you checked, no termination events, or a newest termination that is older than the time you started preparation again; the cluster group `Online`; and, once preparation finishes, the update's `State` is `ReadyToInstall`.
+Expected result: on every machine you checked, no termination events, or a newest termination that is older than the start time the preparation block printed (both times are UTC); the cluster group `Online`; and, once preparation finishes, the update's `State` is `ReadyToInstall`.
 
-If any machine prints `EVENT_LOG_NOT_READ`, that machine wasn't checked: fix the cause in the error (for example, run PowerShell as an administrator) and run the block there again. If the newest termination on any machine is later than the time you started preparation again, the update service was terminated again. Try the next mitigation in order. If terminations continue after the last-resort step, contact Microsoft Support, and include the output of this block from each machine and of the detection command in [Issue Validation](#issue-validation).
+If any machine prints `EVENT_LOG_NOT_READ`, that machine wasn't checked: fix the cause in the error (for example, run PowerShell as an administrator) and run the block there again. If the newest termination on any machine is later than the start time the preparation block printed, the update service was terminated again. Try the next mitigation in order. If terminations continue after the last-resort step, contact Microsoft Support, and include the output of this block from each machine and of the detection command in [Issue Validation](#issue-validation).
