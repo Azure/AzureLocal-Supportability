@@ -49,8 +49,12 @@ check** (the staged content must match the SBE manifest), confirms the module is
 valid partner certificate, and confirms it carries the `HealthServiceIntegration` tag. The
 outcome is one of:
 
-- **SUCCESS (validated).** The module is present, intact, signed, and health-integration
-  capable, so SBE health testing proceeds.
+- **Validated (no result).** The module is present, intact, signed, and health-integration
+  capable, so SBE health testing proceeds. The check writes no result of its own in this case.
+  The results of the checks that run only after it validates show that it passed: the partner's
+  own health results (named `SBEHealth_<test>`), or `Test-S2DFirmwareBinariesPresent` during an
+  update. Two checks run before it, `Test-SBEPropertiesValid` and `Test-SBECredentialsValid`; if
+  either fails, validation stops there and this check doesn't run.
 - **SUCCESS (skipped).** There is no SBE, or the SBE does not implement health tests / does
   not carry the `HealthServiceIntegration` tag. This is a benign skip, not a failure.
 - **FAILURE (Critical).** The module **could not be validated**: the staged SBE content
@@ -166,17 +170,122 @@ per-solution steps, see the Solution Builder Extension guidance under **Related*
 
 ### 3. Re-run the check
 
-Re-run SBE health validation and confirm the check now passes. During an update you can drive
+Right before you start the rerun, run this block on the node that will run the check, in the
+account you'll use for step 4. If you don't know which node will run it, run the block on every
+node. It records the start time for step 4 and prints it. The file stays in place if you sign out
+or the node restarts, so you can run step 4 from a new session.
+
+**Changes:** writes one small file, `sbe-rerun-start.txt`, in your local application data folder
+(`$env:LOCALAPPDATA`). Nothing else changes.
+
+```powershell
+$startFile = Join-Path $env:LOCALAPPDATA 'sbe-rerun-start.txt'
+$rerunStart = (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+try {
+    Set-Content -LiteralPath $startFile -Value $rerunStart -Encoding ASCII -ErrorAction Stop
+    "SBE rerun start recorded (UTC): $rerunStart"
+}
+catch {
+    "SBE_RERUN_START_NOT_RECORDED: couldn't write $startFile ($($_.Exception.Message)). Make the file writable or delete it, then run this block again before you start the rerun."
+}
+```
+
+If it prints `SBE_RERUN_START_NOT_RECORDED`, don't start the rerun yet: the file may still hold
+an older start time, and step 4 would read it. Fix the file as the message says and run the block
+again.
+
+Then re-run SBE health validation and confirm the check now passes. During an update you can drive
 this with the update precheck; during deployment, re-run the deployment validation step (see
-the Azure Local deployment troubleshooting guidance under **Related**). Confirm
-`Test-SolutionExtensionModule` returns **SUCCESS** (validated, or a benign skip if this SBE
-does not implement health tests).
+the Azure Local deployment troubleshooting guidance under **Related**). Confirm that
+`Test-SolutionExtensionModule` no longer reports **FAILURE**. A validated module writes no result
+of its own, and a benign skip writes **SUCCESS**.
 
 ### 4. Verify the fix
 
-Re-read the Event ID 17205 result (step 1). A fixed check reports `AdditionalData.Status = SUCCESS`
-for `Test-SolutionExtensionModule`, and no new `SBEContentIntegrityErrors_*.txt` is written on the
-next run. In the portal, the SBE health check clears from red on the next validation pass.
+After your step 3 rerun finishes, and before you start another one, run this read-only block on
+the node that ran the check, in the same account. If you ran the step 3 block on every node, run
+this block on every node too. It reads the start time that step 3 recorded and reads the built-in
+and partner SBE health results (Event ID 17205) written since then, so a result from an earlier
+run can't count. It lists the results that show whether the module check ran and passed, and prints
+one result line. If the start time wasn't recorded, it prints `SBE_NO_RERUN_START` and stops. If
+the event log can't be read, it stops with the error instead of reporting a result.
+
+```powershell
+$startFile = Join-Path $env:LOCALAPPDATA 'sbe-rerun-start.txt'
+$rerunStart = $null
+try {
+    $rerunStart = [datetime]::Parse((Get-Content -LiteralPath $startFile -ErrorAction Stop | Select-Object -First 1), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
+}
+catch {
+    $rerunStart = $null
+}
+if (-not $rerunStart) {
+    "SBE_NO_RERUN_START: $startFile is missing or unreadable. Run the first block in step 3, re-run the check, and then run this block again."
+} else {
+    $xpath = "*[System[(EventID=17205) and TimeCreated[@SystemTime>='$($rerunStart.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture))']]]"
+    try {
+        $events = @(Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath $xpath -ErrorAction Stop)
+    }
+    catch {
+        if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $events = @() } else { throw }
+    }
+    # The numeric top-level Status is the one the product keeps current; AdditionalData.Status can be stale or missing
+    $statusOf = { param($r) switch ("$($r.Status)") { '0' { 'SUCCESS' } '1' { 'FAILURE' } '2' { 'ERROR' } default { if ($r.AdditionalData.Status) { "$($r.AdditionalData.Status)" } else { "$($r.Status)" } } } }
+    $sbeResults = @($events | ForEach-Object { $_.Message | ConvertFrom-Json } |
+        Where-Object { $_.Name -like 'AzStackHci_SBEHealth_*' -or $_.Name -like 'SBEHealth_*' } |
+        Select-Object Name, @{n='Status';e={& $statusOf $_}}, @{n='Detail';e={$_.AdditionalData.Detail}}, @{n='Run';e={"$($_.HealthCheckSource)"}})
+    $module = @($sbeResults | Where-Object { $_.Name -like '*Test-SolutionExtensionModule*' })
+    $before = @($sbeResults | Where-Object { $_.Name -like '*Test-SBEPropertiesValid*' -or $_.Name -like '*Test-SBECredentialsValid*' })
+    $after = @($sbeResults | Where-Object { $_.Name -like 'SBEHealth_*' -or $_.Name -like '*Test-S2DFirmwareBinariesPresent*' -or $_.Name -like '*Copy-SBEContentLocalToNode*' -or $_.Name -like '*Test-SBEContentIntegrity*' -or $_.Name -like '*Import-SolutionExtensionModule*' -or $_.Name -like '*Get-SBEHealthCheckResult*' })
+    $otherFailed = @($sbeResults | Where-Object { $_.Status -ne 'SUCCESS' -and $module -notcontains $_ -and $before -notcontains $_ -and $after -notcontains $_ })
+    # Count only the SBE health runs' own IDs; earlier results can carry another validator's ID or partner text
+    $runs = @($sbeResults | Where-Object { $_.Run -like '*\SBEHealth\*' } | Select-Object -ExpandProperty Run -Unique)
+    if ($sbeResults.Count -eq 0) {
+        'SBE_NO_RESULTS_YET: no SBE health result on this node since the start time.'
+    } elseif (@($module | Where-Object { $_.Status -ne 'SUCCESS' }).Count -gt 0) {
+        'SBE_MODULE_STILL_FAILING: Test-SolutionExtensionModule still reports a failure.'
+    } elseif (@($before | Where-Object { $_.Status -ne 'SUCCESS' }).Count -gt 0) {
+        'SBE_MODULE_NOT_CHECKED: an earlier SBE check failed, so Test-SolutionExtensionModule did not run.'
+    } elseif ($runs.Count -gt 1) {
+        "SBE_MORE_THAN_ONE_RUN: results from $($runs.Count) SBE health runs since the start time and no failure, so they can't be tied to your rerun."
+    } elseif ($module.Count -gt 0) {
+        'SBE_MODULE_SKIPPED: Test-SolutionExtensionModule skipped health testing, which is not a failure.'
+    } elseif ($after.Count -gt 0) {
+        'SBE_MODULE_VALIDATED: checks that run only after the module validates wrote results.'
+    } else {
+        'SBE_MODULE_RESULT_NOT_FOUND: no result from Test-SolutionExtensionModule or from a check that runs after it.'
+    }
+    "SBE health results since $($rerunStart.ToLocalTime()): $($sbeResults.Count)"
+    @($before + $module + $after + $otherFailed) | Format-List Name, Status, Detail
+}
+```
+
+The fix worked when your own rerun has finished and the block prints `SBE_MODULE_VALIDATED` or
+`SBE_MODULE_SKIPPED`, and no node prints `SBE_MODULE_STILL_FAILING`. A validated module writes no
+`Test-SolutionExtensionModule` result, so the block looks for results from the checks that run only
+after it validates: the partner's `SBEHealth_*` results, `Test-S2DFirmwareBinariesPresent` during
+an update, and the later SBE content steps. The block reads each result's top-level `Status`, the
+field the product keeps current; partner results have no other status field. The list also shows any other SBE health result that isn't
+`SUCCESS`; a failure there belongs to that check, not to this one. The other result lines:
+
+- `SBE_MODULE_STILL_FAILING`: the module still can't be validated in at least one SBE health run
+  since the start time. Go back to step 1 with the new `Detail`.
+- `SBE_MODULE_NOT_CHECKED`: `Test-SBEPropertiesValid` or `Test-SBECredentialsValid` failed, so the
+  module check didn't run. Fix that check first (see **Related**), then repeat step 3.
+- `SBE_MORE_THAN_ONE_RUN`: more than one SBE health run, such as the scheduled daily health check,
+  wrote results in the same window, and none of them failed the module, properties, or credentials
+  check. A scheduled run checks the installed SBE, not the one you re-staged, so its results don't
+  show that your rerun passed. Run the step 3 block again right before your next rerun.
+- `SBE_NO_RESULTS_YET` or `SBE_MODULE_RESULT_NOT_FOUND` while your rerun is still running: it hasn't
+  written its results yet. Wait for it to finish and run the block again.
+- `SBE_NO_RESULTS_YET` after your rerun has finished: this node didn't run the check. Run this block
+  on the other nodes where you ran the step 3 block; if you ran that block only on this node, run it
+  on every node before the next rerun.
+- `SBE_MODULE_RESULT_NOT_FOUND` after your rerun has finished, or no node shows a result: see
+  [When to escalate](#when-to-escalate).
+
+Also confirm that no new `SBEContentIntegrityErrors_*.txt` is written on the next run. In the
+portal, the SBE health check clears from red on the next validation pass.
 
 ## When to escalate
 
@@ -192,6 +301,9 @@ next run. In the portal, the SBE health check clears from red on the next valida
   issue; escalate to the OEM.
 - The sibling SBE health checks also fail (see **Related**), which can indicate a broader SBE
   configuration or credential problem rather than a content-integrity one.
+- A rerun finishes, but the verify block in step 4 prints `SBE_NO_RESULTS_YET` on every node, or
+  `SBE_MODULE_RESULT_NOT_FOUND`. Include the rerun's own result (the update precheck or the
+  deployment validation step) and the output of the step 4 block from each node.
 
 ## Related
 
