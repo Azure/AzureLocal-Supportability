@@ -42,13 +42,13 @@ The module reports its results only in PowerShell. Where they appear, and where 
 | Surface | Status | Evidence |
 | --- | --- | --- |
 | PowerShell on an Azure Local node | shown | `Test-SupportAksArcKnownIssues`, run in Windows PowerShell 5.1 on the machine you're signed in to, lists each test with its `TestName`, `Status`, and `Message`. A test that found a problem shows `Failed` or `Error`, for example `Validate Cloud Agent Cluster Affinity Rule` with the message `Cloud Agent-CNO cluster affinity rule is not present.` This is the only place the module reports its results. |
-| Azure portal | not-evident | The cluster's **Updates** page shows the system health check results, and the system health check doesn't run these tests. A system health check started while a test was failing (`Invoke-SolutionUpdatePrecheck -SystemHealth`, read with `Get-SolutionUpdateEnvironment -FullHealthCheckDetails` on every machine) has no result that mentions the failing test. So a passing health check doesn't rule out these problems. You may only see their effects, such as a failed solution update or an Azure Arc resource bridge whose status is **Offline**. |
-| Windows event logs | not-evident | While a test was failing and the test ran, no event in the Environment Checker, Azure Stack, health, update, deployment, failover clustering, Application, System, or PowerShell logs on the machine that ran the test mentions the test or its message. The module doesn't write its results to an event log. |
-| Cluster logs (`Get-ClusterLog`) | not-evident | The cluster log of every machine, for a period that includes a test run while a test was failing, has no line about the test or its message. The module doesn't write its results to the cluster log. |
+| Azure portal | not-evident | The cluster's **Updates** page shows the system health check results, and the system health check doesn't run these tests. A system health check started while the cloud agent affinity rule `Cloud Agent-CNO` was missing (`Invoke-SolutionUpdatePrecheck -SystemHealth`, read with `Get-SolutionUpdateEnvironment -FullHealthCheckDetails` on every machine) has no result that mentions the failing test. So a passing health check doesn't rule out these problems. You may only see their effects, such as a failed solution update or an Azure Arc resource bridge whose status is **Offline**. |
+| Windows event logs | not-evident | While the cloud agent affinity rule `Cloud Agent-CNO` was missing and the test ran, no event in the Environment Checker, Azure Stack, health, update, deployment, failover clustering, Application, System, or PowerShell logs on the machine that ran the test mentions the test or its message. The module doesn't write its results to an event log. |
+| Cluster logs (`Get-ClusterLog`) | not-evident | The cluster log of every machine, for a period that includes a test run while the cloud agent affinity rule `Cloud Agent-CNO` was missing, has no line about the test or its message. The module doesn't write its results to the cluster log. |
 | Windows Failover Cluster Manager | shown | `Validate MOC Cloud Agent Running` fails with the message `MOC Cloud Agent is not running. Current state: Offline` when the `MOC Cloud Agent Service` resource in the MOC cloud agent role isn't **Online**, which Failover Cluster Manager shows under **Roles**. A machine that is `Down`, which makes the Failover Cluster service test fail (see [Test for known issues](#test-for-known-issues)), shows as `Down` under **Nodes**. When the cloud agent affinity rule `Cloud Agent-CNO` is missing, no role, resource, or machine changes state while the test is failing, and no failover clustering event names the test. |
 | Windows Admin Center (standalone host) | absent | Not characterized. |
 | Windows Admin Center in the Azure portal | absent | Not characterized. |
-| Component / tool log files (on disk) | not-evident | While a test was failing and the test ran, no file written on the machine that ran the test under the Environment Checker and deployment log folders mentions the test or its message. The module doesn't write a log file. To keep a record, start a transcript as shown in [Support](#support). |
+| Component / tool log files (on disk) | not-evident | While the cloud agent affinity rule `Cloud Agent-CNO` was missing and the test ran, no file written on the machine that ran the test under the Environment Checker and deployment log folders mentions the test or its message. The module doesn't write a log file. To keep a record, start a transcript as shown in [Support](#support). |
 
 ## Prerequisites
 
@@ -459,16 +459,96 @@ After any remediation, run this check. It runs only those two tests and changes 
 
    - `MACHINE-UP-OR-PAUSED`: no machine is `Down`, so the machine is back in the instance. A `Paused:` line names each machine that is `Paused`. Go to step 5.
    - `MACHINE-NOT-YET-UP`: the lines after it name each machine that isn't `Up` or `Paused` yet, with its state. Wait a few minutes and run the check again. If it stays in this state, contact Microsoft Support.
-   - `NODE-CHECK-ERROR`: the instance couldn't be queried yet, for example while the only machine of a single-machine instance starts. Wait a few minutes and run the check again.
+   - `NODE-CHECK-ERROR`: the instance couldn't be queried yet, for example while the only machine of a single-machine instance starts. Wait a few minutes and run the check again. If it stays in this state, contact Microsoft Support.
 
 5. If step 4 printed a `Paused:` line for the machine that step 1 checked, resume it with `Resume-ClusterNode -Name` followed by that machine's name.
 6. Run the check in [If a test has no automatic fix](#if-a-test-has-no-automatic-fix) again.
 
 **Changes:** starting the Cluster service returns the machine to the instance without stopping its VMs. Turning on or restarting the machine from its BMC stops anything still running on it, which is why you check first that it's off or unresponsive. On a single-machine instance, that restart stops every VM on the machine. Clustered VMs normally start again when the instance brings its roles back online; check that the VMs you need are running.
 
+### If the cloud agent affinity rule is missing
+
+The test `Validate Cloud Agent Cluster Affinity Rule` (`MOC-0018`) fails with `Cloud Agent-CNO cluster affinity rule is not present.` when the cluster affinity rule `Cloud Agent-CNO` is missing. That rule keeps the MOC cloud agent role on the same machine as the core cluster group. You can check and fix this one problem on any machine of the instance with the cluster's own commands. These blocks don't use PowerShell remoting or the Support.AksArc module, so they also work when the test can't run.
+
+Check whether the rule exists. This check changes nothing:
+
+```powershell
+try {
+    $rule = Get-ClusterAffinityRule -Name 'Cloud Agent-CNO' -ErrorAction Stop
+    'CNO-RULE-FOUND'
+    "RuleType: $($rule.RuleType). Groups: $(@($rule.Groups) -join ', '). Enabled: $($rule.Enabled)."
+} catch {
+    if ($_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*') { 'CNO-RULE-MISSING' }
+    else { "CNO-RULE-QUERY-FAILED: $($_.Exception.Message)" }
+}
+```
+
+- `CNO-RULE-FOUND`: the rule exists, so the test `MOC-0018` passes. The line after it shows its type, its roles, and whether it's enabled. To check that the rule is complete, run the verify block below.
+- `CNO-RULE-MISSING`: the rule doesn't exist. Run the block below on one machine only.
+- `CNO-RULE-QUERY-FAILED`: the cluster couldn't be queried, so the check can't say whether the rule exists. Fix the reason shown, for example a stopped Cluster service, and run the check again. If it keeps failing, contact Microsoft Support.
+
+**Changes:** creates the cluster affinity rule `Cloud Agent-CNO`, of type `SameNode`, with the MOC cloud agent role (the role that holds the `MOC Cloud Agent Service` resource) and the core cluster group. This is the rule the module's own fix for `MOC-0018` creates. It changes no other cluster setting. If the two roles run on different machines, the cluster moves the core cluster group to the machine that runs the MOC cloud agent role within about a minute and a half after the rule is created; the MOC cloud agent role stays where it is and keeps running. To undo it, remove the rule with `Remove-ClusterAffinityRule -Name 'Cloud Agent-CNO' -Confirm:$false`. Removing the rule doesn't move the core cluster group back; it can stay on any machine.
+
+**Plan for:** the core cluster group holds the cluster name and its IP address. If it moves, connections that use the cluster name can drop for a moment.
+
+Run it on one machine only, so that two machines don't create the rule at the same time:
+
+```powershell
+. {
+    try {
+        $existing = $null
+        try { $existing = Get-ClusterAffinityRule -Name 'Cloud Agent-CNO' -ErrorAction Stop }
+        catch { if ($_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*') { throw } }
+        if ($existing) { 'CNO-RULE-ALREADY-PRESENT' }
+        else {
+            $agent = @(Get-ClusterResource -ErrorAction Stop | Where-Object { $_.Name -eq 'MOC Cloud Agent Service' })
+            $core = @(Get-ClusterGroup -ErrorAction Stop | Where-Object { [string]$_.GroupType -eq 'Cluster' })
+            if ($agent.Count -ne 1 -or $core.Count -ne 1) { "CNO-FIX-REFUSED: found $($agent.Count) MOC cloud agent roles and $($core.Count) core cluster groups; expected one of each." }
+            else {
+                $groups = @([string]$agent[0].OwnerGroup.Name, [string]$core[0].Name)
+                New-ClusterAffinityRule -Name 'Cloud Agent-CNO' -RuleType SameNode -ErrorAction Stop | Out-Null
+                Add-ClusterGroupToAffinityRule -Name 'Cloud Agent-CNO' -Groups $groups -ErrorAction Stop | Out-Null
+                "CNO-RULE-CREATED with $($groups -join ' and ')"
+            }
+        }
+    } catch { "CNO-FIX-ERROR: $($_.Exception.Message)" }
+}
+```
+
+- `CNO-RULE-CREATED`: the rule was created with the two roles named. Run the verify block below.
+- `CNO-RULE-ALREADY-PRESENT`: the rule exists, for example because another machine created it. Run the verify block below.
+- `CNO-FIX-REFUSED`: the block couldn't find exactly one MOC cloud agent role and one core cluster group, so it changed nothing. Contact Microsoft Support.
+- `CNO-FIX-ERROR`: a command failed with the error shown. Run the verify block below: if it prints `CNO-RULE-NOT-AS-EXPECTED`, a rule was created but not completed.
+
+Verify the rule. This check changes nothing:
+
+```powershell
+. {
+    try {
+        $rule = $null
+        try { $rule = Get-ClusterAffinityRule -Name 'Cloud Agent-CNO' -ErrorAction Stop }
+        catch { if ($_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*') { throw } }
+        $agent = @(Get-ClusterResource -ErrorAction Stop | Where-Object { $_.Name -eq 'MOC Cloud Agent Service' })
+        $core = @(Get-ClusterGroup -ErrorAction Stop | Where-Object { [string]$_.GroupType -eq 'Cluster' })
+        $want = @(@($agent | ForEach-Object { [string]$_.OwnerGroup.Name }) + @($core | ForEach-Object { [string]$_.Name }))
+        $have = @(if ($rule) { @($rule.Groups) | ForEach-Object { [string]$_ } })
+        if (-not $rule) { 'CNO-RULE-MISSING' }
+        elseif ($agent.Count -ne 1 -or $core.Count -ne 1) { "CNO-VERIFY-REFUSED: found $($agent.Count) MOC cloud agent roles and $($core.Count) core cluster groups; expected one of each." }
+        elseif ([string]$rule.RuleType -eq 'SameNode' -and [string]$rule.Enabled -eq '1' -and $have.Count -eq 2 -and @($want | Where-Object { $have -notcontains $_ }).Count -eq 0) { 'CNO-RULE-VERIFIED' }
+        else { 'CNO-RULE-NOT-AS-EXPECTED'; "RuleType: $($rule.RuleType). Groups: $($have -join ', '). Enabled: $($rule.Enabled). Expected: SameNode, $($want -join ', '), enabled." }
+    } catch { "CNO-RULE-QUERY-FAILED: $($_.Exception.Message)" }
+}
+```
+
+- `CNO-RULE-VERIFIED`: the rule exists, is enabled, is of type `SameNode`, and holds exactly the MOC cloud agent role and the core cluster group. The fix worked. Run the test in [Verify the fix](#verify-the-fix) if PowerShell remoting works on this instance.
+- `CNO-RULE-NOT-AS-EXPECTED`: the rule exists but differs from the rule the module's fix creates; the line after it shows how. Remove it with `Remove-ClusterAffinityRule -Name 'Cloud Agent-CNO' -Confirm:$false`, run the fix block again once, and verify again. If it still prints this, contact Microsoft Support.
+- `CNO-RULE-MISSING`: the rule doesn't exist. Run the fix block, then this check again. If it still prints this, contact Microsoft Support.
+- `CNO-VERIFY-REFUSED`: the check couldn't find exactly one MOC cloud agent role and one core cluster group, so it can't compare the rule. Don't remove the rule. Contact Microsoft Support.
+- `CNO-RULE-QUERY-FAILED`: the cluster couldn't be queried. Fix the reason shown and run the check again. If it keeps failing, contact Microsoft Support.
+
 ### Verify the fix
 
-Run the test again. The block decides whether the fix is verified: it checks that tests actually ran and that every test passed. It prints one result line first, then the number of tests that ran, then each test that didn't pass:
+Run the test again. The block decides whether the fix is verified: it checks that tests actually ran and that none failed or reported an error. It prints one result line first, then the number of tests that ran, then each test that didn't pass:
 
 ```powershell
 . {
@@ -496,9 +576,9 @@ Run the test again. The block decides whether the fix is verified: it checks tha
 What the first line means:
 
 - `FIX-VERIFIED`: tests ran, so the next line shows a count above 0, for example `Tests run: 23. Failed or error: 0. Warning: 0.`, and every test shows `Passed`. The fix worked.
-- `WARNINGS-TO-REVIEW`: tests ran and none failed, but the listed tests show `Warning`. Read the `Message` of each one and handle it as described in the results table in [Test for known issues](#test-for-known-issues). The remediation command doesn't change anything for a warning.
-- `FIX-NOT-VERIFIED`: the listed tests show `Failed`, `Error`, or another status that isn't `Passed` or `Warning`. Go back to [Test for issues with remediation](#test-for-issues-with-remediation) once, starting with the check for a solution update. If a test is still listed after that, see [Support](#support).
-- `NO-TESTS-RAN`: stop. The module returned no test results, so the fix isn't verified, even though the next line shows `Failed or error: 0`. The error printed above the result line, or the line `The test stopped with an error`, says why. Find that error in the results table in [Test for known issues](#test-for-known-issues), for example `Please ensure you are running this script directly on the host and not over remote powershell` or `Critical Test <test name> failed`, and do what that row says. Then run this check again. The fix is verified only when it prints `FIX-VERIFIED`.
+- `WARNINGS-TO-REVIEW`: tests ran and none failed, so the fix is verified. The listed tests show `Warning`, which the fix doesn't address: read the `Message` of each one and handle it as described in the results table in [Test for known issues](#test-for-known-issues). The remediation command doesn't change anything for a warning.
+- `FIX-NOT-VERIFIED`: the listed tests show `Failed`, `Error`, or another status that isn't `Passed` or `Warning`. Go back to [Test for issues with remediation](#test-for-issues-with-remediation) once, starting with the check for a solution update. If the check prints `FIX-NOT-VERIFIED` again after that, see [Support](#support).
+- `NO-TESTS-RAN`: stop. The module returned no test results, so the fix isn't verified, even though the next line shows `Failed or error: 0`. The error printed above the result line, or the line `The test stopped with an error`, says why. Find that error in the results table in [Test for known issues](#test-for-known-issues), for example `Please ensure you are running this script directly on the host and not over remote powershell` or `Critical Test <test name> failed`, and do what that row says. Then run this check again. If the error isn't in the table, or the check prints `NO-TESTS-RAN` again after you did what the row says, see [Support](#support). The fix is verified only when it prints `FIX-VERIFIED` or `WARNINGS-TO-REVIEW`.
 
 
 ## Support
