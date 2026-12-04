@@ -50,8 +50,11 @@ valid partner certificate, and confirms it carries the `HealthServiceIntegration
 outcome is one of:
 
 - **Validated (no result).** The module is present, intact, signed, and health-integration
-  capable, so SBE health testing proceeds. The check writes no result of its own in this case;
-  the results of the later SBE health checks (for example `Test-SBEVersion`) show that it passed.
+  capable, so SBE health testing proceeds. The check writes no result of its own in this case.
+  The results of the checks that run only after it validates show that it passed: the partner's
+  own health results (named `SBEHealth_<test>`), or `Test-S2DFirmwareBinariesPresent` during an
+  update. Two checks run before it, `Test-SBEPropertiesValid` and `Test-SBECredentialsValid`; if
+  either fails, validation stops there and this check doesn't run.
 - **SUCCESS (skipped).** There is no SBE, or the SBE does not implement health tests / does
   not carry the `HealthServiceIntegration` tag. This is a benign skip, not a failure.
 - **FAILURE (Critical).** The module **could not be validated**: the staged SBE content
@@ -199,13 +202,13 @@ of its own, and a benign skip writes **SUCCESS**.
 
 ### 4. Verify the fix
 
-After the step 3 rerun finishes, and before you start another one, run this read-only block on the
-node that ran the check, in the same account. If you ran the step 3 block on every node, run this
-block on every node too. It reads the start time that step 3 recorded and
-reads only the Event ID 17205 results written since then, so a result from an earlier run can't
-count and no result from the rerun is left out. If the start time wasn't recorded, it prints
-`SBE_NO_RERUN_START` and stops. If the event log can't be read, it stops with the error instead of
-reporting a count.
+After your step 3 rerun finishes, and before you start another one, run this read-only block on
+the node that ran the check, in the same account. If you ran the step 3 block on every node, run
+this block on every node too. It reads the start time that step 3 recorded and reads the built-in
+and partner SBE health results (Event ID 17205) written since then, so a result from an earlier
+run can't count. It lists the results that show whether the module check ran and passed, and prints
+one result line. If the start time wasn't recorded, it prints `SBE_NO_RERUN_START` and stops. If
+the event log can't be read, it stops with the error instead of reporting a result.
 
 ```powershell
 $startFile = Join-Path $env:LOCALAPPDATA 'sbe-rerun-start.txt'
@@ -226,22 +229,61 @@ if (-not $rerunStart) {
     catch {
         if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $events = @() } else { throw }
     }
-    $sbeResults = @($events | ForEach-Object { $_.Message | ConvertFrom-Json } | Where-Object { $_.Name -like 'AzStackHci_SBEHealth_*' })
+    # The numeric top-level Status is the one the product keeps current; AdditionalData.Status can be stale or missing
+    $statusOf = { param($r) switch ("$($r.Status)") { '0' { 'SUCCESS' } '1' { 'FAILURE' } '2' { 'ERROR' } default { if ($r.AdditionalData.Status) { "$($r.AdditionalData.Status)" } else { "$($r.Status)" } } } }
+    $sbeResults = @($events | ForEach-Object { $_.Message | ConvertFrom-Json } |
+        Where-Object { $_.Name -like 'AzStackHci_SBEHealth_*' -or $_.Name -like 'SBEHealth_*' } |
+        Select-Object Name, @{n='Status';e={& $statusOf $_}}, @{n='Detail';e={$_.AdditionalData.Detail}}, @{n='Run';e={"$($_.HealthCheckSource)"}})
+    $module = @($sbeResults | Where-Object { $_.Name -like '*Test-SolutionExtensionModule*' })
+    $before = @($sbeResults | Where-Object { $_.Name -like '*Test-SBEPropertiesValid*' -or $_.Name -like '*Test-SBECredentialsValid*' })
+    $after = @($sbeResults | Where-Object { $_.Name -like 'SBEHealth_*' -or $_.Name -like '*Test-S2DFirmwareBinariesPresent*' -or $_.Name -like '*Copy-SBEContentLocalToNode*' -or $_.Name -like '*Test-SBEContentIntegrity*' -or $_.Name -like '*Import-SolutionExtensionModule*' -or $_.Name -like '*Get-SBEHealthCheckResult*' })
+    $otherFailed = @($sbeResults | Where-Object { $_.Status -ne 'SUCCESS' -and $module -notcontains $_ -and $before -notcontains $_ -and $after -notcontains $_ })
+    $runs = @($sbeResults | Where-Object { $_.Run } | Select-Object -ExpandProperty Run -Unique)
+    if ($sbeResults.Count -eq 0) {
+        'SBE_NO_RESULTS_YET: no SBE health result on this node since the start time.'
+    } elseif ($runs.Count -gt 1) {
+        "SBE_MORE_THAN_ONE_RUN: results from $($runs.Count) validation runs since the start time, so they can't be tied to your rerun."
+    } elseif (@($module | Where-Object { $_.Status -ne 'SUCCESS' }).Count -gt 0) {
+        'SBE_MODULE_STILL_FAILING: Test-SolutionExtensionModule still reports a failure.'
+    } elseif (@($before | Where-Object { $_.Status -ne 'SUCCESS' }).Count -gt 0) {
+        'SBE_MODULE_NOT_CHECKED: an earlier SBE check failed, so Test-SolutionExtensionModule did not run.'
+    } elseif ($module.Count -gt 0) {
+        'SBE_MODULE_SKIPPED: Test-SolutionExtensionModule skipped health testing, which is not a failure.'
+    } elseif ($after.Count -gt 0) {
+        'SBE_MODULE_VALIDATED: checks that run only after the module validates wrote results.'
+    } else {
+        'SBE_MODULE_RESULT_NOT_FOUND: no result from Test-SolutionExtensionModule or from a check that runs after it.'
+    }
     "SBE health results since $($rerunStart.ToLocalTime()): $($sbeResults.Count)"
-    $sbeResults | Where-Object { $_.Name -like '*Test-SolutionExtensionModule*' } |
-        Select-Object Name, @{n='Status';e={$_.AdditionalData.Status}}, @{n='Detail';e={$_.AdditionalData.Detail}}
+    @($before + $module + $after + $otherFailed) | Format-List Name, Status, Detail
 }
 ```
 
-The fix worked when the count is above 0 and no `Test-SolutionExtensionModule` result shows
-`FAILURE`. A validated module shows no `Test-SolutionExtensionModule` row at all, because the check
-writes a result only when it fails or skips; the other SBE health results in the count show that the
-rerun ran. If the count is 0 while the rerun is still running, it hasn't written its results yet:
-wait for it to finish and run the block again. If the count is still 0 after the rerun has finished,
-this node didn't run the check. Run this block on the other nodes where you ran the step 3 block;
-if you ran that block only on this node, run it on every node before the next rerun. If no node
-shows a result after a finished rerun, see [When to escalate](#when-to-escalate). Also confirm that no new `SBEContentIntegrityErrors_*.txt` is written on the
-next run. In the portal, the SBE health check clears from red on the next validation pass.
+The fix worked when your own rerun has finished and the block prints `SBE_MODULE_VALIDATED` or
+`SBE_MODULE_SKIPPED`, and no node prints `SBE_MODULE_STILL_FAILING`. A validated module writes no
+`Test-SolutionExtensionModule` result, so the block looks for results from the checks that run only
+after it validates: the partner's `SBEHealth_*` results, `Test-S2DFirmwareBinariesPresent` during
+an update, and the later SBE content steps. The block reads each result's top-level `Status`, the
+field the product keeps current; partner results have no other status field. The list also shows any other SBE health result that isn't
+`SUCCESS`; a failure there belongs to that check, not to this one. The other result lines:
+
+- `SBE_MODULE_STILL_FAILING`: the module still can't be validated. Go back to step 1 with the new
+  `Detail`.
+- `SBE_MODULE_NOT_CHECKED`: `Test-SBEPropertiesValid` or `Test-SBECredentialsValid` failed, so the
+  module check didn't run. Fix that check first (see **Related**), then repeat step 3.
+- `SBE_MORE_THAN_ONE_RUN`: another validation run, such as the scheduled daily health check, wrote
+  results in the same window. A scheduled run checks the installed SBE, not the one you re-staged,
+  so its results don't count. Run the step 3 block again right before your next rerun.
+- `SBE_NO_RESULTS_YET` or `SBE_MODULE_RESULT_NOT_FOUND` while your rerun is still running: it hasn't
+  written its results yet. Wait for it to finish and run the block again.
+- `SBE_NO_RESULTS_YET` after your rerun has finished: this node didn't run the check. Run this block
+  on the other nodes where you ran the step 3 block; if you ran that block only on this node, run it
+  on every node before the next rerun.
+- `SBE_MODULE_RESULT_NOT_FOUND` after your rerun has finished, or no node shows a result: see
+  [When to escalate](#when-to-escalate).
+
+Also confirm that no new `SBEContentIntegrityErrors_*.txt` is written on the next run. In the
+portal, the SBE health check clears from red on the next validation pass.
 
 ## When to escalate
 
@@ -257,9 +299,9 @@ next run. In the portal, the SBE health check clears from red on the next valida
   issue; escalate to the OEM.
 - The sibling SBE health checks also fail (see **Related**), which can indicate a broader SBE
   configuration or credential problem rather than a content-integrity one.
-- A rerun finishes, but the verify block in step 4 counts 0 SBE health results on every node.
-  Include the rerun's own result (the update precheck or the deployment validation step) and the
-  output of the step 4 block from each node.
+- A rerun finishes, but the verify block in step 4 prints `SBE_NO_RESULTS_YET` on every node, or
+  `SBE_MODULE_RESULT_NOT_FOUND`. Include the rerun's own result (the update precheck or the
+  deployment validation step) and the output of the step 4 block from each node.
 
 ## Related
 
