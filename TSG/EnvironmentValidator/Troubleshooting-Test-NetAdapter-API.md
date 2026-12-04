@@ -68,7 +68,7 @@ The event and the report files below are written only on the machine that ran th
 | Windows Failover Cluster Manager | not-evident | While the check fails, no role, resource or node changes state because of it, and no failover clustering warning or error is logged. If all the physical adapters of a machine that's already in a cluster go down, the other machines log Event ID 1135, the machine leaves the cluster and its roles move to other machines. That's the outage itself, not this check. One adapter going down while another stays Up doesn't remove the machine. |
 | Windows Admin Center (standalone host) | absent | Not characterized. |
 | Windows Admin Center in the Azure portal | absent | Not characterized. |
-| Component / tool log files (on disk) | shown | Each run of the validator writes `AzStackHciEnvironmentReport.json` and `AzStackHciEnvironmentReport.xml` under `$env:USERPROFILE\.AzStackHci` of the account that ran it, on the machine that ran it. The report holds the same result record under `Hardware`, with `"Name": "AzStackHci_Hardware_Test_NetAdapter"`. |
+| Component / tool log files (on disk) | shown | Each run of the validator writes `AzStackHciEnvironmentReport.json` and `AzStackHciEnvironmentReport.xml` on the machine that ran it: a run you start yourself writes them under `$env:USERPROFILE\.AzStackHci` of your account, and deployment and add-node runs write them under `$env:LocalRootFolderPath\MASLogs` as `AzStackHciEnvironmentReport*.json`. A later run renames the previous copy with a date suffix, so open the newest file that holds the record. The report holds the same result record under `Hardware`, with `"Name": "AzStackHci_Hardware_Test_NetAdapter"`. |
 
 ## Cause
 
@@ -107,11 +107,11 @@ Get-NetAdapter -Physical | Where-Object { $_.NdisPhysicalMedium -eq 14 -and $_.P
 
 For each adapter in the list that this machine uses, look at its `Status`. `Disabled` means the adapter is turned off in Windows: turn it on with step 3. `Disconnected` means it's on in Windows but has no link.
 
-**Operator action.** For an adapter that's `Disconnected`, a person checks its cable, its transceiver and the switch port it connects to, at the server and at the switch. Step 4 checks this. Done when step 4 prints `NETADAPTER_UP` and `Get-NetAdapter -Name '<adapter name>'` shows that adapter's `Status` as `Up`.
+**Operator action.** For an adapter that's `Disconnected`, a person checks its cable, its transceiver and the switch port it connects to, at the server and at the switch. Step 4 checks this. Done when step 4 prints `NETADAPTER_UP` and `Get-NetAdapter -Name '<adapter name>'` shows that adapter's `Status` as `Up`. If the link doesn't come back after that, escalate to the network owner with the output of step 1.
 
 #### Step 3: Turn on each disabled adapter this machine uses
 
-**Stop here and confirm.** Before an adapter is turned on, a cluster administrator (or, before deployment, the machine's administrator) confirms it's safe: the adapter is one this machine uses, cabled for its network intents, and nobody turned it off on purpose, for example for a known fault or a change in progress. If it was turned off on purpose, don't turn it on; escalate to whoever turned it off. Replace `<adapter name>` with the `Name` from step 1, and run the block once for each adapter that's safe to turn on. Done when the block shows that adapter's `Status` as `Up`. The link can take 30 seconds or more to come up, so if it isn't `Up` yet, run the block's last line again before you decide it failed.
+**Stop here and confirm.** Before an adapter is turned on, a cluster administrator (or, before deployment, the machine's administrator) confirms it's safe: the adapter is one this machine uses, cabled for its network intents, and nobody turned it off on purpose, for example for a known fault or a change in progress. If it was turned off on purpose, don't turn it on; escalate to whoever turned it off. Replace `<adapter name>` with the `Name` from step 1, and run the block once for each adapter that's safe to turn on. Done when the block shows that adapter's `Status` as `Up`. The link can take 30 seconds or more to come up, so if it isn't `Up` yet, run the block's last line again every 15 seconds for up to 2 minutes. If it still isn't `Up` after 2 minutes, stop: if it shows `Disconnected`, see step 2; otherwise escalate to the cluster's network owner.
 
 ```powershell
 $adapterName = '<adapter name>'
@@ -120,13 +120,13 @@ Start-Sleep -Seconds 15
 Get-NetAdapter -Name $adapterName | Format-Table Name, InterfaceDescription, Status, LinkSpeed -AutoSize
 ```
 
-**Changes:** turns the adapter on in Windows. It doesn't change the adapter's IP address, VLAN or network intent settings. If the machine left its cluster because all its adapters were down, it rejoins once they're Up.
+**Changes:** turns the adapter on in Windows. It doesn't change the adapter's IP address, VLAN or network intent settings. If the machine left its cluster because all its adapters were down, it usually rejoins within a few minutes once they're Up; step 4 checks this.
 
 If the adapter shows `Disconnected` instead, see step 2. If turning it on disrupts the machine's network (another adapter drops, or you lose a connection that worked before), turn the same adapter off again in the same window with `Disable-NetAdapter -Name $adapterName -Confirm:$false`, and escalate to the cluster's network owner before you retry.
 
 #### Step 4: Verify the fix
 
-The link can take 15 seconds or more to come up. This prints `NETADAPTER_UP` and lists the adapters that meet the check's requirements, or prints `NO_NETADAPTER_UP` if none does yet. It's the check's own pass criterion: it doesn't tell you that every adapter you turned on is Up, so confirm those with step 3's output.
+The link can take 15 seconds or more to come up; if it prints `NO_NETADAPTER_UP`, run it again every 15 seconds for up to 2 minutes. If it still prints `NO_NETADAPTER_UP`, go back to step 1 only if it lists an adapter you haven't handled yet. Otherwise stop and escalate, with the output of step 1 and of the table in Mitigation Details: to the network owner, or to the hardware vendor if the adapters show `NdisPhysicalMedium` 0. This prints `NETADAPTER_UP` and lists the adapters that meet the check's requirements, or prints `NO_NETADAPTER_UP` if none does yet. It's the check's own pass criterion: it doesn't tell you that every adapter you turned on is Up, so confirm those with step 3's output.
 
 ```powershell
 $upAdapters = @(Get-NetAdapter -Physical | Where-Object { $_.NdisMedium -eq 0 -and $_.Status -eq 'Up' -and $_.NdisPhysicalMedium -eq 14 -and $_.PnPDeviceID -notlike 'USB\*'})
@@ -134,23 +134,45 @@ if ($upAdapters.Count -gt 0) { 'NETADAPTER_UP' } else { 'NO_NETADAPTER_UP' }
 $upAdapters | Format-Table Name, InterfaceDescription, Status, LinkSpeed -AutoSize
 ```
 
-On a machine that's already in a cluster, also check that the machine is a running cluster member. This prints `CLUSTER_NODE_UP` when its state is `Up`, or `CLUSTER_NODE_NOT_UP` otherwise:
+On a machine that's already in a cluster, also check that the machine is a running cluster member. This prints `CLUSTER_NODE_UP` when its state is `Up`, `CLUSTER_NODE_NOT_UP` otherwise, or `CLUSTER_NODE_STATE_UNKNOWN` if the cluster can't be read from this machine:
 
 ```powershell
-$clusterNode = Get-ClusterNode -Name $env:COMPUTERNAME -ErrorAction Stop
-if ("$($clusterNode.State)" -eq 'Up') { 'CLUSTER_NODE_UP' } else { 'CLUSTER_NODE_NOT_UP' }
-$clusterNode | Format-Table Name, State -AutoSize
+$clusterNode = $null
+try { $clusterNode = Get-ClusterNode -Name $env:COMPUTERNAME -ErrorAction Stop } catch { $clusterNode = $null }
+if ($null -eq $clusterNode) { 'CLUSTER_NODE_STATE_UNKNOWN' } elseif ("$($clusterNode.State)" -eq 'Up') { 'CLUSTER_NODE_UP' } else { 'CLUSTER_NODE_NOT_UP' }
+$clusterNode | Format-Table Name, State, StatusInformation -AutoSize
 ```
+
+If it doesn't print `CLUSTER_NODE_UP`, run it again every 30 seconds for up to 5 minutes. If it still doesn't, read the `State` and `StatusInformation` columns of its output.
+
+**Stop here and confirm.** If `StatusInformation` is `Quarantined`, the machine left the cluster too often (by default 3 times in an hour) and stays out for a set time (by default 2 hours). A cluster administrator confirms that what took its adapters down is fixed before it's brought back. Done when the cluster node check above prints `CLUSTER_NODE_UP`.
+
+```powershell
+Start-ClusterNode -Name $env:COMPUTERNAME -ClearQuarantine
+```
+
+**Changes:** lets this machine rejoin the cluster now instead of after the quarantine time. Roles that moved to other machines don't move back by themselves.
+
+**Stop here and confirm.** If `State` is `Paused`, a cluster administrator confirms that the machine should host roles again. Done when the cluster node check above prints `CLUSTER_NODE_UP`.
+
+```powershell
+Resume-ClusterNode -Name $env:COMPUTERNAME
+```
+
+**Changes:** lets this machine host roles again. Without `-Failback`, it doesn't move roles back to it.
+
+In any other case, including `CLUSTER_NODE_STATE_UNKNOWN`, escalate to the cluster administrator with the check's output.
 
 When it prints `NETADAPTER_UP` on every machine (and `CLUSTER_NODE_UP` on every machine that's in a cluster), run the validation again. On a machine that's already deployed, also do step 5.
 
 #### Step 5: On a deployed machine, check Network ATC
 
-After an adapter comes back Up, Network ATC can leave the network intent that uses it in `Failed` after its retries run out, and it stays there. This lists each intent, its adapters and its status on this machine, and prints `NETINTENT_FAILED` if an intent on this machine has failed, or `NETINTENT_OK` if none has:
+After an adapter comes back Up, Network ATC can leave the network intent that uses it in `Failed` after its retries run out, and it stays there. This lists each intent, its adapters and its status on this machine, and prints `NETINTENT_FAILED` if an intent on this machine has failed, `NETINTENT_OK` if none has, or `NETINTENT_STATUS_UNKNOWN` if the status can't be read or has no row for this machine:
 
 ```powershell
-$intentStatus = @(Get-NetIntentStatus | Where-Object { $_.Host -eq $env:COMPUTERNAME })
-if (@($intentStatus | Where-Object { $_.ConfigurationStatus -eq 'Failed' }).Count -gt 0) { 'NETINTENT_FAILED' } else { 'NETINTENT_OK' }
+$intentStatus = $null
+try { $intentStatus = @(Get-NetIntentStatus -ErrorAction Stop | Where-Object { $_.Host -eq $env:COMPUTERNAME }) } catch { $intentStatus = $null }
+if ($null -eq $intentStatus -or $intentStatus.Count -eq 0) { 'NETINTENT_STATUS_UNKNOWN' } elseif (@($intentStatus | Where-Object { "$($_.ConfigurationStatus)" -eq 'Failed' }).Count -gt 0) { 'NETINTENT_FAILED' } else { 'NETINTENT_OK' }
 Get-NetIntent | Select-Object IntentName, @{ n = 'Adapters'; e = { $_.NetAdapterNamesAsList -join ', ' } } | Format-Table -AutoSize
 $intentStatus | Format-Table IntentName, Host, ConfigurationStatus, ProvisioningStatus, Error, RetryCount -AutoSize
 ```
@@ -165,7 +187,7 @@ Set-NetIntentRetryState -Name '<intent name>' -NodeName $env:COMPUTERNAME
 
 #### Step 6: Verify Network ATC
 
-It can take a minute or more, and an intent can pass through `Validating`, `Retrying`, `Pending` or `Provisioning` on the way. This prints `NETINTENT_OK` only when this machine has at least one intent status row and every row has `ConfigurationStatus` `Success` and `ProvisioningStatus` `Completed`. It prints `NETINTENT_NOT_READY` if a row is in any other state, and `NETINTENT_STATUS_UNKNOWN` if the status can't be read or has no row for this machine. Check that the intent you retried has its own row; if it doesn't, its status is unknown.
+Run it again every 30 seconds for up to 15 minutes; it can take a minute or more, and an intent can pass through `Validating`, `Retrying`, `Pending` or `Provisioning` on the way. This prints `NETINTENT_OK` only when this machine has at least one intent status row and every row has `ConfigurationStatus` `Success` and `ProvisioningStatus` `Completed`. It prints `NETINTENT_NOT_READY` if a row is in any other state, and `NETINTENT_STATUS_UNKNOWN` if the status can't be read or has no row for this machine. Check that the intent you retried has its own row; if it doesn't, its status is unknown. If it doesn't print `NETINTENT_OK` within 15 minutes, stop retrying and escalate to the cluster's network owner with this output.
 
 ```powershell
 $intentStatus = $null
