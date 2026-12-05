@@ -28,13 +28,42 @@ About 10 minutes after validation is started, the following error message will b
 <img width="400" alt="Items" src="https://github.com/user-attachments/assets/4a397318-7d01-4674-9db5-e406fc15a0fe">
 
 ### Additonal Validation Steps
-From the seed node run the following PowerShell command to retrieve the detailed error from the LCM Controller Event log:
+From the seed node run the following PowerShell command to retrieve the detailed error from the LCM Controller Event log. It changes nothing. It reads only the errors logged in the last 24 hours, so an error from an earlier attempt is no longer reported once it is more than 24 hours old. If the validation that timed out started more than 24 hours ago, change `-24` in the `$since` line to cover it, for example to `-72`.
 
 ```powershell
-(Get-WinEvent -LogName Microsoft.AzureStack.LCMController.EventSource/Admin | ? ID -eq 31 | ? LevelDisplayName -eq Error | ? Message -match "String was not recognized as a valid DateTime.").message
+& {
+    $since = (Get-Date).ToUniversalTime().AddHours(-24)
+    $log = 'Microsoft.AzureStack.LCMController.EventSource/Admin'
+    $invariant = [System.Globalization.CultureInfo]::InvariantCulture
+    $sinceText = $since.ToString('yyyy-MM-dd HH:mm:ss', $invariant) + ' UTC'
+    $xpath = "*[System[EventID=31 and Level=2 and TimeCreated[@SystemTime>='" + $since.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $invariant) + "']]]"
+    $events = @()
+    try {
+        $events = @(Get-WinEvent -LogName $log -FilterXPath $xpath -ErrorAction Stop | Where-Object { $_.Message -match 'String was not recognized as a valid DateTime' })
+    } catch {
+        if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') {
+            'EVENT_LOG_NOT_READ: ' + $_.Exception.Message
+            return
+        }
+    }
+    if ($events.Count -gt 0) {
+        'DATE_ERROR_FOUND: ' + $events.Count + ' event 31 date errors since ' + $sinceText
+        $events | ForEach-Object { $_.TimeCreated.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', $invariant) + ' UTC ' + $_.Message }
+    } else {
+        'DATE_ERROR_NOT_FOUND: no event 31 date error since ' + $sinceText
+    }
+}
 ```
 
-You should see output with an error message similar to the following:
+| Result | Meaning | Next step |
+| --- | --- | --- |
+| `DATE_ERROR_FOUND` | The LCM Controller service failed to read a date in the window. Each line after it shows the time (UTC) and the message of one event, similar to the example below. | Run the date format check and the version check below. |
+| `DATE_ERROR_NOT_FOUND` | The log has no such error since the time on the line. | If the validation that timed out started before that time, change `-24` to cover it and run the block once more. Otherwise the event log doesn't confirm this issue; the date format check and the version check below still show whether the node is affected. |
+| `EVENT_LOG_NOT_READ` | The check could not read the LCM Controller event log. The rest of the line shows why. | Run the block once more in a Windows PowerShell window opened with **Run as administrator**. If it still prints this, use the date format check and the version check below. |
+
+If you already applied a mitigation from this article, an error logged before it can still be in the window. Use the check in [Verify the fix](#verify-the-fix), step 3, instead: it counts only the errors logged since the LCM Controller service last started.
+
+The message of each event is similar to the following:
 
 _Error event message from edge common logger: Exception while checking time of notifcation sent, error = System.FormatException: String was not recognized as a valid DateTime.<br>
 &emsp;&emsp;at System.DateTimeParse.Parse(String s, DateTimeFormatInfo dtfi, DateTimeStyles styles)<br>
