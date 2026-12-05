@@ -345,7 +345,7 @@ cluster-wide readiness record. `Invoke-SolutionUpdatePrecheck` returns as soon a
 health check starts, so this block waits for it. It first waits for a health check
 that is already running to finish, then starts a new one and waits until
 `HealthState` is no longer `InProgress` and `HealthCheckDate` is newer than before.
-It stops waiting after two hours. Paste or run the whole block at once.
+Each wait stops after two hours. Paste or run the whole block at once.
 
 ```powershell
 & {
@@ -361,6 +361,7 @@ It stops waiting after two hours. Paste or run the whole block at once.
     }
     $before = $state.HealthCheckDate
     Invoke-SolutionUpdatePrecheck -SystemHealth -ErrorAction Stop | Out-Null
+    $deadline = (Get-Date).AddHours(2)
     do {
         Start-Sleep -Seconds 60
         $state = Get-SolutionUpdateEnvironment -ErrorAction Stop
@@ -380,11 +381,14 @@ covers every check in the run, not just this one. Because this check is Critical
 failure makes `HealthState` `Failure`. A failure of another Critical check does the
 same, and a `Warning` comes from checks of lower severity. So read this check's own
 record: run the first block in step 1 with `$folder = 'System'`. Its `Reading` line
-should show the same time as `HealthCheckDate`, and every row should read `SUCCESS`.
+should show the time of `HealthCheckDate` or a few minutes before it (a run also writes
+a second result file, and `HealthCheckDate` is the time of whichever was written
+last), and every row should read `SUCCESS`.
 If that file has no record of this check, this health check didn't run it, and the
 step 3 result is your confirmation.
 
-`HEALTH_CHECK_NOT_FINISHED` means no new result arrived within two hours. Don't start
+`HEALTH_CHECK_NOT_FINISHED` means a wait ran out after two hours: a health check that was
+already running didn't finish, or the new one left no new result. Don't start
 another health check. Contact Microsoft Support with the output of
 `Get-SolutionUpdateEnvironment | Format-List HealthState, HealthCheckDate`.
 
