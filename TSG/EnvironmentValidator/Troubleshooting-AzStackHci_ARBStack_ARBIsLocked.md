@@ -72,7 +72,7 @@ if (-not $latest) {
 }
 ```
 
-The same record is on the Windows event log as Event ID 17205 in `AzStackHciEnvironmentChecker`, and in the Azure portal on the cluster's **Updates** tab when a pre-update health check fails.
+The same record is on the Windows event log as Event ID 17205 in `AzStackHciEnvironmentChecker`. For the other places the result appears, see the table below.
 
 **Confirm directly against Azure (authoritative).** List the locks on the ARB appliance. First find the appliance, then list its locks:
 
@@ -88,15 +88,15 @@ Any rows returned are the locks that trip this check. No rows means the ARB is n
 
 #### Where this failure appears
 
-The system health check is driven from one machine, the node that owns the **Azure Stack HCI Update Service Cluster Group** role, and the check's event and report files are written only there. `Get-ClusterGroup -Name 'Azure Stack HCI Update Service Cluster Group'` shows the current owner. If the role has moved since the check ran, look on each machine.
+The system health check is driven from one machine, the node that owns the **Azure Stack HCI Update Service Cluster Group** role, and for that run the check's event and report files are written only there. A standalone Environment Checker run writes its own files under `%USERPROFILE%\.AzStackHci` on the node where it runs. `Get-ClusterGroup -Name 'Azure Stack HCI Update Service Cluster Group'` shows the current owner. If the role has moved since the check ran, look on each machine.
 
 | Surface | Status | Evidence |
 | --- | --- | --- |
 | PowerShell on an Azure Local node | shown | The step 1 block prints the check's `Status` and `Detail` from the newest system health check result file, `Updates\HealthCheck\System\HealthCheckResult.EnvironmentChecker.<timestamp>.json` on the infrastructure share. The Update service writes that file only for the daily system health check and `Invoke-SolutionUpdatePrecheck -SystemHealth`. A run that fails still writes it if it reached the Environment Checker step (after a validator exception it holds only the exception records), and only the newest few runs are kept. A pre-update health check for a specific update writes to `Updates\HealthCheck\<update name>\` instead, and a standalone Environment Checker run writes no file. Not every run includes every check, so the newest file may have no record for this one. If there is no file, or no record for the check, use Event ID 17205 on the machine that ran the check. |
-| Azure portal | shown | On the cluster's **Updates** tab, the health check results list each check that failed in the newest system health check, by its display name, here **ARB should not be Locked**, with the status Failed and the check's severity (Informational). A check that passed isn't listed. The tab changes only after the next daily health check or `Invoke-SolutionUpdatePrecheck -SystemHealth`. |
+| Azure portal | absent | Not characterized. |
 | Windows event logs | shown | Log `AzStackHciEnvironmentChecker`, provider `AzStackHciEnvironmentChecker/Telemetry`, Event ID 17205, on the machine that ran the health check only. Every check writes Event ID 17205, so filter the JSON message on `"Name": "AzStackHci_ARBStack_ARBIsLocked"`. A failure is logged at level Warning with `AdditionalData.Status` `FAILURE`, and a pass at level Information with `SUCCESS`. |
 | Cluster logs (`Get-ClusterLog`) | not-evident | The check writes nothing to the cluster log: the cluster log of every machine, generated for a period that includes a health check, has no line naming the check, `EnvironmentChecker` or the ARB. A resource lock is set in Azure, not on a cluster resource, so the cluster service never sees it. |
-| Windows Failover Cluster Manager | not-evident | During a health check, the check doesn't change the state of any role, resource or node on any machine, and it logs no event in `Microsoft-Windows-FailoverClustering/Operational` and no failover clustering event in the System log, so Failover Cluster Manager shows nothing for it, even while the check fails. A failover clustering warning or error, or a role or resource that isn't online, has another cause: investigate it separately. |
+| Windows Failover Cluster Manager | not-evident | During a health check, the check doesn't change the state of any role, resource or node on any machine, and it logs no event in `Microsoft-Windows-FailoverClustering/Operational` and no failover clustering event in the System log, so Failover Cluster Manager shows nothing for it. A failover clustering warning or error, or a role or resource that isn't online, has another cause: investigate it separately. |
 | Windows Admin Center (standalone host) | absent | Not characterized. |
 | Windows Admin Center in the Azure portal | absent | Not characterized. |
 | Component / tool log files (on disk) | shown | On the machine that ran the health check, each run writes a report pair, `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentReport_<yyyyMMdd-HHmmss>.json` and `.xml`. The JSON holds the check's record under `ARBStack`, with `Name` `AzStackHci_ARBStack_ARBIsLocked`, its `Status` and `AdditionalData.Detail`. The run's log on the same machine, `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentChecker_<yyyyMMdd-HHmmss>.log`, has lines tagged `[Test-ARBIsNotLocked]` for the validator's steps (signing in to Azure with the managed identity, then looking for locks), but not the result. |
@@ -196,7 +196,7 @@ Get-SolutionUpdateEnvironment | Format-List HealthState, HealthCheckDate
 
 Confirm `HealthState` is `Success` with a current `HealthCheckDate`. A healthy node reports `ARB is not locked as expected.`
 
-> **Note:** the Azure portal readiness view and the cluster-wide health-check result refresh only when a full health check or `Invoke-SolutionUpdatePrecheck` runs, not on a targeted per-node re-test, so confirm the fix with `az lock list` rather than waiting on the portal.
+> **Note:** the cluster-wide health-check result refreshes only when a full health check or `Invoke-SolutionUpdatePrecheck -SystemHealth` runs, not on a targeted per-node re-test, so confirm the fix with `az lock list` rather than waiting for the next health check.
 
 ## Glossary
 
