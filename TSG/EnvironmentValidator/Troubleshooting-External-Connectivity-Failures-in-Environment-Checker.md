@@ -280,7 +280,7 @@ header, exception, status code, retry count, latency, and TCP result.
 
 ### Where this failure appears
 
-The system health check is driven from one machine, the node that owns the **Azure Stack HCI Update Service Cluster Group** role, and the check's event and report files are written only there. `Get-ClusterGroup -Name 'Azure Stack HCI Update Service Cluster Group'` shows the current owner. If the role has moved since the check ran, look on each machine.
+The system health check is driven from one machine, the node that owns the **Azure Stack HCI Update Service Cluster Group** role, and for that run the check's event and report files are written only there. A standalone Environment Checker run writes its own files under `%USERPROFILE%\.AzStackHci` on the node where it runs. `Get-ClusterGroup -Name 'Azure Stack HCI Update Service Cluster Group'` shows the current owner. If the role has moved since the check ran, look on each machine.
 
 | Surface | Status | Evidence |
 | --- | --- | --- |
@@ -291,7 +291,7 @@ The system health check is driven from one machine, the node that owns the **Azu
 | Windows Failover Cluster Manager | not-evident | During a health check, the check doesn't change the state of any role, resource or node on any machine, and it logs no event in `Microsoft-Windows-FailoverClustering/Operational` and no failover clustering event in the System log, so Failover Cluster Manager shows nothing for it, even while a target fails. A failover clustering warning or error, or a role or resource that isn't online, has another cause: investigate it separately. |
 | Windows Admin Center (standalone host) | shown | Connected to the machine that ran the check, **Events** lists the run's records in the `AzStackHciEnvironmentChecker` log. Each failed endpoint record is Event ID 17205 from `AzStackHciEnvironmentChecker/Telemetry` at level Warning; its message names the service group, for example `"Name": "Geneva_Observability_Services"`, and the target that failed. |
 | Windows Admin Center in the Azure portal | absent | Not characterized. |
-| Component / tool log files (on disk) | shown | On the machine that ran the health check, the run's log, `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentChecker_<yyyyMMdd-HHmmss>.log`, has a `[CRITICAL] [Invoke-WebrequestEx] FAILURE:` line for each failed request, naming the node, the URL and the error, followed by the request's diagnostic record. The run's report, `AzStackHciEnvironmentReport_<yyyyMMdd-HHmmss>.json` in the same folder, holds the endpoint records under `Connectivity`, but in a run where a target failed, those records all read `SUCCESS`, so read the log. |
+| Component / tool log files (on disk) | shown | On the machine that ran the health check, the run's log, `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentChecker_<yyyyMMdd-HHmmss>.log`, has a `[CRITICAL] [Invoke-WebrequestEx] FAILURE:` line for each failed request, naming the node, the URL and the error, followed by the request's diagnostic record. The run's report, `AzStackHciEnvironmentReport_<yyyyMMdd-HHmmss>.json` in the same folder, holds the endpoint records under `Connectivity`, but don't rely on their status: in a health check where a target failed, the report's records for it can still read `SUCCESS`, so read the log. |
 
 ## Collect results from every node
 
