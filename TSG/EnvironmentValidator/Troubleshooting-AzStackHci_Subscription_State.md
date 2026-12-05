@@ -140,10 +140,11 @@ Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath "*[System[(Event
 
 Compare the `Time (UTC)` column across nodes, and with the update's `HealthCheckDate` if an update is blocked; the check's event is logged a few minutes before that time. No rows means this machine has no record of the check: either it didn't run the health check, or no health check has run the check. Neither is a pass.
 
-**The Environment Checker also writes its own log and report on the machine that ran the health check.** Each health check run writes the log `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentChecker_<yyyyMMdd-HHmmss>.log` and the report pair `AzStackHciEnvironmentReport_<yyyyMMdd-HHmmss>.json` and `.xml` in the same folder. The log has lines tagged `[Test-AzureStackHCISubscriptionState]`: one lists the subscription names and states the cmdlet returned (with more than one subscription, all the names come first, then all the states, in the same order), and a later one is the same `Detail` string. If the cmdlet failed, that line instead reads `No AllSubscriptions data returned from <NODE>`, followed by a warning line with the cmdlet's error. The report holds the `AzStackHci_Subscription_State` record; search it with `Select-String`, because `ConvertFrom-Json` in Windows PowerShell 5.1 can't read that file. The health check doesn't write this check to the `AzStackHciEnvironmentChecker.log` under a user's `%USERPROFILE%\.AzStackHci\` folder. These files are on the machine that ran the health check only, so read them there; the HealthCheckResult JSON above is the copy on the cluster share.
+**The Environment Checker also writes its own log and report on the machine that ran the health check.** A health check run writes to the log `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentChecker.log` and the report pair `AzStackHciEnvironmentReport.json` and `.xml` in the same folder. A `_<yyyyMMdd-HHmmss>` suffix is added to their names only when the run's last step archives them, and a run in which this check fails stops before that step, so the newest files, and those of a run this check failed, can still have the plain names. The log has lines tagged `[Test-AzureStackHCISubscriptionState]`: one lists the subscription names and states the cmdlet returned (with more than one subscription, all the names come first, then all the states, in the same order), and a later one is the same `Detail` string. If the cmdlet failed, that line instead reads `No AllSubscriptions data returned from <NODE>`, followed by a warning line with the cmdlet's error. The report holds the `AzStackHci_Subscription_State` record; search it with `Select-String`, because `ConvertFrom-Json` in Windows PowerShell 5.1 can't read that file. The health check doesn't write this check to the `AzStackHciEnvironmentChecker.log` under a user's `%USERPROFILE%\.AzStackHci\` folder. These files are on the machine that ran the health check only, so read them there; the HealthCheckResult JSON above is the copy on the cluster share.
 
 ```powershell
-$log = Get-ChildItem (Join-Path $env:LocalRootFolderPath 'MASLogs') -Filter 'AzStackHciEnvironmentChecker_*.log' -ErrorAction SilentlyContinue |
+$log = Get-ChildItem (Join-Path $env:LocalRootFolderPath 'MASLogs') -Filter 'AzStackHciEnvironmentChecker*.log' -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match '^AzStackHciEnvironmentChecker(_\d{8}-\d{6})?\.log$' } |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $log) {
     Write-Warning "No Environment Checker log in MASLogs on this machine. Run this on the machine that ran the health check."
@@ -153,7 +154,7 @@ if (-not $log) {
 }
 ```
 
-No lines means the newest run on this machine didn't run the check; it isn't a pass.
+No lines means the newest log on this machine has no record of the check; it isn't a pass.
 
 If the customer noticed this because a pending update will not start, confirm it is the blocker:
 
