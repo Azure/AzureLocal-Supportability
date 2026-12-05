@@ -75,7 +75,7 @@ if (-not $latest) {
 }
 ```
 
-The same record is on the Windows event log as Event ID 17205 in `AzStackHciEnvironmentChecker` (read `AdditionalData.Detail` the same way), and in the Azure portal on the cluster's **Updates** tab when a pre-update health check reports a warning.
+The same record is on the Windows event log as Event ID 17205 in `AzStackHciEnvironmentChecker` (read `AdditionalData.Detail` the same way). The Azure portal doesn't show this check; see the table below.
 
 **Read the exact surface the check reads (immediate, on-node).** The check inspects the node's RSoP for ASR rules applied under the ASR policy key. Query it directly to see each Group Policy-managed ASR rule and the scope that applied it:
 
