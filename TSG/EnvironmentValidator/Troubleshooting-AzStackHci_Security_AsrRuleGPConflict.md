@@ -68,14 +68,15 @@ if (-not $latest) {
         ForEach-Object {
             $d = $_.AdditionalData.Detail
             [pscustomobject]@{
+                Node = $_.TargetResourceName
                 NeedsAttention = ($d -ne 'No Group Policy-managed ASR settings were found.')
                 Detail = $d
             }
-        }
+        } | Format-List
 }
 ```
 
-The same record is on the Windows event log as Event ID 17205 in `AzStackHciEnvironmentChecker` (read `AdditionalData.Detail` the same way), and in the Azure portal on the cluster's **Updates** tab when a pre-update health check reports a warning.
+The same record is on the Windows event log as Event ID 17205 in `AzStackHciEnvironmentChecker` (read `AdditionalData.Detail` the same way). The Azure portal doesn't show this check; see the table below.
 
 **Read the exact surface the check reads (immediate, on-node).** The check inspects the node's RSoP for ASR rules applied under the ASR policy key. Query it directly to see each Group Policy-managed ASR rule and the scope that applied it:
 
@@ -110,6 +111,21 @@ Each `ValueName` is an ASR rule GUID and each `SOMID` is the Group Policy scope 
 - `ASR_GP_RULES_FOUND`: the node has Group Policy-managed ASR rules (listed above it). Continue with step 3.
 - `ASR_GP_RULES_NONE`: the node has no Group Policy-managed ASR rules.
 - `ASR_GP_RULES_ERROR`: the node's RSoP could not be read (the error follows the marker). That is not a clean result: resolve the RSoP error, then run the check again.
+
+#### Where this failure appears
+
+The system health check runs on one machine, the node that owns the **Azure Stack HCI Orchestrator Service Cluster Group** role (**ECE Windows Service Cluster Group** on older clusters), and for that run the check's event and report files are written only there. A standalone Environment Checker run writes its own files under `%USERPROFILE%\.AzStackHci` on the node where it runs. `Get-ClusterGroup | Where-Object Name -in 'Azure Stack HCI Orchestrator Service Cluster Group', 'ECE Windows Service Cluster Group'` shows the current owner under either name. If the role has moved since the check ran, look on each machine.
+
+| Surface | Status | Evidence |
+| --- | --- | --- |
+| PowerShell on an Azure Local node | shown | The first step 1 block prints `Node`, `NeedsAttention` and the `Detail` for each node from the newest system health check result file, `Updates\HealthCheck\System\HealthCheckResult.EnvironmentChecker.<timestamp>.json` on the infrastructure share. That file is written only by the daily system health check and `Invoke-SolutionUpdatePrecheck -SystemHealth`. A run that fails still writes it if it reached the Environment Checker step (a validator exception adds an `Environment Validator Exception` record with `Status` `ERROR`), and only the newest few runs are kept. A pre-update health check for a specific update writes to `Updates\HealthCheck\<update name>\` instead, and a standalone Environment Checker run writes no file. Not every run includes every check, so the newest file may have no record for this one. If there is no file, or no record for the check, use Event ID 17205 on the machine that ran the check. The RSoP query in step 1 needs no health check: it reads the Group Policy state that the check reads, on the node where you run it. |
+| Azure portal | not-evident | The health check results on the cluster's **Updates** tab list, for every node, only the checks whose status was Failed in the newest system health check, and the list changes each time a system health check runs. This check's `Status` is always `SUCCESS`, even when it finds Group Policy-managed ASR rules (it reports those as severity WARNING), so it is never listed there. To see which nodes have them, use step 1, or the event log or report files below. |
+| Windows event logs | shown | Log `AzStackHciEnvironmentChecker`, provider `AzStackHciEnvironmentChecker/Telemetry`, Event ID 17205, on the machine that ran the health check only. Every check writes Event ID 17205, so filter on the check name: convert the message from JSON and compare its `Name` with `AzStackHci_Security_AsrRuleGPConflict`, or search the message text for the name in quotes, `"AzStackHci_Security_AsrRuleGPConflict"`. The message puts two spaces after `"Name":`, so a search for `"Name": "AzStackHci_Security_AsrRuleGPConflict"` finds nothing. Each run logs one record per node, and `TargetResourceName` is the node it describes. Every record is logged at level Information, including one that finds Group Policy-managed ASR rules, because the status stays `SUCCESS`. So read `Severity` and `AdditionalData.Detail` rather than the level: only the exact Detail `No Group Policy-managed ASR settings were found.` means the node is clean. Any other Detail, such as one that lists Group Policy-managed rules and their scope (step 2) or one that reports the RSoP query failed, means the node needs attention. |
+| Cluster logs (`Get-ClusterLog`) | not-evident | The check writes nothing to the cluster log: the cluster log of every machine, generated for a period that includes a health check, has no line naming the check or `EnvironmentChecker`. The check reads each node's Group Policy result, not a cluster resource, so the cluster service has nothing to record. |
+| Windows Failover Cluster Manager | not-evident | During a health check, the check doesn't change the state of any role, resource or node on any machine, and it logs no event in `Microsoft-Windows-FailoverClustering/Operational` and no failover clustering event in the System log, so Failover Cluster Manager shows nothing for it, even when it finds Group Policy-managed ASR rules. A failover clustering warning or error, or a role or resource that isn't online, has another cause: investigate it separately. |
+| Windows Admin Center (standalone host) | shown | Connected to the machine that ran the check, **Events** lists the check's result in the `AzStackHciEnvironmentChecker` log: Event ID 17205 from `AzStackHciEnvironmentChecker/Telemetry`, at level Information like every result of this check. Its message names `AzStackHci_Security_AsrRuleGPConflict`. When Group Policy manages ASR rules on the node, `Tags.TestResult` is `ASRGroupPolicyFound` and `AdditionalData.Detail` lists each Group Policy-managed rule with its scope. |
+| Windows Admin Center in the Azure portal | absent | Not characterized. |
+| Component / tool log files (on disk) | shown | On the machine that ran the health check, each run writes a report pair, `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentReport_<yyyyMMdd-HHmmss>.json` and `.xml`. The JSON holds one record per node under `Security`, with `Name` `AzStackHci_Security_AsrRuleGPConflict`, `Severity` and `AdditionalData.Detail`. The run's log on the same machine, `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentChecker_<yyyyMMdd-HHmmss>.log`, has one line per node tagged `[Test-AsrRuleGPConflict]` with the same Detail. |
 
 ### 2. What it looks like: example failure signatures
 
