@@ -149,8 +149,9 @@ window, newest first, with `TimeCreated (UTC)`.
 #### Option C: Windows event log (when the result files are missing)
 
 The same data is written to the Windows event log, but only on the machine that ran the
-health check: the node that owns the **Azure Stack HCI Update Service Cluster Group**
-role (see [Where this failure appears](#where-this-failure-appears)). Run this there.
+health check: the node that owns the **Azure Stack HCI Orchestrator Service Cluster Group**
+role (**ECE Windows Service Cluster Group** on older clusters; see
+[Where this failure appears](#where-this-failure-appears)). Run this there.
 On any other node, no matching events doesn't mean the check passed. In Event Viewer,
 open `Applications and Services Logs` then `AzStackHciEnvironmentChecker` and filter
 for Event ID 17205, or from PowerShell:
@@ -191,18 +192,18 @@ B or C.
 
 #### Where this failure appears
 
-The system health check is driven from one machine, the node that owns the **Azure Stack HCI Update Service Cluster Group** role, and for that run the check's event and report files are written only there. A standalone Environment Checker run writes its own files under `%USERPROFILE%\.AzStackHci` on the node where it runs. `Get-ClusterGroup -Name 'Azure Stack HCI Update Service Cluster Group'` shows the current owner. If the role has moved since the check ran, look on each machine.
+The system health check runs on one machine, the node that owns the **Azure Stack HCI Orchestrator Service Cluster Group** role (**ECE Windows Service Cluster Group** on older clusters), and for that run the check's event and report files are written only there. A standalone Environment Checker run writes its own files under `%USERPROFILE%\.AzStackHci` on the node where it runs. `Get-ClusterGroup | Where-Object Name -in 'Azure Stack HCI Orchestrator Service Cluster Group', 'ECE Windows Service Cluster Group'` shows the current owner under either name. If the role has moved since the check ran, look on each machine.
 
 | Surface | Status | Evidence |
 | --- | --- | --- |
-| PowerShell on an Azure Local node | shown | The Option A block prints `Name`, `Severity`, `Source`, `Detail` and `Remediation` for each failing record of this check from the newest system health check result file, `Updates\HealthCheck\System\HealthCheckResult.EnvironmentChecker.<timestamp>.json` on the infrastructure share, and prints no rows when the check passed. The Update service writes that file only for the daily system health check and `Invoke-SolutionUpdatePrecheck -SystemHealth`. A run that fails still writes it if it reached the Environment Checker step (after a validator exception it holds only the exception records), and only the newest few runs are kept. The health check before a specific update writes to `Updates\HealthCheck\<update name>\` instead (to read it, set `$folder` in the Option A block to the update's `Folder` value, as Option B says), and a standalone Environment Checker run writes no file. Not every run includes every check, so the newest file may have no record for this one. If there is no file, or no record for the check, use Event ID 17205 on the machine that ran the check (Option C). |
+| PowerShell on an Azure Local node | shown | The Option A block prints `Name`, `Severity`, `Source`, `Detail` and `Remediation` for each failing record of this check from the newest system health check result file, `Updates\HealthCheck\System\HealthCheckResult.EnvironmentChecker.<timestamp>.json` on the infrastructure share, and prints no rows when the check passed. That file is written only by the daily system health check and `Invoke-SolutionUpdatePrecheck -SystemHealth`. A run that fails still writes it if it reached the Environment Checker step (a validator exception adds an `Environment Validator Exception` record with `Status` `ERROR`), and only the newest few runs are kept. The health check before a specific update writes to `Updates\HealthCheck\<update name>\` instead (to read it, set `$folder` in the Option A block to the update's `Folder` value, as Option B says), and a standalone Environment Checker run writes no file. Not every run includes every check, so the newest file may have no record for this one. If there is no file, or no record for the check, use Event ID 17205 on the machine that ran the check (Option C). |
 | Azure portal | absent | Not characterized. |
-| Windows event logs | shown | Log `AzStackHciEnvironmentChecker`, provider `AzStackHciEnvironmentChecker/Telemetry`, Event ID 17205, on the machine that ran the health check only. Every check writes Event ID 17205, so filter the JSON message on `"Name": "AzStackHci_DNS_ActiveDirectoryDomainName"` or `"Name": "AzStackHci_DNS_Test_ActiveDirectory_DomainName_Resolution"`, as Option C does. Under `AzStackHci_DNS_ActiveDirectoryDomainName`, each run logs one record for all nodes, with `TargetResourceName` `AllNodes`; under the other name, each record covers one DNS server on one node. The Environment Checker logs a failed result at level Warning with `AdditionalData.Status` `FAILURE`, and a passed one at level Information with `SUCCESS`. |
+| Windows event logs | shown | Log `AzStackHciEnvironmentChecker`, provider `AzStackHciEnvironmentChecker/Telemetry`, Event ID 17205, on the machine that ran the health check only. Every check writes Event ID 17205, so filter on the check name: convert the message from JSON and compare its `Name` with `AzStackHci_DNS_ActiveDirectoryDomainName` or `AzStackHci_DNS_Test_ActiveDirectory_DomainName_Resolution`, as Option C does, or search the message text for either name in quotes, such as `"AzStackHci_DNS_ActiveDirectoryDomainName"`. The message puts two spaces after `"Name":`, so a search for `"Name": "AzStackHci_DNS_ActiveDirectoryDomainName"` finds nothing. Under `AzStackHci_DNS_ActiveDirectoryDomainName`, each run logs one record for all nodes, with `TargetResourceName` `AllNodes`; under the other name, each record covers one DNS server on one node. The Environment Checker logs a failed result at level Warning with `AdditionalData.Status` `FAILURE`, and a passed one at level Information with `SUCCESS`. |
 | Cluster logs (`Get-ClusterLog`) | not-evident | The check writes nothing to the cluster log: the cluster log of every machine, generated for a period that includes a health check, has no line naming the check or `EnvironmentChecker`. The check queries each node's DNS servers for the domain name; it doesn't touch a cluster resource, so the cluster service has nothing to record. |
 | Windows Failover Cluster Manager | not-evident | During a health check, the check doesn't change the state of any role, resource or node on any machine, and it logs no event in `Microsoft-Windows-FailoverClustering/Operational` and no failover clustering event in the System log, so Failover Cluster Manager shows nothing for it. A failover clustering warning or error, or a role or resource that isn't online, has another cause: investigate it separately. |
 | Windows Admin Center (standalone host) | absent | Not characterized. |
 | Windows Admin Center in the Azure portal | absent | Not characterized. |
-| Component / tool log files (on disk) | shown | On the machine that ran the health check, each run writes a report pair, `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentReport_<yyyyMMdd-HHmmss>.json` and `.xml`. The JSON holds the check's record under `DNS`, with `Name` `AzStackHci_DNS_ActiveDirectoryDomainName`, its `Status` and `AdditionalData.Detail`. The run's log on the same machine, `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentChecker_<yyyyMMdd-HHmmss>.log`, has a line tagged `[Test-ActiveDirectoryDomainName]` for each node and DNS server, naming the DNS server queried, the node, the attempt and the records returned. |
+| Component / tool log files (on disk) | shown | On the machine that ran the health check, each run writes a report pair, `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentReport.json` and `.xml`, and a log, `AzStackHciEnvironmentChecker.log`, in the same folder. A run that reaches its last validator step renames them with a `_<yyyyMMdd-HHmmss>` suffix. A run in which this check fails stops before that step, so its files keep the plain names, and the newest renamed files are from an earlier run. The JSON holds the check's record under `DNS`, with `Name` `AzStackHci_DNS_ActiveDirectoryDomainName`, its `Status` and `AdditionalData.Detail`. The log has a line tagged `[Test-ActiveDirectoryDomainName]` for each node and DNS server, naming the DNS server queried, the node, the attempt and the records returned. |
 
 ### 2. What it looks like: example failure signatures
 
@@ -611,8 +612,8 @@ The fix is confirmed only when the block prints `PASSED` for a file written afte
 `NO_RECORD`. `STILL_FAILING` lists the
 failing records: re-read the new `Detail` text, because the failure may have moved to a
 different DNS server or a different node that needs the same fix. `NO_RECORD` means this
-run didn't include the check, so it doesn't show whether the fix worked: confirm with
-`Resolve-DnsName` below, and run the block once more after the next daily health check.
+run didn't include the check, so it doesn't show whether the fix worked: check the node's
+resolver with `Resolve-DnsName` below, and run the block once more after the next daily health check.
 If it still prints `NO_RECORD`, contact Microsoft support. `NO_RESULT_FILE` means no
 result file was found from this node: if the `System` folder is missing here, run the
 block on another node; otherwise no system health check has written a result yet.
@@ -620,19 +621,19 @@ block on another node; otherwise no system health check has written a result yet
 Run Option B again too: if this system
 health check ran with a blocked update's packages, Option B now shows its result for
 that update; otherwise that update's result changes only when its own health check runs
-again. You can also confirm the underlying resolution directly on each node:
+again. You can also check each node's resolver directly:
 
 ```powershell
 Resolve-DnsName -Name (Get-CimInstance Win32_ComputerSystem).Domain -Type A
 ```
 
-A result containing one or more A records means the node can resolve the Active
-Directory domain name.
+A result containing one or more A records shows only that this node's resolver answers for
+the domain name now; it doesn't show that every DNS server the check tests answers.
 
 > **Note:** the cluster-wide `HealthCheckResult` file refreshes only when a full health
 > check or `Invoke-SolutionUpdatePrecheck -SystemHealth` runs, not on a targeted per-node
-> re-test, so confirm the fix on-node with `Resolve-DnsName` rather than waiting for the next
-> health check.
+> re-test. `Resolve-DnsName` shows only that the node's resolver answers now; the fix is
+> confirmed only when the result-file block earlier in this step prints `PASSED`.
 
 ## Glossary
 
