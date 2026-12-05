@@ -56,7 +56,7 @@
   </tr>
   <tr>
     <th style="text-align:left;">Severity</th>
-    <td><strong>Set by each target</strong>: most targets are Critical, and some, including some mandatory targets, are Warning or Informational. A failed Critical target keeps the affected deployment, update, scale-out, or upgrade readiness action blocked.</td>
+    <td><strong>Set by each target</strong>: most targets are Critical, and some, including some mandatory targets, are Warning or Informational. A failed Critical target keeps the affected deployment, update, scale-out, or upgrade readiness action blocked. For an update, a failed Warning target also blocks it unless the warnings are bypassed, for example with <code>Start-SolutionUpdate -IgnoreWarnings</code>.</td>
   </tr>
   <tr>
     <th style="text-align:left;">Primary owner</th>
@@ -78,11 +78,11 @@
 
 > **At a glance**
 > - **Fastest safe action:** run the validator on every node, collect the failed target, exception, TCP result, proxy response, and redirect destination, then give that evidence to the network owner.
-> - **Workload impact:** the commands in this guide do not drain nodes, restart services, reboot hosts, or interrupt running VMs. The blocked fabric operation remains unavailable until every failed Critical target passes.
+> - **Workload impact:** the commands in this guide do not drain nodes, restart services, reboot hosts, or interrupt running VMs. The blocked fabric operation remains unavailable until every failed Critical target passes, and an update also stays blocked while a Warning target fails, unless the warnings are bypassed.
 > - **Ownership boundary:** this is usually a customer network-control issue. Engage the OEM only if an OEM image or appliance configured the proxy, certificate trust, or network policy. Engage Microsoft support or the Environment Validator product group when the target definition appears stale, moved, or inconsistent with the current manifest.
 > - **Do not hardcode an old redirect path:** `https://aka.ms/hciconnectivitytargets` is a short link. Its destination and versioned path can change between releases.
 
-> **Customer-facing status:** One or more Azure Local nodes cannot complete the expected request to a required service endpoint. Existing local workloads normally continue, but while a Critical target fails, the pending deployment or lifecycle action remains blocked. The next step is for the network or proxy owner to review the exact failed destination, emitted port, and any redirect target, then for the cluster administrator to run a fresh validation on every node.
+> **Customer-facing status:** One or more Azure Local nodes cannot complete the expected request to a required service endpoint. Existing local workloads normally continue, but while a Critical target fails, the pending deployment or lifecycle action remains blocked, and an update also stays blocked while a Warning target fails, unless the warnings are bypassed. The next step is for the network or proxy owner to review the exact failed destination, emitted port, and any redirect target, then for the cluster administrator to run a fresh validation on every node.
 
 ## Quick fix
 
@@ -213,7 +213,10 @@ $results |
         @{ n = 'Detail'; e = { $_.AdditionalData.Detail } }
 ```
 
-Expected healthy result: no mandatory target is returned by the failure filter.
+Expected healthy result: the failure filter returns no row with `Severity` `CRITICAL`, and
+for an update no row with `Severity` `WARNING` either, because a failed Warning target also
+blocks an update unless the warnings are bypassed. An `INFORMATIONAL` row doesn't block the
+operation, but its service still can't be reached.
 
 Expected affected result: one or more rows identify the failed target and the failure
 detail. If the command emits no result at all, do not call the node healthy. Confirm that
@@ -274,8 +277,11 @@ Review these files on the node where the validator ran:
 %USERPROFILE%\.AzStackHci\AzStackHciEnvironmentReport.json
 ```
 
-Search the log for the exact failed hostname, `FAILURE`, and the diagnostic object written
-after the failure. Preserve the UTC time, node name, requested URI, response URI, server
+`FailedUrls.txt` is written only by a run without `-PassThru` that found a failure, and a
+later run that passes leaves it in place, so use it only if its `LastWriteTime` is after
+the run you're looking at. The commands in this guide use `-PassThru`, so they don't
+write it. Search the log for the exact failed hostname, `FAILURE`, and the diagnostic
+object written after the failure. Preserve the UTC time, node name, requested URI, response URI, server
 header, exception, status code, retry count, latency, and TCP result.
 
 ### Where this failure appears
@@ -291,7 +297,7 @@ The system health check runs on one machine, the node that owns the **Azure Stac
 | Windows Failover Cluster Manager | not-evident | During a health check, the check doesn't change the state of any role, resource or node on any machine, and it logs no event in `Microsoft-Windows-FailoverClustering/Operational` and no failover clustering event in the System log, so Failover Cluster Manager shows nothing for it, even while a target fails. A failover clustering warning or error, or a role or resource that isn't online, has another cause: investigate it separately. |
 | Windows Admin Center (standalone host) | shown | Connected to the machine that ran the check, **Events** lists the run's records in the `AzStackHciEnvironmentChecker` log. Each failed endpoint record is Event ID 17205 from `AzStackHciEnvironmentChecker/Telemetry` at level Warning; its message names the service group, for example `Geneva_Observability_Services`, and the target that failed. |
 | Windows Admin Center in the Azure portal | absent | Not characterized. |
-| Component / tool log files (on disk) | shown | On the machine that ran the health check, each run writes its log, `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentChecker.log`, and its report, `AzStackHciEnvironmentReport.json` and `.xml`, in the same folder. A run that reaches its last validator step renames them with a `_<yyyyMMdd-HHmmss>` suffix. A run in which a Critical target fails stops before that step, so its files keep the plain names, and the newest renamed files are from an earlier run. The log has an `[Invoke-WebrequestEx] FAILURE:` line for each failed request, tagged with the target's severity (`[CRITICAL]` for a Critical target, `[WARNING]` for a Warning one, `[INFORMATIONAL]` for an Informational one), naming the node, the URL and the error, followed by the request's diagnostic record. The report holds the endpoint records under `Connectivity`; in the files of a run in which a target failed, that target's records read `FAILURE`. |
+| Component / tool log files (on disk) | shown | On the machine that ran the health check, each run writes its log, `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentChecker.log`, and its report, `AzStackHciEnvironmentReport.json` and `.xml`, in the same folder. A run that reaches its last validator step renames them with a `_<yyyyMMdd-HHmmss>` suffix. A run in which a Critical target fails stops before that step, so its files keep the plain names, and the newest renamed files are from an earlier run. Until a run reaches that step, later runs write to the same files: the log keeps every run's lines, each with its time, and the report keeps each check's records from the newest run that ran it, so a renamed set can hold more than one health check. The log has an `[Invoke-WebrequestEx] FAILURE:` line for each failed request, tagged with the target's severity (`[CRITICAL]` for a Critical target, `[WARNING]` for a Warning one, `[INFORMATIONAL]` for an Informational one), naming the node, the URL and the error, followed by the request's diagnostic record. The report holds the endpoint records under `Connectivity`. After a later run in which the target passed, the set can have the failed run's `FAILURE` lines in its log while its report reads `SUCCESS` for the same target, so read the log. |
 
 ## Collect results from every node
 
@@ -631,33 +637,127 @@ The network owner should record:
 
 ## Verify the fix
 
-Run verification from a **new PowerShell process**. A fresh process avoids reusing cached
-DNS or connections from before the network change.
+Run verification from a **new PowerShell process**, so that no connection from before the
+network change is reused. A new process doesn't clear the DNS cache, which the whole node
+shares: if the fix changed DNS, first run `Clear-DnsClientCache` on each node.
+
+**Changes:** empties the node's DNS client cache, which refills as names are looked up
+again. Nothing else changes.
 
 ### 1. Re-run the standalone validator on every node
 
 Repeat the [cluster-wide evidence command](#collect-results-from-every-node). Success
 requires:
 
-- every node returns `SUCCESS`;
 - no node returns `NO DATA`;
-- no mandatory target remains in `Targets`;
-- `FailedUrls.txt` contains no current failure for the target;
+- no node lists a target with `Severity` `CRITICAL` in `Targets`, and for an update none
+  with `Severity` `WARNING` either, unless the warnings are bypassed;
 - a fresh Event ID 17205 or component-log entry records the successful run.
+
+A node returns `FAILURE` for a failed target of any severity. A failed `INFORMATIONAL`
+target doesn't block the operation, and a failed `WARNING` target doesn't block a
+deployment, scale out or upgrade, but the service behind either still can't be reached, so
+give it to the network owner too. Don't use `FailedUrls.txt` to confirm the
+fix: the command runs the validator with `-PassThru`, which doesn't write that file, and a
+run that finds no failure leaves an older file in place.
 
 ### 2. Re-run the blocked fabric health check
 
-For a pending update:
+For a pending update, re-run the system health check and read its endpoint records.
+Paste or run the whole block below at once, on any node. It starts the check with
+`Invoke-SolutionUpdatePrecheck -SystemHealth`, which returns as soon as the check starts,
+so the block then waits: every 30 seconds it reads `Get-SolutionUpdateEnvironment` until
+`HealthState` is `Success`, `Warning` or `Failure` with a `HealthCheckDate` later than the
+start time, for at most 45 minutes. The check itself takes several minutes, depending on
+cluster size. Then the block reads the result file that this run wrote to the `System`
+folder on the infrastructure share and lists each endpoint record that failed, with its
+severity, service group, node and URL:
 
 ```powershell
-Invoke-SolutionUpdatePrecheck -SystemHealth
-Get-SolutionUpdateEnvironment |
-    Format-List HealthState, HealthCheckDate
+& {
+    $ic = [Globalization.CultureInfo]::InvariantCulture
+    $current = @(Get-SolutionUpdateEnvironment -ErrorAction Stop)[0]
+    if ("$($current.HealthState)" -eq 'InProgress') {
+        Write-Output 'ALREADY_RUNNING: a health check is already running, so this block started nothing.'
+        return
+    }
+    $startUtc = (Get-Date).ToUniversalTime()
+    Write-Output ('Started (UTC): ' + $startUtc.ToString('yyyy-MM-dd HH:mm:ss', $ic))
+    Invoke-SolutionUpdatePrecheck -SystemHealth -ErrorAction Stop | Out-Null
+    $finished = $false
+    do {
+        Start-Sleep -Seconds 30
+        $current = @(Get-SolutionUpdateEnvironment -ErrorAction SilentlyContinue)[0]
+        $state = "$($current.HealthState)"
+        $finished = $state -in 'Success', 'Warning', 'Failure' -and $current.HealthCheckDate.ToUniversalTime() -gt $startUtc
+    } until ($finished -or $state -eq 'Error' -or (Get-Date).ToUniversalTime() -gt $startUtc.AddMinutes(45))
+    if (-not $finished) {
+        Write-Output "NOT_FINISHED: no new result yet. HealthState is '$state'."
+        return
+    }
+    Write-Output ('FINISHED: HealthState {0} at {1} UTC.' -f $state, $current.HealthCheckDate.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', $ic))
+    $base = Get-ChildItem 'C:\ClusterStorage' -Directory -ErrorAction SilentlyContinue |
+        ForEach-Object { Join-Path $_.FullName 'Shares\SU1_Infrastructure_1\Updates\HealthCheck\System' } |
+        Where-Object { Test-Path $_ } | Select-Object -First 1
+    $latest = $null
+    if ($base) {
+        $latest = Get-ChildItem $base -Filter 'HealthCheckResult.EnvironmentChecker.*.json' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    }
+    if (-not $latest -or $latest.LastWriteTimeUtc -le $startUtc) {
+        Write-Output 'NO_RESULT_FILE: this node has no result file written by this health check.'
+        return
+    }
+    $severity = @{ '0' = 'Informational'; '1' = 'Warning'; '2' = 'Critical' }
+    $records = @((Get-Content $latest.FullName -Raw | ConvertFrom-Json) | Where-Object { $_.TargetResourceType -eq 'External Endpoint' })
+    $failed = @($records | Where-Object { $_.AdditionalData.Status -ne 'SUCCESS' })
+    if ($records.Count -eq 0) {
+        Write-Output 'NO_RECORD: this health check has no endpoint record.'
+    } elseif ($failed.Count -gt 0) {
+        Write-Output "STILL_FAILING: $($failed.Count) of $($records.Count) endpoint record(s) failed."
+        foreach ($r in $failed) {
+            $sev = "$($r.Severity)"
+            if ($severity.ContainsKey($sev)) { $sev = $severity[$sev] }
+            Write-Output "  $sev $($r.Name) on $($r.AdditionalData.Source): $($r.TargetResourceName)"
+        }
+    } else {
+        Write-Output "PASSED: all $($records.Count) endpoint records passed."
+    }
+}
 ```
 
-Expected result: `HealthState` is `Success` and `HealthCheckDate` reflects the fresh
-precheck. `Warning` means no Critical target failed, but a Warning target or another
-Warning-severity check still did; read the run's endpoint records to see which.
+Expected result: `FINISHED: HealthState Success` followed by `PASSED`. The `HealthState`
+covers every check in the run: `Failure` means at least one Critical check failed, a
+Critical target or another check, and `Warning` means only Warning checks failed. A
+`Warning` still blocks an update unless the warnings are bypassed.
+
+- `STILL_FAILING` lists each failed endpoint record. A `Critical` one keeps the update
+  blocked, and so does a `Warning` one unless the warnings are bypassed. An
+  `Informational` one doesn't block it, but the service behind it still can't be reached:
+  give it to the network owner too.
+- `NO_RECORD` means this run didn't include the connectivity check, so it doesn't show
+  whether the fix worked. Rely on step 1, and read the endpoint records of the next daily
+  health check with the [Event ID 17205 block](#read-event-id-17205) on the machine that
+  ran it.
+- `NO_RESULT_FILE` means the run finished but the block found no result file from it on
+  this node. Read the run's endpoint records with the
+  [Event ID 17205 block](#read-event-id-17205) on the machine that ran it.
+- `ALREADY_RUNNING` means a health check was already running, so the block started
+  nothing. Run the block again when `(Get-SolutionUpdateEnvironment).HealthState` is no
+  longer `InProgress`. If it is still `InProgress` after an hour, contact Microsoft
+  support.
+- `NOT_FINISHED` means the check had no new result after 45 minutes. If `HealthState` is
+  `InProgress`, the check is still running: don't start another one. Run this block again
+  once `(Get-SolutionUpdateEnvironment).HealthState` is no longer `InProgress`; if it is
+  still `InProgress` an hour after the `Started (UTC)` time, or the block prints
+  `NOT_FINISHED` a second time, contact Microsoft support. If it is `Error`, the health check couldn't
+  run or its result couldn't be read: contact Microsoft support. Otherwise the check either
+  ended without writing a result or is waiting for another operation on the cluster, such
+  as an update that is installing; if no other operation is running, contact Microsoft
+  support.
+- If the block stops with an error after the `Started (UTC)` line, the health check didn't
+  start. Read the error, and if it names another operation that is running, run the block
+  again after that operation finishes.
 
 For deployment, scale out, or upgrade, rerun the operation's documented validation step.
 Do not retry the full state-changing operation until the connectivity validation is clean.
