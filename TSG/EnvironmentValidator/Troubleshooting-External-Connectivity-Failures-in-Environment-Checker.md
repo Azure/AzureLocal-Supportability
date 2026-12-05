@@ -72,7 +72,7 @@
   </tr>
   <tr>
     <th style="text-align:left;">Risk summary</th>
-    <td>All node commands in this guide are read-only. Firewall, proxy, TLS-inspection, DNS, or routing changes are shared-infrastructure changes and require the owning team's review and rollback plan.</td>
+    <td>All node commands in this guide are read-only, except <code>Clear-DnsClientCache</code> in Verify the fix, which only empties the node's DNS client cache. Firewall, proxy, TLS-inspection, DNS, or routing changes are shared-infrastructure changes and require the owning team's review and rollback plan.</td>
   </tr>
 </table>
 
@@ -612,7 +612,9 @@ succeed while a later redirect destination fails.
 
 ## Mitigation
 
-All node-side commands in this guide are **[READ-ONLY]**. The actual mitigation belongs
+All node-side commands in this guide are **[READ-ONLY]**, except `Clear-DnsClientCache` in
+[Verify the fix](#verify-the-fix), which only empties the node's DNS client cache. The actual
+mitigation belongs
 to the customer team that owns the network control.
 
 | Failure lane | State-changing action | Risk and rollback |
