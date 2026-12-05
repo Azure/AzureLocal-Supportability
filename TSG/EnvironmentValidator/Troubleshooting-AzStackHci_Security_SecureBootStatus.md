@@ -163,7 +163,7 @@ Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
 } | Sort-Object PSComputerName | Select-Object PSComputerName, Completed
 ```
 
-Nodes that return `False` are the ones to remediate. A node without the cmdlet returns its `UEFICA2023Status` instead, which is only a hint either way, so judge those nodes by their Detail in step 1.
+Nodes that return `False` are the ones to remediate. A node without the cmdlet returns its `UEFICA2023Status` instead, which is only a hint either way, so judge those nodes by their Detail in step 1. On every node that isn't set to UTC, also run the time check in step 1 on that node, whatever the cmdlet returns (the check prints the node's time zone, so run it on every node if you aren't sure): a node ahead of UTC can return `True` before it has restarted on the updated boot manager. Remediate a node where that check prints `RESTART_NEEDED` too (step 5, Case B).
 
 ### 4. Consequences if you do not fix this
 
@@ -288,6 +288,7 @@ All five components (`WindowsUEFICAInstalled`, `MicrosoftUEFICAInstalled`, `Micr
     }
     $before = $state.HealthCheckDate
     if ($null -eq $before) { $before = [datetime]::MinValue }
+    $startedUtc = [datetime]::UtcNow
     try {
         $null = Invoke-SolutionUpdatePrecheck -SystemHealth -ErrorAction Stop
     } catch {
@@ -301,8 +302,20 @@ All five components (`WindowsUEFICAInstalled`, `MicrosoftUEFICAInstalled`, `Micr
         if ($null -eq $state) { continue }
         if ("$($state.HealthState)" -eq 'InProgress') { $sawRun = $true; continue }
         if ($state.HealthCheckDate -gt $before) {
-            $finished = $state.HealthCheckDate.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
-            "HEALTH_CHECK_FINISHED: HealthState $($state.HealthState), HealthCheckDate $finished UTC"
+            $ic = [Globalization.CultureInfo]::InvariantCulture
+            $folder = Get-ChildItem 'C:\ClusterStorage' -Directory -ErrorAction SilentlyContinue |
+                ForEach-Object { Join-Path $_.FullName 'Shares\SU1_Infrastructure_1\Updates\HealthCheck\System' } |
+                Where-Object { Test-Path $_ } | Select-Object -First 1
+            $file = $null
+            if ($folder) {
+                $file = Get-ChildItem $folder -Filter 'HealthCheckResult.EnvironmentChecker.*.json' -ErrorAction SilentlyContinue |
+                    Where-Object { $_.LastWriteTimeUtc -gt $startedUtc } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+            }
+            if (-not $file) {
+                "HEALTH_CHECK_NO_CHECKER_RESULT: the health check finished but wrote no Environment Checker result file after $($startedUtc.ToString('yyyy-MM-dd HH:mm:ss', $ic)) UTC."
+                return
+            }
+            "HEALTH_CHECK_FINISHED: HealthState $($state.HealthState), started $($startedUtc.ToString('yyyy-MM-dd HH:mm:ss', $ic)) UTC, result file $($file.Name)"
             return
         }
         if ($sawRun) {
@@ -316,14 +329,14 @@ All five components (`WindowsUEFICAInstalled`, `MicrosoftUEFICAInstalled`, `Micr
 
 The block prints one of these:
 
-- `HEALTH_CHECK_FINISHED`: the new health check finished. Continue below.
+- `HEALTH_CHECK_FINISHED`: the new health check finished and wrote a new Environment Checker result file, named in the output. Continue below.
 - `HEALTH_CHECK_BUSY` or `HEALTH_CHECK_NOT_FINISHED`: there's no new result yet. Check whether an update or another operation is running on the cluster, and run the block once more after it finishes.
 - `HEALTH_CHECK_NOT_STARTED`: the cmdlet couldn't start the health check, and the text after the marker says why. Resolve that, then run the block once more.
 - `HEALTH_CHECK_STATE_UNKNOWN`: the block couldn't read the health check state; any error above the marker says why. Resolve that, then run the block once more.
-- `HEALTH_CHECK_ENDED_NO_RESULT`: the health check ran but stopped without writing a new result. Contact Microsoft support.
+- `HEALTH_CHECK_ENDED_NO_RESULT` or `HEALTH_CHECK_NO_CHECKER_RESULT`: the health check stopped without writing a new Environment Checker result, so the result files hold only older runs. Contact Microsoft support.
 
 If the second run also prints something other than `HEALTH_CHECK_FINISHED`, contact Microsoft support.
 
-Then read the result with the first step 1 block. It reads the newest result file, which is now this run's. Every node should show `NeedsAttention` `False`, with `Boot Manager Update Status: BootManagerUpdatedAndInUse` and all four certificates `Installed: True`. If the step 1 block prints nothing, this run has no record for the check: read Event ID 17205 on the machine that ran the health check, as the table in step 1 describes. Don't judge this check by `HealthState`: it's `Failure` only when a Critical check fails and `Warning` only when a Warning-severity check fails. This check's `Status` is always `SUCCESS`, so it never changes `HealthState`, and a `Warning` or `Failure` there comes from other checks.
+Then read the result with the first step 1 block. It reads the newest result file, which is now the one the block named. Every node should show `NeedsAttention` `False`, with `Boot Manager Update Status: BootManagerUpdatedAndInUse` and all four certificates `Installed: True`. If the step 1 block prints nothing, this run has no record for the check: read Event ID 17205 on the machine that ran the health check, as the table in step 1 describes, and use only records written after the start time the block printed. That time is in UTC; Event Viewer shows local time. Don't judge this check by `HealthState`: it's `Failure` only when a Critical check fails and `Warning` only when a Warning-severity check fails. This check's `Status` is always `SUCCESS`, so it never changes `HealthState`, and a `Warning` or `Failure` there comes from other checks.
 
 > **Note:** the Azure portal readiness view and the cluster-wide health-check result refresh only when a full health check or `Invoke-SolutionUpdatePrecheck` runs, not on a targeted per-node re-test, so confirm the fix on-node with `Test-AzSSecureBootUpdateCompleted` rather than waiting on the portal.
