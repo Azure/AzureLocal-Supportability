@@ -65,15 +65,20 @@ entry point that matches; they all converge on the same `Detail` string.
 
 #### Option A: Health-check result files on the cluster shared volume (recommended)
 
-Every pre-update health check writes one JSON result file to the cluster's
-infrastructure share. Read the newest one and filter to this check:
+Every system health check (the daily one, or one you start with
+`Invoke-SolutionUpdatePrecheck -SystemHealth`) writes a JSON result file to the
+`Updates\HealthCheck\System` folder on the cluster's infrastructure share. The health
+check that runs before a specific update writes to that update's own folder instead
+(see Option B). Read the newest file and filter to this check:
 
 ```powershell
-$base = 'C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\Updates\HealthCheck\System'
+# 'System' reads the system health check. For a blocked update, set this to the update's Folder value from Option B.
+$folder = 'System'
+$base = Join-Path 'C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\Updates\HealthCheck' $folder
 if (-not (Test-Path $base)) {
     # Fallback: walk all ClusterStorage volumes for the HealthCheck folder.
     $base = Get-ChildItem 'C:\ClusterStorage' -Directory -ErrorAction SilentlyContinue |
-        ForEach-Object { Join-Path $_.FullName 'Shares\SU1_Infrastructure_1\Updates\HealthCheck\System' } |
+        ForEach-Object { Join-Path $_.FullName "Shares\SU1_Infrastructure_1\Updates\HealthCheck\$folder" } |
         Where-Object { Test-Path $_ } | Select-Object -First 1
 }
 
@@ -84,9 +89,9 @@ if ($base) {
 }
 
 if (-not $latest) {
-    Write-Warning "No HealthCheck result file found on this node (the folder is missing or no health check has run yet). Use Option B, C, or D, or run this on a different node."
+    Write-Warning "No HealthCheck result file found in the '$folder' folder (the folder is missing or no health check has written to it yet). Use Option C on the machine that ran the health check."
 } else {
-    Write-Host "Reading: $($latest.FullName)"
+    Write-Host "Reading: $($latest.FullName) (written $($latest.LastWriteTimeUtc.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)) UTC)"
     (Get-Content $latest.FullName -Raw | ConvertFrom-Json) |
         Where-Object {
             $_.Name -in @('AzStackHci_Connectivity_Test_Dns', 'AzStackHci_DNS_ExternalDnsResolution',
@@ -115,18 +120,33 @@ fastest confirmation:
 
 ```powershell
 Get-SolutionUpdate |
-    Select-Object DisplayName, Version, State, HealthCheckResult, HealthCheckDate |
+    Select-Object @{ n = 'Folder'; e = { ($_.ResourceId -split '/')[-1] } },
+        DisplayName, Version, State, HealthState,
+        @{ n = 'HealthCheckDate (UTC)'; e = { if ($_.HealthCheckDate) { $_.HealthCheckDate.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture) } } } |
     Format-Table -AutoSize
 ```
 
-`HealthCheckResult = Failure` with a recent `HealthCheckDate` means the pre-update
-validators failed. Use Option A to see which validator caused it.
+`HealthState = Failure` with a recent `HealthCheckDate` means the newest health check
+for that update failed. That check is either the update's own health check, whose
+results are in a folder named after the update's `Folder` value, or a system health
+check that ran with that update's packages, whose results are in `System`. To see which
+check failed, run the Option A block twice, once with `$folder` set to the update's
+`Folder` value (for example `$folder = '<Folder value>'`) and once with
+`$folder = 'System'`, and use the result whose file was written at, or a few minutes before, the
+update's `HealthCheckDate`. Both times are in UTC. Each run also writes a second result
+file, and `HealthCheckDate` is the time of whichever was written last. If neither file
+matches, use Option C on the machine that ran the health check and read only the rows
+logged in the minutes up to `HealthCheckDate`: Option C lists failures from every run,
+newest first, and shows `TimeCreated` in the node's local time.
 
 #### Option C: Windows event log (when the result files are missing)
 
-The same data is written to the Windows event log on each node. In Event Viewer, open
-`Applications and Services Logs` then `AzStackHciEnvironmentChecker` and filter for
-Event ID 17205, or from PowerShell:
+The same data is written to the Windows event log, but only on the machine that ran the
+health check: the node that owns the **Azure Stack HCI Update Service Cluster Group**
+role (see [Where this failure appears](#where-this-failure-appears)). Run this there.
+On any other node, no matching events doesn't mean the check passed. In Event Viewer,
+open `Applications and Services Logs` then `AzStackHciEnvironmentChecker` and filter
+for Event ID 17205, or from PowerShell:
 
 ```powershell
 Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath "*[System[(EventID=17205)]]" -MaxEvents 2000 |
@@ -158,11 +178,11 @@ The system health check is driven from one machine, the node that owns the **Azu
 
 | Surface | Status | Evidence |
 | --- | --- | --- |
-| PowerShell on an Azure Local node | shown | The Option A block prints `Name`, `Severity`, `Source`, `Detail` and `Remediation` for each failing record of this check from the newest system health check result file, `Updates\HealthCheck\System\HealthCheckResult.EnvironmentChecker.<timestamp>.json` on the infrastructure share, and prints no rows when the check passed. The Update service writes that file only for the daily system health check and `Invoke-SolutionUpdatePrecheck -SystemHealth`. A run that fails still writes it if it reached the Environment Checker step (after a validator exception it holds only the exception records), and only the newest few runs are kept. A pre-update health check for a specific update writes to `Updates\HealthCheck\<update name>\` instead, and a standalone Environment Checker run writes no file. Not every run includes every check, so the newest file may have no record for this one. If there is no file, or no record for the check, use Event ID 17205 on the machine that ran the check (Option C). |
+| PowerShell on an Azure Local node | shown | The Option A block prints `Name`, `Severity`, `Source`, `Detail` and `Remediation` for each failing record of this check from the newest system health check result file, `Updates\HealthCheck\System\HealthCheckResult.EnvironmentChecker.<timestamp>.json` on the infrastructure share, and prints no rows when the check passed. The Update service writes that file only for the daily system health check and `Invoke-SolutionUpdatePrecheck -SystemHealth`. A run that fails still writes it if it reached the Environment Checker step (after a validator exception it holds only the exception records), and only the newest few runs are kept. The health check before a specific update writes to `Updates\HealthCheck\<update name>\` instead (to read it, set `$folder` in the Option A block to the update's `Folder` value, as Option B says), and a standalone Environment Checker run writes no file. Not every run includes every check, so the newest file may have no record for this one. If there is no file, or no record for the check, use Event ID 17205 on the machine that ran the check (Option C). |
 | Azure portal | shown | On the cluster's **Updates** tab, the health check results list each check that failed in the newest system health check, by its display name, with the status Failed and the check's severity (Critical). Under the newer names the display name is **External DNS Resolution**; Option D gives the legacy one. A check that passed isn't listed. The tab changes only after the next daily health check or `Invoke-SolutionUpdatePrecheck -SystemHealth`. |
 | Windows event logs | shown | Log `AzStackHciEnvironmentChecker`, provider `AzStackHciEnvironmentChecker/Telemetry`, Event ID 17205, on the machine that ran the health check only. Every check writes Event ID 17205, so filter the JSON message on the `Name` values in Option C: `AzStackHci_Connectivity_Test_Dns` on builds that use the legacy name, `AzStackHci_DNS_ExternalDnsResolution` or `AzStackHci_DNS_Test_External_Hostname_Resolution` on newer ones. Under `AzStackHci_DNS_ExternalDnsResolution`, each run logs one record for all nodes, with `TargetResourceName` `AllNodes`. A failure is logged at level Warning with `AdditionalData.Status` `FAILURE`, and a pass at level Information with `SUCCESS`. |
-| Cluster logs (`Get-ClusterLog`) | not-evident | The cluster logs of all machines, generated for a period that included a system health check, have no line naming the check or `EnvironmentChecker`. The check queries each node's DNS servers for an external name; it doesn't touch a cluster resource, so the cluster service has nothing to record. |
-| Windows Failover Cluster Manager | not-evident | On every machine, during a system health check run, `Microsoft-Windows-FailoverClustering/Operational` has no event naming the check and no warning or error, and the System log has no failover clustering warning or error. All roles and resources, including the **Azure Stack HCI Update Service Cluster Group** role that runs the check, stay online. A check result is not a cluster resource state, so Failover Cluster Manager has nothing to show. |
+| Cluster logs (`Get-ClusterLog`) | not-evident | The check writes nothing to the cluster log: the cluster log of every machine, generated for a period that includes a health check, has no line naming the check or `EnvironmentChecker`. The check queries each node's DNS servers for an external name; it doesn't touch a cluster resource, so the cluster service has nothing to record. |
+| Windows Failover Cluster Manager | not-evident | During a health check, the check doesn't change the state of any role, resource or node on any machine, and it logs no event in `Microsoft-Windows-FailoverClustering/Operational` and no failover clustering event in the System log, so Failover Cluster Manager shows nothing for it, even while the check fails. A failover clustering warning or error, or a role or resource that isn't online, has another cause: investigate it separately. |
 | Windows Admin Center (standalone host) | absent | Not characterized. |
 | Windows Admin Center in the Azure portal | absent | Not characterized. |
 | Component / tool log files (on disk) | shown | On the machine that ran the health check, each run writes a report pair, `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentReport_<yyyyMMdd-HHmmss>.json` and `.xml`. Under the newer names, the JSON holds the check's record under `DNS`, with its `Name`, `Status` and `AdditionalData.Detail`. The run's log on the same machine, `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentChecker_<yyyyMMdd-HHmmss>.log`, has a line tagged `[Test-ExternalDnsResolution]` for each node and DNS server, naming the server queried, the external name, the node, the attempt and the records returned. |
@@ -558,16 +578,29 @@ or reboot is required for DNS-client changes.
 
 ### 6. Verification: prove the failure cleared
 
-Re-run the pre-update health check. This writes a fresh result file to the cluster
-shared volume and fresh event-log entries on every node:
+Re-run the system health check. This writes a fresh result file to the `System`
+folder on the cluster shared volume and fresh Event ID 17205 entries on the machine
+that runs it. Run both lines in the same PowerShell session:
 
 ```powershell
+$before = (Get-SolutionUpdateEnvironment).HealthCheckDate
 Invoke-SolutionUpdatePrecheck
 ```
 
-This typically takes several minutes depending on cluster size. When it finishes,
-re-run any option from Step 1. The check should return no failing rows. You can also
-confirm the underlying resolution directly on each node:
+The command returns as soon as the check starts; the check itself typically takes
+several minutes depending on cluster size. In the same PowerShell session, it has
+finished when `(Get-SolutionUpdateEnvironment).HealthCheckDate -gt $before` returns
+`True` and `(Get-SolutionUpdateEnvironment).HealthState` is no longer `InProgress`. If
+`HealthState` is no longer `InProgress` but `HealthCheckDate` still isn't later than
+`$before` after about 30 minutes, the check either ended without writing results or is
+still waiting for another operation on the cluster, such as an update that is
+installing, to finish. If no other operation is running, run the two lines again; if the
+same thing happens, contact Microsoft support. Then re-run Option A (with
+`$folder = 'System'`) from Step 1. The check should return no failing rows. Don't use Option C
+here: it also lists failures from earlier runs. Run Option B again too: if this system
+health check ran with a blocked update's packages, Option B now shows its result for
+that update; otherwise that update's result changes only when its own health check runs
+again. You can also confirm the underlying resolution directly on each node:
 
 ```powershell
 Resolve-DnsName -Name microsoft.com -Type A
