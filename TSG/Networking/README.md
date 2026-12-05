@@ -36,6 +36,11 @@ For Network Environment Validator Resources, see [TSG/EnvironmentValidator/Netwo
 ### Host Network
 - [How To: Change the Storage RDMA Transport Between iWARP and RoCEv2](Host-Network/HowTo-HostNetwork-Change-RDMA-Transport-iWARP-RoCEv2.md)
 - [Troubleshoot: Merged Storage Cluster Networks block Update](Host-Network/Troubleshoot-ClusterNetworks-MergedStorageNetworksBlockUpdate.md)
+- [Troubleshoot: Network ATC Intent Status Flapping](Host-Network/Troubleshoot-NetworkATC-Intent-Status-Flapping.md)
+
+| Article | Type | Applicable products | Owner | Validation grade | Automation readiness | Last validation |
+| --- | --- | --- | --- | --- | --- | --- |
+| [Network ATC Intent Status Flapping](Host-Network/Troubleshoot-NetworkATC-Intent-Status-Flapping.md) | Troubleshoot | Azure Local | Windows Network ATC | Not graded | Manual | Not validated |
 
 | Article | Type | Applicable products | Owner |
 | --- | --- | --- | --- |
