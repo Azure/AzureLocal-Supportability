@@ -56,7 +56,7 @@
   </tr>
   <tr>
     <th style="text-align:left;">Severity</th>
-    <td><strong>Critical when a mandatory target fails</strong>. The affected deployment, update, scale-out, or upgrade readiness action remains blocked.</td>
+    <td><strong>Set by each target</strong>: most targets are Critical, and some, including some mandatory targets, are Warning or Informational. A failed Critical target keeps the affected deployment, update, scale-out, or upgrade readiness action blocked.</td>
   </tr>
   <tr>
     <th style="text-align:left;">Primary owner</th>
@@ -78,11 +78,11 @@
 
 > **At a glance**
 > - **Fastest safe action:** run the validator on every node, collect the failed target, exception, TCP result, proxy response, and redirect destination, then give that evidence to the network owner.
-> - **Workload impact:** the commands in this guide do not drain nodes, restart services, reboot hosts, or interrupt running VMs. The blocked fabric operation remains unavailable until every mandatory target passes.
+> - **Workload impact:** the commands in this guide do not drain nodes, restart services, reboot hosts, or interrupt running VMs. The blocked fabric operation remains unavailable until every failed Critical target passes.
 > - **Ownership boundary:** this is usually a customer network-control issue. Engage the OEM only if an OEM image or appliance configured the proxy, certificate trust, or network policy. Engage Microsoft support or the Environment Validator product group when the target definition appears stale, moved, or inconsistent with the current manifest.
 > - **Do not hardcode an old redirect path:** `https://aka.ms/hciconnectivitytargets` is a short link. Its destination and versioned path can change between releases.
 
-> **Customer-facing status:** One or more Azure Local nodes cannot complete the expected request to a required service endpoint. Existing local workloads normally continue, but the pending deployment or lifecycle action remains blocked. The next step is for the network or proxy owner to review the exact failed destination, emitted port, and any redirect target, then for the cluster administrator to run a fresh validation on every node.
+> **Customer-facing status:** One or more Azure Local nodes cannot complete the expected request to a required service endpoint. Existing local workloads normally continue, but while a Critical target fails, the pending deployment or lifecycle action remains blocked. The next step is for the network or proxy owner to review the exact failed destination, emitted port, and any redirect target, then for the cluster administrator to run a fresh validation on every node.
 
 ## Quick fix
 
@@ -280,18 +280,18 @@ header, exception, status code, retry count, latency, and TCP result.
 
 ### Where this failure appears
 
-The system health check is driven from one machine, the node that owns the **Azure Stack HCI Update Service Cluster Group** role, and for that run the check's event and report files are written only there. A standalone Environment Checker run writes its own files under `%USERPROFILE%\.AzStackHci` on the node where it runs. `Get-ClusterGroup -Name 'Azure Stack HCI Update Service Cluster Group'` shows the current owner. If the role has moved since the check ran, look on each machine.
+The system health check runs on one machine, the node that owns the **Azure Stack HCI Orchestrator Service Cluster Group** role (**ECE Windows Service Cluster Group** on older clusters), and for that run the check's event and report files are written only there. A standalone Environment Checker run writes its own files under `%USERPROFILE%\.AzStackHci` on the node where it runs. `Get-ClusterGroup | Where-Object Name -in 'Azure Stack HCI Orchestrator Service Cluster Group', 'ECE Windows Service Cluster Group'` shows the current owner under either name. If the role has moved since the check ran, look on each machine.
 
 | Surface | Status | Evidence |
 | --- | --- | --- |
-| PowerShell on an Azure Local node | shown | On the machine that ran the health check, the Event ID 17205 block above lists each endpoint record with its `Name`, `Target`, `Status` and `Detail`; a target that failed reads `Status` `FAILURE`. After a system health check with a failing target, `Get-SolutionUpdateEnvironment` reports `HealthState` `Failure` with that run's `HealthCheckDate`. |
+| PowerShell on an Azure Local node | shown | On the machine that ran the health check, the Event ID 17205 block above lists each endpoint record with its `Name`, `Target`, `Status` and `Detail`; a target that failed reads `Status` `FAILURE`. After a system health check in which a Critical target failed, `Get-SolutionUpdateEnvironment` reports `HealthState` `Failure` with that run's `HealthCheckDate`; if the only failures are Warning targets, it reports `Warning`. |
 | Azure portal | shown | On the cluster's **Updates** tab, the health check results list each failed endpoint record of the newest system health check by its display name, which names the service group, for example **Observability Services** or **1p metrics and logging**, with the status Failed and the record's severity, for example Critical. One unreachable URL can be listed under several groups. A target that passed isn't listed. The tab changes only after the next daily health check or `Invoke-SolutionUpdatePrecheck -SystemHealth`. |
-| Windows event logs | shown | Log `AzStackHciEnvironmentChecker`, provider `AzStackHciEnvironmentChecker/Telemetry`, Event ID 17205, on the machine that ran the health check only. Every check writes Event ID 17205, so filter the JSON message on `"TargetResourceType": "External Endpoint"`, as the block above does: each record's `Name` is the target's service group, for example `Azure_Arc_Urls`, and no record is named `AzStackHci_Connectivity_ExternalConnectivityFailures`. A run logs one record for each service group, target and node tested, with the node in `AdditionalData.Source`. A failure is logged at level Warning with `AdditionalData.Status` `FAILURE`, and a pass at level Information with `SUCCESS`. |
+| Windows event logs | shown | Log `AzStackHciEnvironmentChecker`, provider `AzStackHciEnvironmentChecker/Telemetry`, Event ID 17205, on the machine that ran the health check only. Every check writes Event ID 17205, so convert the message from JSON and keep the records whose `TargetResourceType` is `External Endpoint`, as the block above does: each record's `Name` is the target's service group, for example `Azure_Arc_Urls`, and no record is named `AzStackHci_Connectivity_ExternalConnectivityFailures`. A run logs one record for each service group, target and node tested, with the node in `AdditionalData.Source`. A failure is logged at level Warning with `AdditionalData.Status` `FAILURE`, and a pass at level Information with `SUCCESS`. |
 | Cluster logs (`Get-ClusterLog`) | not-evident | The check writes nothing to the cluster log: the cluster log of every machine, generated for a period that includes a health check, has no line naming an endpoint record, `External Endpoint` or `EnvironmentChecker`. The check makes web requests from each node; it doesn't touch a cluster resource, so the cluster service has nothing to record. |
 | Windows Failover Cluster Manager | not-evident | During a health check, the check doesn't change the state of any role, resource or node on any machine, and it logs no event in `Microsoft-Windows-FailoverClustering/Operational` and no failover clustering event in the System log, so Failover Cluster Manager shows nothing for it, even while a target fails. A failover clustering warning or error, or a role or resource that isn't online, has another cause: investigate it separately. |
-| Windows Admin Center (standalone host) | shown | Connected to the machine that ran the check, **Events** lists the run's records in the `AzStackHciEnvironmentChecker` log. Each failed endpoint record is Event ID 17205 from `AzStackHciEnvironmentChecker/Telemetry` at level Warning; its message names the service group, for example `"Name": "Geneva_Observability_Services"`, and the target that failed. |
+| Windows Admin Center (standalone host) | shown | Connected to the machine that ran the check, **Events** lists the run's records in the `AzStackHciEnvironmentChecker` log. Each failed endpoint record is Event ID 17205 from `AzStackHciEnvironmentChecker/Telemetry` at level Warning; its message names the service group, for example `Geneva_Observability_Services`, and the target that failed. |
 | Windows Admin Center in the Azure portal | absent | Not characterized. |
-| Component / tool log files (on disk) | shown | On the machine that ran the health check, the run's log, `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentChecker_<yyyyMMdd-HHmmss>.log`, has a `[CRITICAL] [Invoke-WebrequestEx] FAILURE:` line for each failed request, naming the node, the URL and the error, followed by the request's diagnostic record. The run's report, `AzStackHciEnvironmentReport_<yyyyMMdd-HHmmss>.json` in the same folder, holds the endpoint records under `Connectivity`, but don't rely on their status: in a health check where a target failed, the report's records for it can still read `SUCCESS`, so read the log. |
+| Component / tool log files (on disk) | shown | On the machine that ran the health check, each run writes its log, `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentChecker.log`, and its report, `AzStackHciEnvironmentReport.json` and `.xml`, in the same folder. A run that reaches its last validator step renames them with a `_<yyyyMMdd-HHmmss>` suffix. A run in which a Critical target fails stops before that step, so its files keep the plain names, and the newest renamed files are from an earlier run. The log has an `[Invoke-WebrequestEx] FAILURE:` line for each failed request, tagged with the target's severity (`[CRITICAL]` for a Critical target, `[WARNING]` for a Warning one, `[INFORMATIONAL]` for an Informational one), naming the node, the URL and the error, followed by the request's diagnostic record. The report holds the endpoint records under `Connectivity`; in the files of a run in which a target failed, that target's records read `FAILURE`. |
 
 ## Collect results from every node
 
@@ -656,7 +656,8 @@ Get-SolutionUpdateEnvironment |
 ```
 
 Expected result: `HealthState` is `Success` and `HealthCheckDate` reflects the fresh
-precheck.
+precheck. `Warning` means no Critical target failed, but a Warning target or another
+Warning-severity check still did; read the run's endpoint records to see which.
 
 For deployment, scale out, or upgrade, rerun the operation's documented validation step.
 Do not retry the full state-changing operation until the connectivity validation is clean.
