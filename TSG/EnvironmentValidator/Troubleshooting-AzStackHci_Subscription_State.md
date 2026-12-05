@@ -22,6 +22,7 @@
 
 | Date | Version | Summary |
 | --- | --- | --- |
+| 2026-12-05 | 2.2 | Step 1: read an update's health check state from `HealthState` and its own result folder, read the event log and log file on the machine that ran the health check, and say when a result has no record of this check. |
 | 2026-09-24 | 2.1 | Aligned the article with the current validator scope, cmdlet output, and public repository format. |
 | 2026-09-18 | 2.0 | Added the publication contract and safe cloud-deployment recovery boundaries. |
 
@@ -87,13 +88,20 @@ Every node's Azure Stack HCI subscription must be **Active** for the cluster to 
 
 ### 1. Confirm the failure and see where it appears
 
-Read the newest health-check result on a node and flag the subscription-state check:
+Every system health check (the daily one, or one you start with
+`Invoke-SolutionUpdatePrecheck -SystemHealth`) writes a JSON result file to the
+`Updates\HealthCheck\System` folder on the cluster's infrastructure share. The health
+check that runs before a specific update writes to that update's own folder instead
+(see the `Get-SolutionUpdate` block below). Read the newest file and flag the
+subscription-state check:
 
 ```powershell
-$base = 'C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\Updates\HealthCheck\System'
+# 'System' reads the system health check. For a blocked update, set this to the update's Folder value from the Get-SolutionUpdate block below.
+$folder = 'System'
+$base = Join-Path 'C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\Updates\HealthCheck' $folder
 if (-not (Test-Path $base)) {
     $base = Get-ChildItem 'C:\ClusterStorage' -Directory -ErrorAction SilentlyContinue |
-        ForEach-Object { Join-Path $_.FullName 'Shares\SU1_Infrastructure_1\Updates\HealthCheck\System' } |
+        ForEach-Object { Join-Path $_.FullName "Shares\SU1_Infrastructure_1\Updates\HealthCheck\$folder" } |
         Where-Object { Test-Path $_ } | Select-Object -First 1
 }
 $latest = $null
@@ -102,44 +110,70 @@ if ($base) {
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
 }
 if (-not $latest) {
-    Write-Warning "No HealthCheck result on this node; use the authoritative on-box check below, or read the AzStackHciEnvironmentChecker event log (Event ID 17205)."
+    Write-Warning "No HealthCheck result file found in the '$folder' folder; use the authoritative on-box check below, or read Event ID 17205 on the machine that ran the health check."
 } else {
-    (Get-Content $latest.FullName -Raw | ConvertFrom-Json) |
-        Where-Object { $_.Name -like '*Subscription_State*' } |
-        ForEach-Object {
-            [pscustomobject]@{
-                Status = $_.AdditionalData.Status
-                Source = $_.AdditionalData.Source
-                Detail = $_.AdditionalData.Detail
-            }
+    Write-Host "Reading: $($latest.FullName) (written $($latest.LastWriteTimeUtc.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)) UTC)"
+    $records = @((Get-Content $latest.FullName -Raw | ConvertFrom-Json) |
+        Where-Object { $_.Name -like '*Subscription_State*' })
+    if ($records.Count -eq 0) {
+        Write-Warning "This file has no AzStackHci_Subscription_State record. That isn't a pass: use the authoritative on-box check below."
+    }
+    $records | ForEach-Object {
+        [pscustomobject]@{
+            Status = $_.AdditionalData.Status
+            Source = $_.AdditionalData.Source
+            Detail = $_.AdditionalData.Detail
         }
+    }
 }
 ```
 
-The same record is on the Windows event log as Event ID 17205 in `AzStackHciEnvironmentChecker`, and in the Azure portal on the cluster's **Updates** tab when a pre-update health check fails. When the cluster share is unreadable, read the same result straight from the event log:
+The same record is in the Windows event log as Event ID 17205 in `AzStackHciEnvironmentChecker`, but only on the machine that ran the health check. It's also in the Azure portal on the cluster's **Updates** tab when a pre-update health check fails. When the cluster share is unreadable, read the same result straight from the event log. If you don't know which node ran the health check, run this on each node and use the newest records:
 
 ```powershell
 Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath "*[System[(EventID=17205)]]" |
   ForEach-Object { try { $_.Message | ConvertFrom-Json } catch { } } |
   Where-Object { $_.Name -eq 'AzStackHci_Subscription_State' } |
   Sort-Object { $_.Timestamp } -Descending |
-  Select-Object -First 10 @{n='Status';e={$_.AdditionalData.Status}}, @{n='Source';e={$_.AdditionalData.Source}}, @{n='Detail';e={$_.AdditionalData.Detail}}
+  Select-Object -First 10 @{n='Time (UTC)';e={$_.Timestamp.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)}}, @{n='Status';e={$_.AdditionalData.Status}}, @{n='Source';e={$_.AdditionalData.Source}}, @{n='Detail';e={$_.AdditionalData.Detail}}
 ```
 
-**The Environment Checker also writes its own log and report on the node that ran the check.** By default these are under the running account's `%USERPROFILE%\.AzStackHci\` folder: the text log `AzStackHciEnvironmentChecker.log` and the machine-readable `AzStackHciEnvironmentReport.json` (and `.xml`). The failing check appears there as an `AzStackHci_Subscription_State` result with `Status = FAILURE` and the same `Detail` string. These files are local to the node that executed the check (the pre-update health check runs on one node), so read them on that node; the cluster-wide record above (HealthCheckResult JSON and Event ID 17205) is the consolidated view.
+Compare the `Time (UTC)` column across nodes, and with the update's `HealthCheckDate` if an update is blocked; the check's event is logged a few minutes before that time. No rows means this machine has no record of the check: either it didn't run the health check, or no health check has run the check. Neither is a pass.
+
+**The Environment Checker also writes its own log and report on the machine that ran the health check.** A health check run writes to the log `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentChecker.log` and the report pair `AzStackHciEnvironmentReport.json` and `.xml` in the same folder. A `_<yyyyMMdd-HHmmss>` suffix is added to their names only when the run's last step archives them, and a run in which this check fails stops before that step, so the newest files, and those of a run this check failed, can still have the plain names. The log has lines tagged `[Test-AzureStackHCISubscriptionState]`: one lists the subscription names and states the cmdlet returned (with more than one subscription, all the names come first, then all the states, in the same order), and a later one is the same `Detail` string. If the cmdlet failed, that line instead reads `No AllSubscriptions data returned from <NODE>`, followed by a warning line with the cmdlet's error. The report holds the `AzStackHci_Subscription_State` record; search it with `Select-String`, because `ConvertFrom-Json` in Windows PowerShell 5.1 can't read that file. The health check doesn't write this check to the `AzStackHciEnvironmentChecker.log` under a user's `%USERPROFILE%\.AzStackHci\` folder. These files are on the machine that ran the health check only, so read them there; the HealthCheckResult JSON above is the copy on the cluster share.
 
 ```powershell
-Get-ChildItem C:\Users\*\.AzStackHci\AzStackHciEnvironmentChecker.log -ErrorAction SilentlyContinue |
-    Sort-Object LastWriteTime -Descending | Select-Object -First 1 | Get-Content -Tail 40
+$log = Get-ChildItem (Join-Path $env:LocalRootFolderPath 'MASLogs') -Filter 'AzStackHciEnvironmentChecker*.log' -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match '^AzStackHciEnvironmentChecker(_\d{8}-\d{6})?\.log$' } |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if (-not $log) {
+    Write-Warning "No Environment Checker log in MASLogs on this machine. Run this on the machine that ran the health check."
+} else {
+    Write-Host "Reading: $($log.FullName)"
+    Select-String -Path $log.FullName -SimpleMatch '[Test-AzureStackHCISubscriptionState]' | ForEach-Object { $_.Line }
+}
 ```
+
+No lines means the newest log on this machine has no record of the check; it isn't a pass.
 
 If the customer noticed this because a pending update will not start, confirm it is the blocker:
 
 ```powershell
-Get-SolutionUpdate | Select-Object DisplayName, Version, State, HealthCheckResult, HealthCheckDate | Format-Table -AutoSize
+Get-SolutionUpdate |
+    Select-Object @{ n = 'Folder'; e = { ($_.ResourceId -split '/')[-1] } },
+        DisplayName, Version, State, HealthState,
+        @{ n = 'HealthCheckDate (UTC)'; e = { if ($_.HealthCheckDate -gt [datetime]::MinValue) { $_.HealthCheckDate.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture) } } } |
+    Format-Table -AutoSize
 ```
 
-`HealthCheckResult = Failure` with a recent `HealthCheckDate` means the pre-update validators failed; the JSON above names which one.
+An empty `HealthCheckDate (UTC)` means no health check has run for that update.
+`HealthState = Failure` with a recent `HealthCheckDate` means the newest health check
+for that update failed. To see whether this check is what failed, set `$folder` in the
+first block in this step to the update's `Folder` value (for example
+`$folder = '<Folder value>'`) and run it again. Its `Reading` line shows when that
+result file was written, in UTC, so you can compare it with the update's
+`HealthCheckDate`. If that folder has no result file, the file has no record for this
+check, or the times don't match, use the authoritative on-box check below.
 
 **Confirm directly on the node (authoritative).** Run the same cmdlet the check runs and read the "Azure Stack HCI" subscription's status:
 
