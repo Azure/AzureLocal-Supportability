@@ -75,7 +75,37 @@ Test-AzSSecureBootUpdateCompleted -Verbose
 Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\Servicing\' -Name UEFICA2023Status
 ```
 
-`InProgress` or `NotStarted` means at least one item is outstanding. `Updated` alone doesn't prove the update is complete: a node can report `Updated` while a certificate still reads `Installed: False`, so confirm with the Detail from the first block.
+This value is only a hint: `InProgress` or `NotStarted` usually means an item is outstanding, but `Test-AzSSecureBootUpdateCompleted` returns `True` once all five components are done even when this value doesn't read `Updated`, and a node can report `Updated` while a certificate still reads `Installed: False`. Confirm with the Detail from the first block.
+
+**If the node's time zone isn't UTC, check the boot manager time yourself.** To decide whether the updated boot manager is in use, both `Test-AzSSecureBootUpdateCompleted` and the validator compare the time they first saw it, which they record in UTC, with the node's last boot time in the node's local time, without converting either. That moves the comparison by the node's UTC offset. On a node behind UTC (UTC-05:00, for example), a restart less than 5 hours after that time doesn't count, so the node keeps reporting `BootManagerUpdatedButUnableToDetermineInUseStatus`, and the cmdlet `False`, after the restart. On a node ahead of UTC, a restart up to that many hours before that time counts, so the node can report `BootManagerUpdatedAndInUse`, and the cmdlet `True`, before it has restarted on the updated boot manager. This block compares the two times in UTC. It changes nothing:
+
+```powershell
+& {
+    $ic = [Globalization.CultureInfo]::InvariantCulture
+    $recorded = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\AzureStack\SecureBoot' -ErrorAction SilentlyContinue).BootMgrUpdatedTimeUtc
+    if ([string]::IsNullOrWhiteSpace($recorded)) {
+        'BOOTMGR_NOT_SEEN: no time is recorded, so the updated boot manager has not been seen on this node yet.'
+        return
+    }
+    try {
+        $seen = [datetime]::Parse($recorded, $ic, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+    } catch {
+        "BOOTMGR_TIME_UNREADABLE: the recorded time '$recorded' couldn't be read."
+        return
+    }
+    $boot = (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime.ToUniversalTime()
+    if ($seen -lt $boot) { 'BOOTMGR_IN_USE: the node has restarted since the updated boot manager was first seen.' } else { 'RESTART_NEEDED: the node has not restarted since the updated boot manager was first seen.' }
+    'First seen (UTC): ' + $seen.ToString('yyyy-MM-dd HH:mm:ss', $ic)
+    'Last boot (UTC):  ' + $boot.ToString('yyyy-MM-dd HH:mm:ss', $ic)
+    'Time zone: ' + (Get-TimeZone).Id
+    $offset = [TimeZoneInfo]::Local.GetUtcOffset([datetime]::UtcNow)
+    if ($offset -lt [TimeSpan]::Zero) {
+        'The product counts only a restart after (UTC): ' + $seen.Subtract($offset).ToString('yyyy-MM-dd HH:mm:ss', $ic)
+    }
+}
+```
+
+`BOOTMGR_IN_USE` means the updated boot manager is in use. `RESTART_NEEDED` means the node needs a restart (step 5, Case B). On a node behind UTC, the block also prints the time after which the product counts a restart. If the block prints `BOOTMGR_IN_USE` while the Detail still reads `BootManagerUpdatedButUnableToDetermineInUseStatus`, the product won't show the node as done until it restarts once more after that time (step 5, Case B). `BOOTMGR_NOT_SEEN` means no time is recorded yet. The validator records it whenever it sees the updated boot manager, but `Test-AzSSecureBootUpdateCompleted` records it only once all four certificates and the boot manager are updated. So `BOOTMGR_NOT_SEEN` while the cmdlet's `-Verbose` output shows `BootEFISignerUpdated: True` means a certificate is still missing (step 5, Case A or B). `BOOTMGR_TIME_UNREADABLE` means the recorded time isn't in the format the product writes; contact Microsoft support.
 
 #### Where this failure appears
 
@@ -114,7 +144,7 @@ What each state means:
 
 - **A certificate `Installed: False`**: that 2023 certificate has not yet been added to the node's UEFI database. The rollout has not completed on this node (most commonly because the node has not yet gone through the 2603+ Solution Update, or its firmware has not applied the update, see remediation Case A).
 - **`BootManagerNotUpdated`**: the updated (Windows UEFI CA 2023 signed) boot manager has not been applied yet.
-- **`BootManagerUpdatedButUnableToDetermineInUseStatus`**: the updated boot manager is present but not yet confirmed in use; this usually clears after a reboot.
+- **`BootManagerUpdatedButUnableToDetermineInUseStatus`**: the updated boot manager is present but not yet confirmed in use; this usually clears after a reboot. On a node whose time zone isn't UTC, use the time check in step 1 to see whether the node has restarted since.
 - **`Unknown` values followed by `An error occurred while checking Secure Boot status`**: the check could not finish reading the node (for example, it could not read the UEFI variables). Resolve the error, then re-evaluate.
 
 A healthy node reads: `Boot Manager Update Status: BootManagerUpdatedAndInUse` with all four certificates `Installed: True`.
@@ -133,7 +163,7 @@ Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
 } | Sort-Object PSComputerName | Select-Object PSComputerName, Completed
 ```
 
-Nodes that return `False` (or a `UEFICA2023Status` other than `Updated`) are the ones to remediate. A node that returns `UEFICA2023Status=Updated` can still be incomplete, so check its Detail in step 1 as well.
+Nodes that return `False` are the ones to remediate. A node without the cmdlet returns its `UEFICA2023Status` instead, which is only a hint either way, so judge those nodes by their Detail in step 1.
 
 ### 4. Consequences if you do not fix this
 
@@ -178,7 +208,7 @@ On Azure Local the 2023 Secure Boot certificates are installed by the **platform
       if ($null -eq $mocNodes) { "${node}: UNKNOWN" } elseif ($mocNodes -contains $node) { "Nodes: $($mocNodes -join ', ')"; "$node is still listed" } else { "Nodes: $($mocNodes -join ', ')"; "$node is NOT listed" }
       ```
 
-   4. Restart the node. The first command returns when the node accepts PowerShell again, or fails after 30 minutes. If it fails because someone is signed in to the node, have them sign out first. Then confirm the node is back in the cluster: its `State` is `Paused`, because a paused node stays paused across a restart. If it shows `Down`, wait a few minutes and run the second command again.
+   4. Restart the node. The first command returns when the node accepts PowerShell again, or fails after 30 minutes. If it fails because someone is signed in to the node, have them sign out first. Then confirm the node is back in the cluster: its `State` is `Paused`, because a paused node stays paused across a restart. If it shows `Down`, wait a few minutes and run the second command again. If it still shows `Down` 30 minutes after the restart, stop here: don't resume the node or take another node down, and find out why it didn't rejoin the cluster, or contact support.
 
       ```powershell
       Restart-Computer -ComputerName '<node>' -Wait -For PowerShell -Timeout 1800 -Delay 15
@@ -197,7 +227,7 @@ On Azure Local the 2023 Secure Boot certificates are installed by the **platform
       New-MocPhysicalNode -NodeName '<node>'
       ```
 
-      Then list the nodes in that configuration and check the node. The last line must read `<node> is listed`. If it reads `<node> is NOT listed`, run `New-MocPhysicalNode -NodeName '<node>'` again, then this check again. If it reads `<node>: UNKNOWN`, the configuration couldn't be read: resolve the error it shows, then run this check again. `New-MocPhysicalNode` fails if the node is already listed, or if the node isn't `Up`. Don't take the next node down until the check reads `<node> is listed`; if it won't, contact support.
+      Then list the nodes in that configuration and check the node. The last line must read `<node> is listed`. If it reads `<node> is NOT listed`, run `New-MocPhysicalNode -NodeName '<node>'` once more, then this check again. If it reads `<node>: UNKNOWN`, the configuration couldn't be read: resolve the error it shows, then run this check once more. `New-MocPhysicalNode` fails if the node is already listed, or if the node isn't `Up`. Don't take the next node down until the check reads `<node> is listed`; if it still doesn't after that second try, contact support.
 
       ```powershell
       $node = '<node>'
@@ -206,10 +236,10 @@ On Azure Local the 2023 Secure Boot certificates are installed by the **platform
       if ($null -eq $mocNodes) { "${node}: UNKNOWN" } elseif ($mocNodes -contains $node) { "Nodes: $($mocNodes -join ', ')"; "$node is listed" } else { "Nodes: $($mocNodes -join ', ')"; "$node is NOT listed" }
       ```
 
-   7. Wait for storage to resync before you take the next node down. Run this until it returns nothing, then run step 1 again and confirm every volume is `Healthy` and `OK`. Repair jobs can take from minutes to hours, depending on how much data changed.
+   7. Wait for storage to resync before you take the next node down. The block lists the storage jobs that haven't completed. Run it until it returns nothing, then run step 1 again and confirm every volume is `Healthy` and `OK`. Repair jobs can take from minutes to hours, depending on how much data changed. If a job's `PercentComplete` hasn't changed for an hour, stop: don't take the next node down, and contact support.
 
       ```powershell
-      Get-StorageJob
+      Get-StorageJob | Where-Object JobState -ne 'Completed' | Format-Table Name, JobState, PercentComplete -AutoSize
       ```
 
    Then re-check the node as in [3. Identify the affected nodes](#3-identify-the-affected-nodes).
@@ -232,19 +262,68 @@ On Azure Local the 2023 Secure Boot certificates are installed by the **platform
 
 ### 6. Verification: prove the failure cleared
 
-On each remediated node, confirm the product completion cmdlet now returns `True`:
+On each remediated node, confirm the product completion cmdlet now returns `True`. On a node whose time zone isn't UTC, also run the time check in step 1 and confirm it prints `BOOTMGR_IN_USE`. If it does but the cmdlet returns `False` and its `-Verbose` output shows every component done, the product hasn't counted the restart yet: restart the node once more after the time the block prints (step 5, Case B). Run the cmdlet:
 
 ```powershell
 Test-AzSSecureBootUpdateCompleted -Verbose
 ```
 
-All five components (`WindowsUEFICAInstalled`, `MicrosoftUEFICAInstalled`, `MicrosoftOptionROMUEFICAInstalled`, `KEKInstalled`, `BootEFISignerUpdated`) should report as done, and `UEFICA2023Status` in the registry should read `Updated`. Then re-run the pre-update health check so the validator re-evaluates cluster-wide:
+All five components (`WindowsUEFICAInstalled`, `MicrosoftUEFICAInstalled`, `MicrosoftOptionROMUEFICAInstalled`, `KEKInstalled`, `BootEFISignerUpdated`) should report as done. `UEFICA2023Status` in the registry doesn't have to read `Updated`: the cmdlet returns `True` once the five components are done, whatever that value is. Then re-run the system health check so the validator re-evaluates cluster-wide. `Invoke-SolutionUpdatePrecheck -SystemHealth` returns as soon as the health check starts, and the health check itself takes several minutes or longer. The block below starts it and waits for it to finish, checking once a minute for up to 90 minutes. If a health check is already running, the block waits for that one to finish first and then starts a new one, because a run that started before your fix can still report the old result. This step changes no configuration; the health check writes new result files and events.
 
 ```powershell
-Invoke-SolutionUpdatePrecheck -SystemHealth
-Get-SolutionUpdateEnvironment | Format-List HealthState, HealthCheckDate
+& {
+    $waitUntil = (Get-Date).AddMinutes(90)
+    $state = @(Get-SolutionUpdateEnvironment)[0]
+    while ("$($state.HealthState)" -eq 'InProgress' -and (Get-Date) -lt $waitUntil) {
+        Start-Sleep -Seconds 60
+        $state = @(Get-SolutionUpdateEnvironment)[0]
+    }
+    if ($null -eq $state) {
+        'HEALTH_CHECK_STATE_UNKNOWN: Get-SolutionUpdateEnvironment returned nothing.'
+        return
+    }
+    if ("$($state.HealthState)" -eq 'InProgress') {
+        'HEALTH_CHECK_BUSY: a health check that was already running had not finished after 90 minutes.'
+        return
+    }
+    $before = $state.HealthCheckDate
+    if ($null -eq $before) { $before = [datetime]::MinValue }
+    try {
+        $null = Invoke-SolutionUpdatePrecheck -SystemHealth -ErrorAction Stop
+    } catch {
+        "HEALTH_CHECK_NOT_STARTED: $($_.Exception.Message)"
+        return
+    }
+    $sawRun = $false
+    while ((Get-Date) -lt $waitUntil) {
+        Start-Sleep -Seconds 60
+        $state = @(Get-SolutionUpdateEnvironment)[0]
+        if ($null -eq $state) { continue }
+        if ("$($state.HealthState)" -eq 'InProgress') { $sawRun = $true; continue }
+        if ($state.HealthCheckDate -gt $before) {
+            $finished = $state.HealthCheckDate.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+            "HEALTH_CHECK_FINISHED: HealthState $($state.HealthState), HealthCheckDate $finished UTC"
+            return
+        }
+        if ($sawRun) {
+            'HEALTH_CHECK_ENDED_NO_RESULT: the health check stopped without writing a new result.'
+            return
+        }
+    }
+    'HEALTH_CHECK_NOT_FINISHED: the health check had not finished after 90 minutes.'
+}
 ```
 
-Confirm `HealthState` is `Success` with a current `HealthCheckDate`, then re-read the Detail (Step 1). A healthy node reports `Boot Manager Update Status: BootManagerUpdatedAndInUse` with all four certificates `Installed: True`.
+The block prints one of these:
+
+- `HEALTH_CHECK_FINISHED`: the new health check finished. Continue below.
+- `HEALTH_CHECK_BUSY` or `HEALTH_CHECK_NOT_FINISHED`: there's no new result yet. Check whether an update or another operation is running on the cluster, and run the block once more after it finishes.
+- `HEALTH_CHECK_NOT_STARTED`: the cmdlet couldn't start the health check, and the text after the marker says why. Resolve that, then run the block once more.
+- `HEALTH_CHECK_STATE_UNKNOWN`: the block couldn't read the health check state; any error above the marker says why. Resolve that, then run the block once more.
+- `HEALTH_CHECK_ENDED_NO_RESULT`: the health check ran but stopped without writing a new result. Contact Microsoft support.
+
+If the second run also prints something other than `HEALTH_CHECK_FINISHED`, contact Microsoft support.
+
+Then read the result with the first step 1 block. It reads the newest result file, which is now this run's. Every node should show `NeedsAttention` `False`, with `Boot Manager Update Status: BootManagerUpdatedAndInUse` and all four certificates `Installed: True`. If the step 1 block prints nothing, this run has no record for the check: read Event ID 17205 on the machine that ran the health check, as the table in step 1 describes. Don't judge this check by `HealthState`: it's `Failure` only when a Critical check fails and `Warning` only when a Warning-severity check fails. This check's `Status` is always `SUCCESS`, so it never changes `HealthState`, and a `Warning` or `Failure` there comes from other checks.
 
 > **Note:** the Azure portal readiness view and the cluster-wide health-check result refresh only when a full health check or `Invoke-SolutionUpdatePrecheck` runs, not on a targeted per-node re-test, so confirm the fix on-node with `Test-AzSSecureBootUpdateCompleted` rather than waiting on the portal.

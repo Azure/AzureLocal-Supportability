@@ -15,7 +15,7 @@
   </tr>
   <tr>
     <th style="text-align:left;">Severity</th>
-    <td><strong>Informational</strong> severity, but a lock reports a <strong>FAILURE</strong> status that blocks the update. See the detection note.</td>
+    <td><strong>Informational</strong> severity. A lock reports a <strong>FAILURE</strong> status, but that doesn't stop an update from starting: the update fails later, at its ARB upgrade step. See the detection note.</td>
   </tr>
 </table>
 
@@ -29,7 +29,7 @@
 
 The Arc Resource Bridge (ARB) is represented in Azure as a `Microsoft.ResourceConnector/appliances` resource. When an Azure resource **lock** (`ReadOnly` or `CanNotDelete`) is placed on that appliance (or on its resource group or subscription, since locks are inherited), the ARB upgrade that runs during an Azure Local solution update is blocked and fails with `ApplianceResourceScopeLocked`. This check runs `az lock list` against the ARB appliance and reports a failure if any lock is present, so the lock can be removed before the update runs.
 
-- **Severity:** the check is defined at Informational severity, but it reports a **FAILURE status** when a lock is found, and that failure blocks the solution update. Treat a failure as actionable.
+- **Severity:** the check is defined at Informational severity. It reports a **FAILURE status** when a lock is found, but an Informational result doesn't fail the health check (`HealthState` changes only for Critical and Warning results) and doesn't stop a solution update from starting. The update then fails when it reaches the ARB upgrade step (`UpgradeArbAndExtensions`) with `ApplianceResourceScopeLocked`. Treat a failure as actionable, and remove the lock before you start the update.
 - **When it runs:** the ARB Stack validator runs this check during **Update** and **Upgrade** readiness (it is intentionally skipped for initial **Deployment**, when no ARB exists yet). In practice you see it as part of a pre-update health check.
 - **Read the Status and Detail (IMPORTANT).** A healthy node reports Status SUCCESS with Detail `ARB is not locked as expected.`. A node needs attention when the Status is **FAILURE** and the Detail reads `ARB is locked, <N> locks found...`. A FAILURE whose Detail mentions signing in to Azure is a different problem (see step 2).
 - **Who owns the fix.** Whoever applied the lock (often applied intentionally to protect the resource, or inherited from a resource-group or subscription lock). The operator removes the lock from every scope that applies it, then re-runs the readiness check.
@@ -128,19 +128,19 @@ What each state means:
 
 ### 3. Identify the lock and the scope that applies it
 
-Locks are inherited, so a lock on the ARB can live on the appliance itself, on its resource group, or on the subscription. List locks at each scope so you remove the right one:
+Locks are inherited, so a lock on the ARB can live on the appliance itself, on its resource group, or on the subscription. List the locks so you remove the right one. The table view of `az lock list` leaves out each lock's ID, and the ID is what shows where the lock is defined, so these commands print it as `scope`:
 
 ```powershell
 $arb = '<arbName>'; $rg = '<arbRG>'
-# On the appliance
-az lock list --resource $arb --resource-type "Microsoft.ResourceConnector/appliances" --resource-group $rg -o table
-# On the resource group
-az lock list --resource-group $rg -o table
-# On the subscription
-az lock list -o table
+# Locks on the appliance
+az lock list --resource $arb --resource-type "Microsoft.ResourceConnector/appliances" --resource-group $rg --query "[].{name:name, level:level, scope:id}" -o table
+# Locks on the resource group
+az lock list --resource-group $rg --query "[].{name:name, level:level, scope:id}" -o table
+# Every lock in the subscription
+az lock list --query "[].{name:name, level:level, scope:id}" -o table
 ```
 
-Note each lock's `name` and `level` (`ReadOnly` or `CanNotDelete`) and the scope it is defined at. You remove it at the scope where it is defined.
+The same lock can appear in more than one list. Note each lock's `name` and `level` (`ReadOnly` or `CanNotDelete`), and read where it is defined from the part of `scope` before `/providers/Microsoft.Authorization/locks/`: the appliance (it ends with `/appliances/<arbName>`), its resource group (it ends with `/resourceGroups/<arbRG>`), or the subscription (it ends with `/subscriptions/<subscription-id>`). You remove it at the scope where it is defined. If `scope` ends anywhere else, such as a resource under the appliance, delete the lock by its whole ID, as step 5 shows.
 
 ### 4. Consequences if you do not fix this
 
@@ -168,6 +168,9 @@ az lock delete --name "<lockName>" --resource "<arbName>" --resource-type "Micro
 # Or, if the lock is defined on the resource group or subscription:
 az lock delete --name "<lockName>" --resource-group "<arbRG>"   # resource-group scope
 az lock delete --name "<lockName>"                               # subscription scope
+
+# Or, at any scope, by the lock's whole ID (the scope value from step 3):
+az lock delete --ids "<scope>"
 ```
 
 After the lock is removed, re-run the Azure Local solution update; it will proceed past the scope-lock validation.
@@ -187,14 +190,63 @@ Confirm no locks remain on the ARB appliance (or the resource group / subscripti
 az lock list --resource "<arbName>" --resource-type "Microsoft.ResourceConnector/appliances" --resource-group "<arbRG>" -o table
 ```
 
-An empty result means the ARB is no longer locked. Then re-run the pre-update health check so the validator re-evaluates:
+An empty result means the ARB is no longer locked. Then re-run the system health check so the validator re-evaluates. `Invoke-SolutionUpdatePrecheck -SystemHealth` returns as soon as the health check starts, and the health check itself takes several minutes or longer. The block below starts it and waits for it to finish, checking once a minute for up to 90 minutes. If a health check is already running, the block waits for that one to finish first and then starts a new one, because a run that started before your fix can still report the old result. This step changes no configuration; the health check writes new result files and events.
 
 ```powershell
-Invoke-SolutionUpdatePrecheck -SystemHealth
-Get-SolutionUpdateEnvironment | Format-List HealthState, HealthCheckDate
+& {
+    $waitUntil = (Get-Date).AddMinutes(90)
+    $state = @(Get-SolutionUpdateEnvironment)[0]
+    while ("$($state.HealthState)" -eq 'InProgress' -and (Get-Date) -lt $waitUntil) {
+        Start-Sleep -Seconds 60
+        $state = @(Get-SolutionUpdateEnvironment)[0]
+    }
+    if ($null -eq $state) {
+        'HEALTH_CHECK_STATE_UNKNOWN: Get-SolutionUpdateEnvironment returned nothing.'
+        return
+    }
+    if ("$($state.HealthState)" -eq 'InProgress') {
+        'HEALTH_CHECK_BUSY: a health check that was already running had not finished after 90 minutes.'
+        return
+    }
+    $before = $state.HealthCheckDate
+    if ($null -eq $before) { $before = [datetime]::MinValue }
+    try {
+        $null = Invoke-SolutionUpdatePrecheck -SystemHealth -ErrorAction Stop
+    } catch {
+        "HEALTH_CHECK_NOT_STARTED: $($_.Exception.Message)"
+        return
+    }
+    $sawRun = $false
+    while ((Get-Date) -lt $waitUntil) {
+        Start-Sleep -Seconds 60
+        $state = @(Get-SolutionUpdateEnvironment)[0]
+        if ($null -eq $state) { continue }
+        if ("$($state.HealthState)" -eq 'InProgress') { $sawRun = $true; continue }
+        if ($state.HealthCheckDate -gt $before) {
+            $finished = $state.HealthCheckDate.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+            "HEALTH_CHECK_FINISHED: HealthState $($state.HealthState), HealthCheckDate $finished UTC"
+            return
+        }
+        if ($sawRun) {
+            'HEALTH_CHECK_ENDED_NO_RESULT: the health check stopped without writing a new result.'
+            return
+        }
+    }
+    'HEALTH_CHECK_NOT_FINISHED: the health check had not finished after 90 minutes.'
+}
 ```
 
-Confirm `HealthState` is `Success` with a current `HealthCheckDate`. A healthy node reports `ARB is not locked as expected.`
+The block prints one of these:
+
+- `HEALTH_CHECK_FINISHED`: the new health check finished. Continue below.
+- `HEALTH_CHECK_BUSY` or `HEALTH_CHECK_NOT_FINISHED`: there's no new result yet. Check whether an update or another operation is running on the cluster, and run the block once more after it finishes.
+- `HEALTH_CHECK_NOT_STARTED`: the cmdlet couldn't start the health check, and the text after the marker says why. Resolve that, then run the block once more.
+- `HEALTH_CHECK_STATE_UNKNOWN`: the block couldn't read the health check state; any error above the marker says why. Resolve that, then run the block once more.
+- `HEALTH_CHECK_ENDED_NO_RESULT`: the health check ran but stopped without writing a new result. Contact Microsoft support.
+
+If the second run also prints something other than `HEALTH_CHECK_FINISHED`, contact Microsoft support.
+
+Then read the result with the step 1 block. It reads the newest result file, which is now this run's, and a healthy result reads `Status` `SUCCESS` with `Detail` `ARB is not locked as expected.`. If the step 1 block prints nothing, this run has no record for the check: read Event ID 17205 on the machine that ran the health check, as the table in step 1 describes. Don't judge this check by `HealthState`: it's `Failure` only when a Critical check fails and `Warning` only when a Warning-severity check fails. This check is Informational, so it doesn't change `HealthState`, and a `Warning` or `Failure` there comes from other checks.
 
 > **Note:** the cluster-wide health-check result refreshes only when a full health check or `Invoke-SolutionUpdatePrecheck -SystemHealth` runs, not on a targeted per-node re-test, so confirm the fix with `az lock list` rather than waiting for the next health check.
 
