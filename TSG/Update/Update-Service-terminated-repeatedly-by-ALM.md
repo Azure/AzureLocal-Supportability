@@ -28,19 +28,41 @@ Azure Stack HCI Update Service Cluster Group Node01    Online
 
 The service that enforces the update service memory limit writes these events to the Application log, with event ID 1 and level Error. On older releases it is the Agent Lifecycle Agent (ALM), and its events use the provider name `AzureStack Agent Lifecycle Agent`. On newer releases, including 2701, the Resource Governor Agent (`AzureStack Resource Governor Agent`) writes them, and its events use the provider name `ResourceGovernorAgent`. The message text is the same for both.
 
-Run the following commands to find events indicating that the update service was terminated due to exceeding the memory limit. The command checks both provider names, so it works on every release:
+Run the following block to find events indicating that the update service was terminated due to exceeding the memory limit. It checks both provider names, so it works on every release. It reads only events written in the last `$hoursBack` hours (24 by default), so terminations from a problem that ended earlier aren't reported. Set `$hoursBack` on the first line so that the window covers your most recent update preparation attempt. This block changes nothing.
 
 ```powershell
-Get-WinEvent -LogName Application | where { $_.ProviderName -in @("AzureStack Agent Lifecycle Agent", "ResourceGovernorAgent") } | where Message -match "Azure Stack HCI Update Service: Memory Error Limit Reached"
+$hoursBack = 24
+$startUtc = [DateTime]::UtcNow.AddHours(-$hoursBack).ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture)
+$noneText = "NO_TERMINATION_IN_WINDOW: no update service termination events on $($env:COMPUTERNAME) since $startUtc (UTC)."
+try {
+    $events = @(Get-WinEvent -LogName Application -FilterXPath "*[System[Provider[@Name='AzureStack Agent Lifecycle Agent' or @Name='ResourceGovernorAgent'] and TimeCreated[@SystemTime>='$startUtc']]]" -ErrorAction Stop |
+        Where-Object { $_.Message -match "Azure Stack HCI Update Service: Memory Error Limit Reached" })
+    if ($events.Count -gt 0) {
+        "UPDATE_SERVICE_TERMINATED: $($events.Count) update service termination event(s) on $($env:COMPUTERNAME) since $startUtc (UTC)."
+        $events | Select-Object @{n='TimeCreatedUtc';e={$_.TimeCreated.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)}}, ProviderName, Id, Message | Format-List
+    } else {
+        $noneText
+    }
+}
+catch {
+    if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $noneText } else { "EVENT_LOG_NOT_READ on $($env:COMPUTERNAME): the Application log couldn't be read, so this result says nothing about terminations. Error: $($_.Exception.Message)" }
+}
 ```
 
-Sample output from an older release (on newer releases, `ProviderName` is `ResourceGovernorAgent`). Note the `TimeCreated` value to determine that these are recent, relevant events. If the event times are not recent they are likely not relevant:
-```
-   ProviderName: AzureStack Agent Lifecycle Agent
+The block prints one result line first:
 
-TimeCreated                      Id LevelDisplayName Message
------------                      -- ---------------- -------
-10/10/2025 6:46:46 PM             1 Error            Azure Stack HCI Update Service: Memory Error Limit Reached, terminating process. Current private memory usage = 4294967384 bytes, memory limit = 4294967296 bytes.
+- `UPDATE_SERVICE_TERMINATED`: the update service was terminated for exceeding its memory limit on this machine during the window. The events follow, newest first, with their times in UTC. This is the issue documented in this article.
+- `NO_TERMINATION_IN_WINDOW`: no such termination on this machine during the window. If your most recent preparation attempt started before the time the line prints, the window doesn't cover it: raise `$hoursBack` to cover it and run the block once more. If that attempt started inside the window and has finished, the update service wasn't terminated for exceeding its memory limit on this machine during it. If it's still running, run the block once more after it finishes.
+- `EVENT_LOG_NOT_READ`: the Application log couldn't be read, so the block found nothing either way. Fix the cause in the error (for example, run PowerShell as an administrator) and run the block once more. If it prints `EVENT_LOG_NOT_READ` again, contact Microsoft Support.
+
+Sample output from an older release (on newer releases, `ProviderName` is `ResourceGovernorAgent`):
+```
+UPDATE_SERVICE_TERMINATED: 1 update service termination event(s) on Node01 since 2025-10-09T19:00:00.000Z (UTC).
+
+TimeCreatedUtc : 2025-10-10 18:46:46
+ProviderName   : AzureStack Agent Lifecycle Agent
+Id             : 1
+Message        : Azure Stack HCI Update Service: Memory Error Limit Reached, terminating process. Current private memory usage = 4294967384 bytes, memory limit = 4294967296 bytes.
 ```
 
 The same events can be viewed in Event Viewer, in the Windows Logs > Application log.
@@ -159,7 +181,7 @@ Releases that use ALM are the ones where the ALM agent's service, `AzureStack Ag
 
 **Plan for:** restarting the update service interrupts any update preparation in progress. Run the script when no update or update preparation is running.
 
-The script stops without changing a node if the error limit would be above the 8192 MB ALM maximum, or if the node's manifest doesn't hold both limits. To check the result, run the detection command in Issue Validation during the next update preparation. If new termination events appear, contact Microsoft Support; a higher limit doesn't stop every case.
+The script stops without changing a node if the error limit would be above the 8192 MB ALM maximum, or if the node's manifest doesn't hold both limits. To check the result, follow [Verify the fix](#verify-the-fix) during the next update preparation. If it shows that the update service was terminated again, contact Microsoft Support; a higher limit doesn't stop every case.
 
 ```powershell
 $nodes = Get-ClusterNode | % Name
@@ -316,7 +338,7 @@ try {
     if ($last) { "Newest update service termination on $($env:COMPUTERNAME) (UTC): $($last.TimeCreated.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture))" } else { "No update service termination events found on $($env:COMPUTERNAME)." }
 }
 catch {
-    "EVENT_LOG_NOT_READ on $($env:COMPUTERNAME): the Application log couldn't be read, so this result says nothing about terminations. Error: $($_.Exception.Message)"
+    if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { "No update service termination events found on $($env:COMPUTERNAME)." } else { "EVENT_LOG_NOT_READ on $($env:COMPUTERNAME): the Application log couldn't be read, so this result says nothing about terminations. Error: $($_.Exception.Message)" }
 }
 Get-ClusterGroup "Azure Stack HCI Update Service Cluster Group" | Format-Table Name, OwnerNode, State
 Get-SolutionUpdate | Format-Table DisplayName, State
@@ -324,6 +346,6 @@ Get-SolutionUpdate | Format-Table DisplayName, State
 
 Expected result: on every machine you checked, no termination events, or a newest termination that is older than the start time the preparation block printed (both times are UTC); the cluster group `Online`; and, once preparation finishes, the update's `State` is `ReadyToInstall`.
 
-If any machine prints `EVENT_LOG_NOT_READ`, that machine wasn't checked: fix the cause in the error (for example, run PowerShell as an administrator) and run the block there again. If the newest termination on any machine is later than the start time the preparation block printed, the update service was terminated again. Try the next mitigation in order. If terminations continue after the last-resort step, contact Microsoft Support, and include the output of this block from each machine and of the detection command in [Issue Validation](#issue-validation).
+If any machine prints `EVENT_LOG_NOT_READ`, that machine wasn't checked: fix the cause in the error (for example, run PowerShell as an administrator) and run the block there once more. If it prints `EVENT_LOG_NOT_READ` again, contact Microsoft Support. If the newest termination on any machine is later than the start time the preparation block printed, the update service was terminated again. Try the next mitigation in order. If terminations continue after the last-resort step, contact Microsoft Support, and include the output of this block from each machine and of the detection command in [Issue Validation](#issue-validation).
 
 If every machine was read and none shows a termination later than the start time, but once preparation ends the update's `State` isn't `ReadyToInstall`, the update service wasn't terminated during this preparation. Don't apply another mitigation from this article: for `HealthCheckFailed`, find and fix the failed health checks with the PowerShell steps in [Troubleshoot health check failures](https://learn.microsoft.com/azure/azure-local/manage/troubleshoot-health-check-failures?pivots=management-tool-powershell#viewing-health-check-or-readiness-results), not **Try again** in the Azure portal, because this update was prepared with PowerShell; for another failed state, such as `DownloadFailed` or `PreparationFailed`, find and fix the cause with [Troubleshoot solution updates](https://learn.microsoft.com/azure/azure-local/update/update-troubleshooting-23h2), but don't use its **Resume an update** steps: `Start-SolutionUpdate` without `-PrepareOnly` continues into installation, and **Try again** in the Azure portal isn't supported after a PowerShell preparation. Then prepare again with the preparation block above.
