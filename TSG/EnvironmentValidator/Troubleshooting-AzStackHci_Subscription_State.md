@@ -22,7 +22,7 @@
 
 | Date | Version | Summary |
 | --- | --- | --- |
-| 2026-12-05 | 2.2 | Step 1: read an update's health check state from `HealthState` and its own result folder, read the event log and log file on the machine that ran the health check, and say when a result has no record of this check. |
+| 2026-12-05 | 2.2 | Step 1: read an update's health check state from `HealthState` and its own result folder, read the event log and log file on the machine that ran the health check (the orchestrator role's owner), and say when a result has no record of this check. Step 6: wait for the health check to finish and read this check's own record. |
 | 2026-09-24 | 2.1 | Aligned the article with the current validator scope, cmdlet output, and public repository format. |
 | 2026-09-18 | 2.0 | Added the publication contract and safe cloud-deployment recovery boundaries. |
 
@@ -128,7 +128,15 @@ if (-not $latest) {
 }
 ```
 
-The same record is in the Windows event log as Event ID 17205 in `AzStackHciEnvironmentChecker`, but only on the machine that ran the health check. It's also in the Azure portal on the cluster's **Updates** tab when a pre-update health check fails. When the cluster share is unreadable, read the same result straight from the event log. If you don't know which node ran the health check, run this on each node and use the newest records:
+The same record is in the Windows event log as Event ID 17205 in `AzStackHciEnvironmentChecker`, but only on the machine that ran the health check. It's also in the Azure portal on the cluster's **Updates** tab when a pre-update health check fails. When the cluster share is unreadable, read the same result straight from the event log.
+
+The health check runs on the machine that owns the **Azure Stack HCI Orchestrator Service Cluster Group** role (**ECE Windows Service Cluster Group** on older clusters) at the time. This shows its current owner:
+
+```powershell
+Get-ClusterGroup | Where-Object Name -in 'Azure Stack HCI Orchestrator Service Cluster Group', 'ECE Windows Service Cluster Group' | Format-Table Name, OwnerNode, State
+```
+
+Run the next block on that machine. If it prints no rows (or a "No events were found" error), or only old ones, the role may have moved since the health check ran: run it on each node and use the newest records:
 
 ```powershell
 Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath "*[System[(EventID=17205)]]" |
@@ -140,7 +148,7 @@ Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath "*[System[(Event
 
 Compare the `Time (UTC)` column across nodes, and with the update's `HealthCheckDate` if an update is blocked; the check's event is logged a few minutes before that time. No rows means this machine has no record of the check: either it didn't run the health check, or no health check has run the check. Neither is a pass.
 
-**The Environment Checker also writes its own log and report on the machine that ran the health check.** A health check run writes to the log `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentChecker.log` and the report pair `AzStackHciEnvironmentReport.json` and `.xml` in the same folder. A `_<yyyyMMdd-HHmmss>` suffix is added to their names only when the run's last step archives them, and a run in which this check fails stops before that step, so the newest files, and those of a run this check failed, can still have the plain names. The log has lines tagged `[Test-AzureStackHCISubscriptionState]`: one lists the subscription names and states the cmdlet returned (with more than one subscription, all the names come first, then all the states, in the same order), and a later one is the same `Detail` string. If the cmdlet failed, that line instead reads `No AllSubscriptions data returned from <NODE>`, followed by a warning line with the cmdlet's error. The report holds the `AzStackHci_Subscription_State` record; search it with `Select-String`, because `ConvertFrom-Json` in Windows PowerShell 5.1 can't read that file. The health check doesn't write this check to the `AzStackHciEnvironmentChecker.log` under a user's `%USERPROFILE%\.AzStackHci\` folder. These files are on the machine that ran the health check only, so read them there; the HealthCheckResult JSON above is the copy on the cluster share.
+**The Environment Checker also writes its own log and report on the machine that ran the health check.** A health check run writes to the log `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentChecker.log` and the report pair `AzStackHciEnvironmentReport.json` and `.xml` in the same folder. A `_<yyyyMMdd-HHmmss>` suffix is added to their names only when the run's last step archives them, and a run in which this check fails stops before that step, so the newest files, and those of a run this check failed, can still have the plain names. The log has lines tagged `[Test-AzureStackHCISubscriptionState]`: one lists the subscription names and states the cmdlet returned (with more than one subscription, all the names come first, then all the states, in the same order), and a later one is the same `Detail` string. If the cmdlet failed, that line instead reads `No AllSubscriptions data returned from <NODE>`, followed by a warning line with the cmdlet's error. The report holds the `AzStackHci_Subscription_State` record; search it with `Select-String`, because `ConvertFrom-Json` in Windows PowerShell 5.1 can't read that file. The health check doesn't write this check to the `AzStackHciEnvironmentChecker.log` under a user's `%USERPROFILE%\.AzStackHci\` folder. These files are only on the machine that ran the health check (the role owner above), so read them there; the HealthCheckResult JSON above is the copy on the cluster share.
 
 ```powershell
 $log = Get-ChildItem (Join-Path $env:LocalRootFolderPath 'MASLogs') -Filter 'AzStackHciEnvironmentChecker*.log' -ErrorAction SilentlyContinue |
@@ -328,22 +336,65 @@ control-plane binding. Do not use them as a generic troubleshooting reset.
 
 ### 6. Verification: prove the failure cleared
 
-First confirm on the affected nodes that the subscription now reads Active:
+First run the block in step 3 again. Every node should have a row, and every row
+should read `Active`. A missing row, `NotFound`, another status, or an `Error` row
+means the fix isn't confirmed on that node.
+
+Then run a system health check so the validator re-evaluates and refreshes the
+cluster-wide readiness record. `Invoke-SolutionUpdatePrecheck` returns as soon as the
+health check starts, so this block waits for it. It first waits for a health check
+that is already running to finish, then starts a new one and waits until
+`HealthState` is no longer `InProgress` and `HealthCheckDate` is newer than before.
+Each wait stops after two hours. Paste or run the whole block at once.
 
 ```powershell
-Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
-    (Get-AzureStackHCISubscriptionStatus | Where-Object SubscriptionName -like 'Azure Stack HCI*').Status
-} | Sort-Object PSComputerName
+& {
+    $deadline = (Get-Date).AddHours(2)
+    $state = Get-SolutionUpdateEnvironment -ErrorAction Stop
+    while ("$($state.HealthState)" -eq 'InProgress' -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds 60
+        $state = Get-SolutionUpdateEnvironment -ErrorAction Stop
+    }
+    if ("$($state.HealthState)" -eq 'InProgress') {
+        'HEALTH_CHECK_NOT_FINISHED'
+        return
+    }
+    $before = $state.HealthCheckDate
+    Invoke-SolutionUpdatePrecheck -SystemHealth -ErrorAction Stop | Out-Null
+    $deadline = (Get-Date).AddHours(2)
+    do {
+        Start-Sleep -Seconds 60
+        $state = Get-SolutionUpdateEnvironment -ErrorAction Stop
+        $done = "$($state.HealthState)" -ne 'InProgress' -and $state.HealthCheckDate -gt $before
+    } while (-not $done -and (Get-Date) -lt $deadline)
+    if (-not $done) {
+        'HEALTH_CHECK_NOT_FINISHED'
+    } else {
+        'HEALTH_CHECK_FINISHED: HealthState ' + $state.HealthState + ', HealthCheckDate (UTC) ' +
+            $state.HealthCheckDate.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+    }
+}
 ```
 
-Every node should report `Active`. Then re-run the pre-update health check so the validator re-evaluates and refreshes the cluster-wide readiness record:
+`HEALTH_CHECK_FINISHED` shows the overall result of the new health check. `HealthState`
+covers every check in the run, not just this one. Because this check is Critical, its
+failure makes `HealthState` `Failure`. A failure of another Critical check does the
+same, and a `Warning` comes from checks of lower severity. So read this check's own
+record: run the first block in step 1 with `$folder = 'System'`. Its `Reading` line
+should show the time of `HealthCheckDate` or a few minutes before it (a run also writes
+a second result file, and `HealthCheckDate` is the time of whichever was written
+last), and every row should read `SUCCESS`.
+If that file has no record of this check, this health check didn't run it, and the
+step 3 result is your confirmation.
 
-```powershell
-Invoke-SolutionUpdatePrecheck -SystemHealth
-Get-SolutionUpdateEnvironment | Format-List HealthState, HealthCheckDate
-```
+`HEALTH_CHECK_NOT_FINISHED` means a wait ran out after two hours: a health check that was
+already running didn't finish, or the new one left no new result. Don't start
+another health check. Contact Microsoft Support with the output of
+`Get-SolutionUpdateEnvironment | Format-List HealthState, HealthCheckDate`.
 
-Confirm `HealthState` is `Success` with a current `HealthCheckDate`.
+If the block stops with an error instead, starting the health check or reading its state
+failed. Run the block once more; it waits for a health check that is still running. If
+it stops with an error again, contact Microsoft Support with both errors.
 
 > **Note:** the Azure portal readiness view and the cluster-wide health-check result refresh only when a full health check or `Invoke-SolutionUpdatePrecheck` runs, not on a targeted per-node re-test, so confirm the fix with `Get-AzureStackHCISubscriptionStatus` on the nodes rather than waiting on the portal.
 
