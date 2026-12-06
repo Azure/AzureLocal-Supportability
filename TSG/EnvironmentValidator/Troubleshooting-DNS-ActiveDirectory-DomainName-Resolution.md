@@ -114,7 +114,8 @@ if (-not $latest) {
 Each row is one failing result, and the `Name` column shows which name your build
 reported: an `AzStackHci_DNS_Test_ActiveDirectory_DomainName_Resolution` row covers one
 DNS server on one node, and an `AzStackHci_DNS_ActiveDirectoryDomainName` row lists each
-failing node as its own bullet. The `Detail` column is the precise error string; the `Remediation` column points at the public
+failing node as its own bullet. The `Detail` column is the precise error string, and the `Remediation` column is the check's
+own remediation text. For the endpoints Azure Local needs, see the public
 [Azure Local network requirements](https://learn.microsoft.com/azure/azure-local/concepts/firewall-requirements)
 documentation.
 
@@ -203,7 +204,7 @@ The system health check runs on one machine, the node that owns the **Azure Stac
 | Windows Failover Cluster Manager | not-evident | During a health check, the check doesn't change the state of any role, resource or node on any machine, and it logs no event in `Microsoft-Windows-FailoverClustering/Operational` and no failover clustering event in the System log, so Failover Cluster Manager shows nothing for it. A failover clustering warning or error, or a role or resource that isn't online, has another cause: investigate it separately. |
 | Windows Admin Center (standalone host) | absent | Not characterized. |
 | Windows Admin Center in the Azure portal | absent | Not characterized. |
-| Component / tool log files (on disk) | shown | On the machine that ran the health check, each run writes a report pair, `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentReport.json` and `.xml`, and a log, `AzStackHciEnvironmentChecker.log`, in the same folder. A run that reaches its last validator step renames them with a `_<yyyyMMdd-HHmmss>` suffix. A run in which this check fails stops before that step, so its files keep the plain names, and the newest renamed files are from an earlier run. The JSON holds the check's record under `DNS`, with `Name` `AzStackHci_DNS_ActiveDirectoryDomainName`, its `Status` and `AdditionalData.Detail`. The log has a line tagged `[Test-ActiveDirectoryDomainName]` for each node and DNS server, naming the DNS server queried, the node, the attempt and the records returned. |
+| Component / tool log files (on disk) | shown | On the machine that ran the health check, each run writes a report pair, `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentReport.json` and `.xml`, and a log, `AzStackHciEnvironmentChecker.log`, in the same folder. A run that reaches its last validator step renames them with a `_<yyyyMMdd-HHmmss>` suffix. A run in which this check fails stops before that step, so its files keep the plain names, and the newest renamed files are from an earlier run. Until a run reaches that step, later runs write to the same files: the log keeps every run's lines, each with its time, and the report keeps each check's records from the newest run that ran it, so a renamed set can hold more than one health check. The JSON holds the check's record under `DNS`, with `Name` `AzStackHci_DNS_ActiveDirectoryDomainName`, its `Status` and `AdditionalData.Detail`. The log has a line tagged `[Test-ActiveDirectoryDomainName]` for each node and DNS server, naming the DNS server queried, the node, the attempt and the records returned. |
 
 ### 2. What it looks like: example failure signatures
 
@@ -360,6 +361,10 @@ split-horizon)? See the [Glossary](#glossary) at the end of this guide._
    - **The management adapter has no DNS server (the `No DNS server configured`
      signature), or servers that differ from the ones entered at deployment.** Setting
      this node back to the deployment's servers is the fix. Continue with this step.
+   - **The failing server from step 2 is on an adapter other than the management
+     adapter.** Deployment sets DNS servers on the management adapter only, so find out
+     with the network owner why that server is there. If it should not be, continue with
+     this step and remove it from that adapter.
    - **The node already uses the servers entered at deployment, and step 2 shows one of
      them failing.** Don't replace it with a different server. The Azure Local
      [deployment prerequisites](https://learn.microsoft.com/azure/azure-local/deploy/deployment-prerequisites)
@@ -437,6 +442,20 @@ split-horizon)? See the [Glossary](#glossary) at the end of this guide._
    Set-DnsClientServerAddress -InterfaceAlias '<ManagementAdapter>' -ServerAddresses '<dns1>','<dns2>'
    ```
 
+   To remove a stale server from another adapter instead (the second case above), run the block below
+   with `<Adapter>` replaced by that adapter's name. It removes only servers set by hand; a
+   server supplied automatically comes from that network's DHCP server and must be fixed
+   there.
+
+   **Changes:** removes the DNS servers set by hand on that adapter only, which then uses
+   servers supplied automatically, if any. It applies immediately, with no reboot. The
+   undo block below puts the recorded servers back.
+
+   ```powershell
+   Get-DnsClientServerAddress -InterfaceAlias '<Adapter>' -AddressFamily IPv4 |
+       Set-DnsClientServerAddress -ResetServerAddresses
+   ```
+
    Compare every adapter with the record. An adapter recorded as `static` must have the
    same source and the same servers in the same order. An adapter recorded as `automatic`
    only has to still be automatic, because its servers come from the network. This step
@@ -479,10 +498,11 @@ split-horizon)? See the [Glossary](#glossary) at the end of this guide._
    }
    ```
 
-   After the change, expect `CHANGED` for the management adapter only, with the new
+   After the change, expect `CHANGED` only for the adapter you changed, with the new
    servers, and `SAME` for every other adapter. If another adapter shows `CHANGED` or
-   `MISSING` or `UNKNOWN`, stop and undo the change as below. Then confirm the fix with step 2
-   and [Verification](#6-verification-prove-the-failure-cleared) (before deployment, with
+   `MISSING` or `UNKNOWN`, or if domain or cluster name lookups start to fail, stop and undo
+   the change as below. Otherwise, confirm the fix with step 2 and
+   [Verification](#6-verification-prove-the-failure-cleared) (before deployment, with
    step 2 and the deployment validation).
 
    To undo the change, put back the recorded servers. An adapter recorded as `static`
@@ -556,7 +576,10 @@ owner. No node drain or reboot is required for DNS-client changes.
 
 Re-run the system health check. This writes a fresh result file to the `System`
 folder on the cluster shared volume and fresh Event ID 17205 entries on the machine
-that runs it. Run these lines in the same PowerShell session:
+that runs it. First run `(Get-SolutionUpdateEnvironment).HealthState`. If it prints
+`InProgress`, a health check is already running and may have tested DNS before your
+fix: wait until it prints something else. If it still prints `InProgress` after an
+hour, contact Microsoft support. Then run these lines in the same PowerShell session:
 
 ```powershell
 $before = (Get-SolutionUpdateEnvironment).HealthCheckDate
@@ -572,7 +595,9 @@ finished when `(Get-SolutionUpdateEnvironment).HealthCheckDate -gt $before` retu
 `$before` after about 30 minutes, the check either ended without writing results or is
 still waiting for another operation on the cluster, such as an update that is
 installing, to finish. If no other operation is running, run these lines again; if the
-same thing happens, contact Microsoft support. When the check has finished, run the
+same thing happens, contact Microsoft support. If `HealthState` still prints `InProgress`
+an hour after the `Started (UTC)` time, contact Microsoft support. When the check has
+finished, run the
 block below in the same or a new PowerShell session. It reads the newest result file in
 the `System` folder and prints the time that file was written in UTC, which should be
 after the `Started (UTC)` time. Don't use Option A or Option C here: they list only failing records,
