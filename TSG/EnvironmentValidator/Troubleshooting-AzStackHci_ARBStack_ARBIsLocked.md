@@ -175,9 +175,11 @@ az lock delete --name "<lockName>" --resource "<arbName>" --resource-type "Micro
 az lock delete --name "<lockName>" --resource-group "<arbRG>"   # resource-group scope
 az lock delete --name "<lockName>"                               # subscription scope
 
-# Or, for a lock step 3 shows applies to the ARB, by its whole ID (its scope value):
-az lock delete --ids "<scope>"
+# Or, for any lock step 3 shows applies to the ARB, by its whole ID (its scope value):
+az rest --method delete --url "<scope>?api-version=2016-09-01"
 ```
+
+`az rest` prints nothing when the delete succeeds; step 6 confirms it. Use the `az rest` line for a lock on a resource under the appliance, which the `az lock delete` lines can't delete. Azure Resource Manager answers lock requests for an extension under the appliance with `NoRegisteredProviderFound`; if `az rest` fails that way for a lock that step 3 lists, contact Microsoft support.
 
 After the lock is removed, re-run the Azure Local solution update; it will proceed past the scope-lock validation.
 
