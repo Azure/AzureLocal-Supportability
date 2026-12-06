@@ -554,9 +554,9 @@ the [Glossary](#glossary) at the end of this guide._
    ```
 
 2. Separate DNS-server reachability from name resolution. The first field is a
-   TCP/53 routing or firewall clue; the second field is the actual A-record result.
-   Do not treat an unreachable server and a reachable server that returns no A records
-   as the same failure:
+   TCP/53 routing or firewall clue only; the second field is the actual A-record result,
+   which is what this check tests. Do not treat a server that can't be queried and a
+   server that answers with no A records as the same failure:
 
    ```powershell
    $externalName = '<source-defined-name-from-the-cloud-table>'
@@ -605,18 +605,19 @@ the [Glossary](#glossary) at the end of this guide._
    }
    ```
 
-   Interpret the lanes independently. `Reachable` plus `No A records` or
-   `Name does not exist` means the server answered but cannot resolve the required public
-   name, so investigate forwarders, conditional forwarders, or split-horizon zones.
-   `Unreachable` or `Query failed` points first to routing, firewall, service
-   availability, or a timeout. A server can answer DNS over UDP while TCP/53 is blocked,
-   so `Tcp53Reachability` is a secondary reachability clue, not proof by itself; do not
-   change DNS based on that field alone.
+   Read `Resolution` first. `No A records` or `Name does not exist` means the server
+   answered but cannot resolve the required public name, so investigate forwarders,
+   conditional forwarders, or split-horizon zones. `Query failed` points first to routing,
+   firewall, service availability, or a timeout on the path to that server. The name
+   lookup here, like the Environment Checker's check, is sent over UDP port 53. A server
+   can answer over UDP while TCP/53 is blocked, so `Tcp53Reachability` is information
+   only; don't change DNS based on that field alone.
 
-   A correct result is `Reachable` with `A records returned` for each configured server.
-   `Unreachable` or `Query failed` means the server path needs investigation first; it
-   is not evidence that the server answered and returned zero A records. Keep the
-   reachability result and the resolution result in the incident record.
+   A correct result is `A records returned` for each configured server, whatever
+   `Tcp53Reachability` shows. `Unreachable` with `A records returned` is healthy for this
+   check; it only means TCP port 53 is blocked on the path to that server. `Query failed`
+   means the server path needs investigation first; it is not evidence that the server
+   answered and returned zero A records. Keep both fields in the incident record.
 
 3. Set the node back to the deployment's DNS servers, only if it differs from them.
    Compare the management adapter's servers from step 1 with the DNS servers entered when
@@ -833,8 +834,8 @@ the [Glossary](#glossary) at the end of this guide._
    - If the server resolves internal names but returns nothing for the external name, an
      internal-only or split-horizon DNS zone may be shadowing external resolution; add a
      forwarder or otherwise enable external resolution as above.
-   - Confirm that DNS traffic on port 53 from the nodes to the DNS servers is not blocked
-     by a firewall.
+   - Confirm that a firewall doesn't block DNS traffic from the nodes to the DNS servers.
+     UDP port 53 is required; TCP port 53 is used for responses too large for UDP.
 
 5. If the cluster's deployment design routes outbound traffic through a proxy, record each
    node's current WinHTTP proxy settings. A proxy changes only whether this check runs: when
