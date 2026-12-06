@@ -15,7 +15,7 @@
 - [Overview](#overview)
 - [Quick fix](#quick-fix-start-here)
 - [Requirements](#requirements)
-- [Where this failure appears](#where-this-failure-appears)
+- [Confirm the failure and see where it appears](#confirm-the-failure-and-see-where-it-appears)
 - [Remediation](#remediation)
 - [Verify the fix](#verify-the-fix)
 - [Glossary](#glossary)
@@ -160,12 +160,15 @@ First decide whether the node is being deployed or added, or is already a deploy
 cluster member. The supported fix differs:
 
 - **Deploying or adding a node:** if the node is not yet a deployed cluster member, you
-  may correct its management-adapter DNS client with the documented values.
-- **Already-deployed cluster:** do **not** re-point the node's DNS client. Azure Local does
-  not support changing DNS server settings post-deployment
+  may set its management adapter's DNS servers to the ones you'll enter in the deployment
+  configuration.
+- **Already-deployed cluster:** don't change a node's DNS servers to different ones. Azure
+  Local does not support changing DNS server settings post-deployment
   ([management-adapter readiness guidance](./Networking/Troubleshoot-Network-Test-ManagementAdapterReadiness.md)).
-  Fix the currently configured DNS server upstream instead, usually by adding an
-  external-resolving forwarder or correcting the firewall path, then use
+  If a node's DNS servers differ from the ones entered at deployment, or it has none, set
+  it back to them as [Remediation](#remediation) step 3 describes. If the node already
+  uses the deployment's servers, fix the configured DNS server upstream instead, usually
+  by adding an external-resolving forwarder or correcting the firewall path, then use
   [Verify the fix](#verify-the-fix).
 
 > **Do not guess DNS server IP addresses.** If you do not have the deployment's intended
@@ -173,15 +176,17 @@ cluster member. The supported fix differs:
 > can also interrupt the current remote session, so use local console or out-of-band access,
 > or confirm an alternate management path, before applying a node-side change.
 
-**Deployment-time only:** set the cloud-specific target, identify the management adapter by the node's known management
-IPv4 address, capture its current DNS values, apply the documented DNS servers, and verify
-each configured server directly. Paste or run the whole block at once: it is wrapped in
-`& { }` so that a failed management-IP check stops it before `Set-DnsClientServerAddress`
-runs.
+**Setting a node's DNS servers** (before deployment, or back to the deployment's
+servers): first record every adapter's current DNS servers with the record block in
+[Remediation](#remediation) step 3, so that you can undo the change. Then set the
+cloud-specific target, identify the management adapter by the node's known management
+IPv4 address, apply the DNS servers, and verify each configured server directly. Paste or
+run the whole block at once: it is wrapped in `& { }` so that a failed management-IP check
+stops it before `Set-DnsClientServerAddress` runs.
 
 **Changes:** replaces the IPv4 DNS servers on this node's management adapter only. Other
 adapters and other nodes are not changed, and nothing restarts. A wrong value breaks name
-resolution on this node until you restore the printed values.
+resolution on this node until you undo the change.
 
 ```powershell
 & {
@@ -195,10 +200,6 @@ resolution on this node until you restore the printed values.
     }
     $mgmtAlias = $mgmt[0].InterfaceAlias
     "Management adapter: $mgmtAlias"
-
-    $dnsSnapshot = @(Get-DnsClientServerAddress -InterfaceAlias $mgmtAlias -AddressFamily IPv4 |
-        Select-Object InterfaceAlias, @{ n = 'ServerAddresses'; e = { @($_.ServerAddresses) } })
-    $dnsSnapshot | ConvertTo-Json -Depth 3
 
     Set-DnsClientServerAddress -InterfaceAlias $mgmtAlias -ServerAddresses '<dns1>','<dns2>'
 
@@ -215,10 +216,9 @@ resolution on this node until you restore the printed values.
 }
 ```
 
-If this does not resolve the issue, or the node is already a deployed cluster member,
-follow the upstream-server decision tree in [Remediation](#remediation). To restore the
-live node configuration, use the `ServerAddresses` values the block printed from
-`$dnsSnapshot`, not a blind reset.
+If this does not resolve the issue, follow the decision tree in
+[Remediation](#remediation). To undo the change, use the compare and undo blocks in
+Remediation step 3.
 
 ### Fast read-only check
 
@@ -283,12 +283,11 @@ clients.
   It applies immediately and does not need a reboot or a cluster drain. Upstream DNS
   changes follow the owning team's change process.
 
-## Where this failure appears
+## Confirm the failure and see where it appears
 
 The same failure surfaces in several places; they all converge on the same `Detail`
 string. The health-check result file is the recommended entry point (below); the Windows
-event log (Event ID 17205) and the Azure portal **Updates** tab show the same failure and
-are covered right after it.
+event log (Event ID 17205) shows the same failure and is covered right after it.
 
 Read the newest health-check result file on the cluster's infrastructure share and
 filter to this check. The on-box result stores the human-readable status and message
@@ -324,15 +323,16 @@ if (-not $latest) {
 }
 ```
 
-Each row is one currently-failing DNS server on one node. The dedicated validator can
+Each row is one failing result. Under `AzStackHci_DNS_ExternalDnsResolution`, each run
+writes one record for all nodes, and its `Detail` lists each failing node as its own
+bullet with the DNS server it queried (see the example below). The dedicated validator can
 appear as either `AzStackHci_DNS_ExternalDnsResolution` or
 `AzStackHci_DNS_Test_External_Hostname_Resolution`, depending on the build and health-check
 path, so keep both filters. The human-readable status and message are under
 `AdditionalData.Status` and `AdditionalData.Detail`; the top-level `Description` is
 generic. The top-level `Status` isn't a reliable filter because its form differs by
-source: for example, a string such as `SUCCESS` in the result file, and a number such as
-`0` in the Event ID 17205 message. Filter on `AdditionalData.Status` (`SUCCESS` or
-`FAILURE`), as the queries in this guide do.
+build: it can be a number such as `0` or a string such as `SUCCESS`. Filter on
+`AdditionalData.Status` (`SUCCESS` or `FAILURE`), as the queries in this guide do.
 
 When the shared result file is unavailable, use the runnable Event ID 17205 path on the
 node that ran the check. That node holds the records for every node it tested, and the
@@ -369,8 +369,8 @@ Get-WinEvent -LogName AzStackHciEnvironmentChecker `
 ```
 
 The event-log query is an on-node evidence path, not a substitute for a fresh
-cluster-wide health check. In the Azure portal, open the Azure Local cluster then the
-**Updates** tab; a failing pre-update health check names the failing validator there.
+cluster-wide health check. For the other places the result appears, see
+[Where this failure appears](#where-this-failure-appears).
 
 ### What it looks like: example failure signature
 
@@ -450,66 +450,63 @@ error and run this step again. If every node passes here but the health-check re
 still shows the failure, the cause may have cleared since the check ran: re-run it as
 described in [Verify the fix](#verify-the-fix).
 
-### Admin-surface map
+### Where this failure appears
 
-The eight administrator surfaces are covered explicitly below. "Shown" means the
-surface carries this check's evidence. "Not evident" means it is not an authoritative
-place to look for this validator.
+The system health check runs on one machine, the node that owns the **Azure Stack HCI Orchestrator Service Cluster Group** role (**ECE Windows Service Cluster Group** on older clusters), and for that run the check's event and report files are written only there. A standalone Environment Checker run writes its own files under `%USERPROFILE%\.AzStackHci` on the node where it runs. `Get-ClusterGroup | Where-Object Name -in 'Azure Stack HCI Orchestrator Service Cluster Group', 'ECE Windows Service Cluster Group'` shows the current owner under either name. If the role has moved since the check ran, look on each machine.
 
-- **PowerShell on an Azure Local node:** **Shown.** Use the health-check result,
-  `Get-WinEvent`, the per-node fan-out, and the direct `Resolve-DnsName` checks above.
-- **Azure portal:** **Shown.** Open the Azure Local cluster's **Updates** view. A
-  failing pre-update health check names this validator there.
-- **Windows event logs:** **Shown.** The `AzStackHciEnvironmentChecker` log carries
-  Event ID 17205 with the parsed `AdditionalData.Status` and `AdditionalData.Detail`.
-- **Cluster logs (`Get-ClusterLog`):** not evident in the cluster logs for this
-  validator; use that source only to correlate a separate node, membership, or network
-  event.
-- **Windows Failover Cluster Manager (`cluadmin.msc`):** not evident in Failover
-  Cluster Manager for this validator; it is not a dedicated cluster resource, role, node
-  property, or MMC signal.
-- **Windows Admin Center on a standalone host:** not evident in Windows Admin Center on
-  a standalone host for this validator; use the node PowerShell and event-log paths.
-- **Windows Admin Center in the Azure portal:** not evident in Windows Admin Center in
-  the Azure portal for this validator; use the Azure portal **Updates** view instead.
-- **Component and tool log files on disk:** **Shown.** The Environment Checker writes
-  supporting evidence in different roots depending on how the validator was launched.
-  `%USERPROFILE%\.AzStackHci` is for standalone or manual runs. Deployment validation
-  writes under `C:\MasLogs`; legacy deployment, add-node or repair, and update paths use
-  `$env:LocalRootFolderPath\MasLogs`. List all existing roots and search their contents
-  for either dedicated validator name:
+| Surface | Status | Evidence |
+| --- | --- | --- |
+| PowerShell on an Azure Local node | shown | The first block in this section prints `Name`, `Severity`, `Status`, `Detail` and `Remediation` for each failing record of this check from the newest system health check result file, `Updates\HealthCheck\System\HealthCheckResult.EnvironmentChecker.<timestamp>.json` on the infrastructure share, and prints no rows when the check passed. That file is written only by the daily system health check and `Invoke-SolutionUpdatePrecheck -SystemHealth`. A run that fails still writes it if it reached the Environment Checker step (a validator exception adds an `Environment Validator Exception` record with `Status` `ERROR`), and only the newest few runs are kept. A pre-update health check for a specific update writes to `Updates\HealthCheck\<update name>\` instead, and a standalone Environment Checker run writes no file. Not every run includes every check, so the newest file may have no record for this one. If there is no file, or no record for the check, use Event ID 17205 on the machine that ran the check (the second block). The block in [Identify every affected node](#identify-every-affected-node) needs no health check: it prints `PASS` or `FAILING` for each node and DNS server. |
+| Azure portal | absent | Not characterized. |
+| Windows event logs | shown | Log `AzStackHciEnvironmentChecker`, provider `AzStackHciEnvironmentChecker/Telemetry`, Event ID 17205, on the machine that ran the health check only. Every check writes Event ID 17205, so filter on the check name: convert the message from JSON and compare its `Name` with `AzStackHci_DNS_ExternalDnsResolution` or `AzStackHci_DNS_Test_External_Hostname_Resolution`, as the second block does, or search the message text for either name in quotes, such as `"AzStackHci_DNS_ExternalDnsResolution"`. The message puts two spaces after `"Name":`, so a search for `"Name": "AzStackHci_DNS_ExternalDnsResolution"` finds nothing. Under `AzStackHci_DNS_ExternalDnsResolution`, each run logs one record for all nodes, with `TargetResourceName` `AllNodes`. The Environment Checker logs a failed result at level Warning with `AdditionalData.Status` `FAILURE`, and a passed one at level Information with `SUCCESS`. |
+| Cluster logs (`Get-ClusterLog`) | not-evident | The check writes nothing to the cluster log: the cluster log of every machine, generated for a period that includes a health check, has no line naming the check or `EnvironmentChecker`. The check queries each node's DNS servers for an external name; it doesn't touch a cluster resource, so the cluster service has nothing to record. |
+| Windows Failover Cluster Manager | not-evident | During a health check, the check doesn't change the state of any role, resource or node on any machine, and it logs no event in `Microsoft-Windows-FailoverClustering/Operational` and no failover clustering event in the System log, so Failover Cluster Manager shows nothing for it. A failover clustering warning or error, or a role or resource that isn't online, has another cause: investigate it separately. |
+| Windows Admin Center (standalone host) | absent | Not characterized. |
+| Windows Admin Center in the Azure portal | absent | Not characterized. |
+| Component / tool log files (on disk) | shown | On the machine that ran the health check, each run writes a report pair, `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentReport.json` and `.xml`, and a log, `AzStackHciEnvironmentChecker.log`, in the same folder. A run that reaches its last validator step renames them with a `_<yyyyMMdd-HHmmss>` suffix. A run in which this check fails stops before that step, so its files keep the plain names, and the newest renamed files are from an earlier run. Until a run reaches that step, later runs write to the same files: the log keeps every run's lines, each with its time, and the report keeps each check's records from the newest run that ran it, so a renamed set can hold more than one health check. The JSON holds the check's record under `DNS`, with its `Name`, `Status` and `AdditionalData.Detail`. The log has a line tagged `[Test-ExternalDnsResolution]` for each node and DNS server, naming the server queried, the external name, the node, the attempt and the records returned. The block in [Search the Environment Checker files](#search-the-environment-checker-files) lists these files and the lines that name the check. |
 
-  ```powershell
-  $componentLogRoots = @(
-      (Join-Path $env:USERPROFILE '.AzStackHci')
-      'C:\MasLogs'
-  )
-  if ($env:LocalRootFolderPath) {
-      $componentLogRoots += Join-Path $env:LocalRootFolderPath 'MasLogs'
-  }
-  $componentLogRoots = @($componentLogRoots | Sort-Object -Unique |
-      Where-Object { Test-Path $_ })
-  $componentFiles = @($componentLogRoots | ForEach-Object {
-      Get-ChildItem $_ -File -ErrorAction SilentlyContinue |
-          Where-Object {
-              $_.Name -match 'AzStackHciEnvironmentChecker|AzStackHciEnvironmentReport'
-          }
-  })
-  if ($componentFiles.Count -eq 0) {
-      [pscustomobject]@{
-          Status = 'NO FILES'
-          Detail = "No Environment Checker component files found under: $($componentLogRoots -join ', ')"
-      }
-  } else {
-      $componentFiles | Select-Object FullName, LastWriteTime, Length | Format-Table -AutoSize
-      Select-String -Path $componentFiles.FullName `
-          -Pattern 'ExternalDnsResolution|Test_External_Hostname_Resolution'
-  }
-  ```
+For the surfaces marked not-evident, don't treat the absence of a matching entry as proof
+that the cluster is healthy. Use the PowerShell, event-log or component-log evidence
+instead.
 
-For the four not-evident surfaces, do not treat the absence of a matching entry as
-proof that the cluster is healthy. Use the shown PowerShell, event-log, portal, or
-component-log evidence instead.
+### Search the Environment Checker files
+
+To search the Environment Checker's files on a node, run the block below. The Environment
+Checker writes them in different roots depending on how the validator was launched.
+`%USERPROFILE%\.AzStackHci` is for standalone or manual runs. Deployment validation writes
+under `C:\MasLogs`; legacy deployment, add-node or repair, and update paths use
+`$env:LocalRootFolderPath\MasLogs`. The block lists all existing roots and searches their
+contents for either name of the check. This step changes nothing:
+
+```powershell
+$componentLogRoots = @(
+    (Join-Path $env:USERPROFILE '.AzStackHci')
+    'C:\MasLogs'
+)
+if ($env:LocalRootFolderPath) {
+    $componentLogRoots += Join-Path $env:LocalRootFolderPath 'MasLogs'
+}
+$componentLogRoots = @($componentLogRoots | Sort-Object -Unique |
+    Where-Object { Test-Path $_ })
+$componentFiles = @($componentLogRoots | ForEach-Object {
+    Get-ChildItem $_ -File -ErrorAction SilentlyContinue |
+        Where-Object {
+            $_.Name -match 'AzStackHciEnvironmentChecker|AzStackHciEnvironmentReport'
+        }
+})
+if ($componentFiles.Count -eq 0) {
+    [pscustomobject]@{
+        Status = 'NO FILES'
+        Detail = "No Environment Checker component files found under: $($componentLogRoots -join ', ')"
+    }
+} else {
+    $componentFiles | Select-Object FullName, LastWriteTime, Length | Format-Table -AutoSize
+    Select-String -Path $componentFiles.FullName `
+        -Pattern 'ExternalDnsResolution|Test_External_Hostname_Resolution'
+}
+```
+
+No match on a node other than the one that ran the health check doesn't mean that node passed.
 
 ## Consequences if you do not fix this
 
@@ -534,12 +531,12 @@ including a per-node fan-out to find every affected node and an option-by-option
 tree for the fix.
 
 **Most common fix (start here).** The usual cause is a node pointed at a DNS server that
-cannot resolve external names, and the **supported** fix depends on whether the cluster is
-already deployed. On an **already-deployed** cluster, do not re-point the node's DNS client;
-make the currently configured server resolve the external name by adding an
-external-resolving forwarder or correcting its firewall path. Only when **deploying or
-adding a node** may you re-point that node's management adapter at a DNS server that can
-resolve. The numbered steps confirm which server is failing and which path applies.
+cannot resolve external names. If the node's DNS servers differ from the ones entered at
+deployment, or it has none, set them back (step 3). If the node already uses the
+deployment's servers, don't replace them: make the configured server resolve the external
+name by adding an external-resolving forwarder or correcting its firewall path (step 4).
+Before deployment, set the servers you'll enter in the deployment configuration (step 3).
+The numbered steps confirm which server is failing and which path applies.
 
 _New to any DNS term used here (A record, forwarder, split-horizon, WinHTTP proxy)? See
 the [Glossary](#glossary) at the end of this guide._
@@ -566,7 +563,6 @@ the [Glossary](#glossary) at the end of this guide._
    $upAliases = @(Get-NetAdapter |
        Where-Object Status -eq 'Up' |
        Select-Object -ExpandProperty Name)
-   $externalName = '<source-defined-name-from-the-cloud-table>'
    $dnsServers = @(Get-DnsClientServerAddress -AddressFamily IPv4 |
        Where-Object { $_.InterfaceAlias -in $upAliases -and $_.ServerAddresses } |
        ForEach-Object { $_.ServerAddresses } |
@@ -622,54 +618,215 @@ the [Glossary](#glossary) at the end of this guide._
    is not evidence that the server answered and returned zero A records. Keep the
    reachability result and the resolution result in the incident record.
 
-3. Fix the failing DNS server, choosing the option that matches the environment:
+3. Set the node back to the deployment's DNS servers, only if it differs from them.
+   Compare the management adapter's servers from step 1 with the DNS servers entered when
+   the cluster was deployed (the healthy nodes use the same ones). Azure Local doesn't
+   support changing a node's DNS servers after deployment, so set a node back to the
+   deployment's servers, never to different ones.
 
-   - If the configured server is wrong or stale, and the node is **not yet a deployed
-     cluster member** (deploying or adding a node), re-point the node's management adapter
-     at a DNS server that can resolve external names. On an already-deployed cluster this
-     is unsupported; use the forwarder option below instead. First identify the management
-     adapter (the up adapter whose IPv4 address is the node's management IP), so the
-     `<ManagementAdapter>` placeholder is concrete:
+   **Stop here and confirm** which case applies before you change anything:
 
-     ```powershell
-     Get-NetIPConfiguration | Where-Object { $_.IPv4Address } |
-         Select-Object InterfaceAlias, @{ n = 'IPv4'; e = { $_.IPv4Address.IPAddress -join ', ' } }
-     ```
+   - **The management adapter has no DNS server, or servers that differ from the ones
+     entered at deployment.** Setting this node back to the deployment's servers is the
+     fix. Continue with this step.
+   - **The failing server from step 2 is on an adapter other than the management
+     adapter.** Deployment sets DNS servers on the management adapter only, so find out
+     with the network owner why that server is there. If it should not be, continue with
+     this step and remove it from that adapter.
+   - **The management adapter already has the servers entered at deployment, and step 2
+     shows one of them failing.** Don't replace it with a different server, and leave the
+     node unchanged. Fix that DNS server instead (step 4). If the server itself must be
+     replaced, open a Microsoft support case before you change any node.
+   - **The cluster isn't deployed yet** (the readiness check before deployment). Set the
+     servers you'll enter in the deployment configuration. Continue with this step, and
+     afterwards confirm with step 2 and by running the deployment validation again, not
+     with [Verify the fix](#verify-the-fix), which applies to a deployed cluster.
 
-     Capture the current values before changing anything and keep the output with the
-     incident record:
+   Changing the management adapter can interrupt the remote PowerShell session. Use local
+   console or out-of-band access, or confirm an alternate management path, before applying
+   the new values.
 
-     ```powershell
-     $upAliases = @(Get-NetAdapter |
-         Where-Object Status -eq 'Up' |
-         Select-Object -ExpandProperty Name)
-     $dnsSnapshot = @(Get-DnsClientServerAddress -AddressFamily IPv4 |
-         Where-Object { $_.InterfaceAlias -in $upAliases -and $_.ServerAddresses } |
-         Select-Object InterfaceAlias, @{ n = 'ServerAddresses'; e = { @($_.ServerAddresses) } })
-     $dnsSnapshot | ConvertTo-Json -Depth 3
-     ```
+   Identify the management adapter (the up adapter whose IPv4 address is the node's
+   management IP), so the `<ManagementAdapter>` placeholder is concrete:
 
-     **Changes:** replaces the IPv4 DNS servers on this node's management adapter only.
-     Other adapters and other nodes are not changed, and nothing restarts.
+   ```powershell
+   Get-NetIPConfiguration | Where-Object { $_.IPv4Address } |
+       Select-Object InterfaceAlias, @{ n = 'IPv4'; e = { $_.IPv4Address.IPAddress -join ', ' } }
+   ```
 
-     Changing the management adapter can interrupt the remote PowerShell session. Use
-     local console or out-of-band access, or confirm an alternate management path, before
-     applying the new values. The correct `<dns1>`,`<dns2>` are your deployment's
-     documented management DNS servers, not guessed addresses:
+   Change the node's DNS servers only in a case above that sends you here. First record the
+   current DNS servers of every adapter, including an adapter that has none, and whether
+   each list was set by hand (`static`) or supplied automatically (`automatic`). The block
+   saves the record to `dns-servers-before-change.json` in your profile folder and never
+   overwrites an earlier record, so run it before the change. It changes no network
+   setting:
 
-     ```powershell
-     Set-DnsClientServerAddress -InterfaceAlias '<ManagementAdapter>' -ServerAddresses '<dns1>','<dns2>'
-     ```
+   ```powershell
+   & {
+       $recordFile = Join-Path $env:USERPROFILE 'dns-servers-before-change.json'
+       $sourceOf = {
+           param($ifIndex)
+           $guid = (Get-NetAdapter -InterfaceIndex $ifIndex -ErrorAction SilentlyContinue).InterfaceGuid
+           if (-not $guid) { return 'unknown' }
+           try {
+               $p = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid" -ErrorAction Stop
+           } catch { return 'unknown' }
+           if ($p.NameServer) { 'static' } else { 'automatic' }
+       }
+       $current = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Stop | ForEach-Object {
+           [pscustomobject]@{
+               InterfaceAlias  = $_.InterfaceAlias
+               ServerAddresses = [string[]]@($_.ServerAddresses | Where-Object { $_ })
+               Source          = & $sourceOf $_.InterfaceIndex
+           }
+       })
+       if (-not $current) { throw 'No adapter DNS settings were read, so nothing was recorded.' }
+       $current | Select-Object InterfaceAlias, @{ n = 'ServerAddresses'; e = { $_.ServerAddresses -join ', ' } }, Source |
+           Format-Table -AutoSize
+       if (Test-Path $recordFile) {
+           Write-Warning "A record saved $((Get-Item $recordFile).LastWriteTime) already exists at $recordFile and was not overwritten."
+       } else {
+           ConvertTo-Json -InputObject $current -Depth 3 | Set-Content -Path $recordFile -Encoding UTF8 -ErrorAction Stop
+           Write-Host "Recorded to $recordFile"
+       }
+   }
+   ```
 
-     To restore the live configuration, use the recorded values from `$dnsSnapshot`:
+   Expect one row per adapter, with `static` or `automatic` in `Source`. If an adapter you
+   plan to change shows `unknown`, stop: the undo block can't put it back. If the block
+   prints an error instead of `Recorded to`, the record was not saved, so don't change
+   anything. If it warns that a record already exists, check the time it was saved: keep it
+   if it is from before this change, because it holds the values to undo. If it is from an
+   earlier change that is finished, rename that file (for example, add the date to its
+   name) and run the block again.
 
-     ```powershell
-     Set-DnsClientServerAddress -InterfaceAlias '<ManagementAdapter>' -ServerAddresses '<originalDns1>','<originalDns2>'
-     ```
+   Then set the deployment's servers on the management adapter. Replace
+   `<ManagementAdapter>` with the adapter you identified above, and `<dns1>`,`<dns2>`
+   with the DNS servers entered at deployment, or before deployment with the servers you'll
+   enter in the deployment configuration.
 
-     Do not use a blind reset or leave the management adapter without a restorable
-     configuration.
+   **Changes:** replaces the DNS servers on this node's management adapter. It applies at
+   once to every name lookup on the node, including Active Directory and cluster name
+   resolution, with no reboot. Other adapters, running VMs, and the other nodes are not
+   affected.
 
+   ```powershell
+   Set-DnsClientServerAddress -InterfaceAlias '<ManagementAdapter>' -ServerAddresses '<dns1>','<dns2>'
+   ```
+
+   To remove a stale server from another adapter instead (the second case above), run the block below
+   with `<Adapter>` replaced by that adapter's name. It removes only servers set by hand; a
+   server supplied automatically comes from that network's DHCP server and must be fixed
+   there.
+
+   **Changes:** removes the DNS servers set by hand on that adapter only, which then uses
+   servers supplied automatically, if any. It applies immediately, with no reboot. The
+   undo block below puts the recorded servers back.
+
+   ```powershell
+   Get-DnsClientServerAddress -InterfaceAlias '<Adapter>' -AddressFamily IPv4 |
+       Set-DnsClientServerAddress -ResetServerAddresses
+   ```
+
+   Compare every adapter with the record. An adapter recorded as `static` must have the
+   same source and the same servers in the same order. An adapter recorded as `automatic`
+   only has to still be automatic, because its servers come from the network. This step
+   changes nothing:
+
+   ```powershell
+   & {
+       $recordFile = Join-Path $env:USERPROFILE 'dns-servers-before-change.json'
+       $sourceOf = {
+           param($ifIndex)
+           $guid = (Get-NetAdapter -InterfaceIndex $ifIndex -ErrorAction SilentlyContinue).InterfaceGuid
+           if (-not $guid) { return 'unknown' }
+           try {
+               $p = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid" -ErrorAction Stop
+           } catch { return 'unknown' }
+           if ($p.NameServer) { 'static' } else { 'automatic' }
+       }
+       $record = Get-Content -Path $recordFile -Raw -ErrorAction Stop | ConvertFrom-Json
+       foreach ($r in $record) {
+           $now = Get-DnsClientServerAddress -InterfaceAlias $r.InterfaceAlias -AddressFamily IPv4 -ErrorAction SilentlyContinue
+           $was = @($r.ServerAddresses | Where-Object { $_ }) -join ', '
+           $is = ''
+           $src = 'unknown'
+           if ($now) {
+               $is = @($now.ServerAddresses | Where-Object { $_ }) -join ', '
+               $src = & $sourceOf $now.InterfaceIndex
+           }
+           if (-not $now) {
+               $state = 'MISSING'
+           } elseif ($r.Source -eq 'unknown' -or $src -eq 'unknown') {
+               $state = 'UNKNOWN'
+               if ($was -eq $is) { $state = 'SAME' }
+           } elseif ($r.Source -ne $src -or ($src -eq 'static' -and $was -ne $is)) {
+               $state = 'CHANGED'
+           } else {
+               $state = 'SAME'
+           }
+           '{0,-8} {1}: recorded {2} [{3}], now {4} [{5}]' -f $state, $r.InterfaceAlias, $r.Source, $was, $src, $is
+       }
+   }
+   ```
+
+   After the change, expect `CHANGED` only for the adapter you changed, with the new
+   servers, and `SAME` for every other adapter. If another adapter shows `CHANGED` or
+   `MISSING` or `UNKNOWN`, or if domain or cluster name lookups start to fail, stop and undo the change
+   as below. Otherwise, confirm the fix with step 2 and [Verify the fix](#verify-the-fix)
+   (before deployment, with step 2 and the deployment validation).
+
+   To undo the change, put back the recorded servers. An adapter recorded as `static`
+   gets its recorded list back. An adapter recorded as `automatic` (including one that had
+   no DNS server) gets its static list removed, so it uses automatic servers again. The
+   block changes only the IPv4 DNS servers, which is what the record holds.
+
+   **Changes:** puts back the recorded DNS servers on each adapter of this node whose list
+   differs from the record. Adapters that match the record are not touched. It applies
+   immediately, with no reboot.
+
+   ```powershell
+   & {
+       $recordFile = Join-Path $env:USERPROFILE 'dns-servers-before-change.json'
+       $sourceOf = {
+           param($ifIndex)
+           $guid = (Get-NetAdapter -InterfaceIndex $ifIndex -ErrorAction SilentlyContinue).InterfaceGuid
+           if (-not $guid) { return 'unknown' }
+           try {
+               $p = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid" -ErrorAction Stop
+           } catch { return 'unknown' }
+           if ($p.NameServer) { 'static' } else { 'automatic' }
+       }
+       $record = Get-Content -Path $recordFile -Raw -ErrorAction Stop | ConvertFrom-Json
+       foreach ($r in $record) {
+           $now = Get-DnsClientServerAddress -InterfaceAlias $r.InterfaceAlias -AddressFamily IPv4 -ErrorAction SilentlyContinue
+           if (-not $now) { Write-Warning "$($r.InterfaceAlias): adapter not found, not restored."; continue }
+           $src = & $sourceOf $now.InterfaceIndex
+           $was = @($r.ServerAddresses | Where-Object { $_ })
+           $sameList = (@($now.ServerAddresses | Where-Object { $_ }) -join ',') -eq ($was -join ',')
+           if ($r.Source -eq 'unknown' -or $src -eq 'unknown') {
+               if ($sameList) { continue }
+               Write-Warning "$($r.InterfaceAlias): source unknown, not restored. Recorded: $($r.Source) [$($was -join ', ')]"
+               continue
+           }
+           if ($r.Source -eq $src -and ($src -eq 'automatic' -or $sameList)) { continue }
+           if ($r.Source -eq 'static') {
+               $now | Set-DnsClientServerAddress -ServerAddresses $was -ErrorAction Stop
+           } else {
+               $now | Set-DnsClientServerAddress -ResetServerAddresses -ErrorAction Stop
+           }
+           "Restored $($r.InterfaceAlias) to $($r.Source) [$($was -join ', ')]"
+       }
+   }
+   ```
+
+   Then run the compare block again. Every adapter must show `SAME`. If one still shows
+   `CHANGED` or `UNKNOWN`, set it by hand to the recorded servers and contact support.
+
+4. Fix the failing DNS server, choosing the option that matches the environment:
+
+   - If the configured server differs from the ones entered at deployment, or is a stale
+     server on another adapter, change the node as step 3 describes.
    - If the configured server is correct but internal-only, add a forwarder on that DNS
      server to a resolver that can answer external queries. This change is made on the DNS
      server, not on the Azure Local node, so coordinate with whoever owns that server.
@@ -679,43 +836,40 @@ the [Glossary](#glossary) at the end of this guide._
    - Confirm that DNS traffic on port 53 from the nodes to the DNS servers is not blocked
      by a firewall.
 
-4. If the approved cluster design intentionally routes outbound traffic through a
-   WinHTTP proxy, confirm the approved proxy endpoint and bypass list with the platform
-   owner before changing any node. A proxy is node-wide system configuration, and this
-   check skips the test for every node and reports success when the machine that runs it
-   has a proxy (`netsh winhttp show advproxy` reports a `Proxy` value). Do not configure a proxy
-   only to turn this check green.
-
-   Capture the current state on every node before applying the approved setting:
+5. If the cluster's deployment design routes outbound traffic through a proxy, record each
+   node's current WinHTTP proxy settings. A proxy changes only whether this check runs: when
+   the machine that runs it has a proxy (`netsh winhttp show advproxy` reports a `Proxy`
+   value), the check skips the test for every node and reports success. This step changes
+   nothing:
 
    ```powershell
    netsh winhttp show proxy
+   netsh winhttp show advproxy
+   $perUser = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue).ProxySettingsPerUser
+   if ($null -eq $perUser) { 'ProxySettingsPerUser: not set' } else { "ProxySettingsPerUser: $perUser" }
    ```
 
-   Apply the proxy through the customer's approved Azure Local proxy procedure. After
-   the change, verify the proxy can resolve and reach the required cloud endpoints.
+   Keep the output with your change record.
 
-   Rollback depends on the captured prior state:
+6. **Stop here and confirm.** A missing proxy does not cause this failure, and adding a
+   proxy only makes this check skip, so it hides a DNS problem rather than fixing it. Fix
+   DNS with steps 1 to 4. Don't configure a proxy only to turn this check green, and don't
+   configure the host proxy by hand: the Azure Local
+   [proxy requirements](https://learn.microsoft.com/azure/azure-local/plan/cloud-deployment-network-considerations#proxy-requirements)
+   say that since Azure Local 2506 the host proxy isn't configured manually, because Arc
+   registration sets it across WinINET, WinHTTP and the environment variables. If the
+   deployment design has a proxy that step 5 shows is missing on a node:
 
-   ```powershell
-   # Use only when the captured prior state was Direct access (no proxy server).
-   netsh winhttp reset proxy
+   - On Azure Local 2610 or later, use `Update-AzureLocalProxy` as described in
+     [Update proxy settings](https://learn.microsoft.com/azure/azure-local/manage/update-proxy-settings).
+     It updates the proxy on the machines and Azure Arc resource bridge together.
+   - On earlier versions, open a Microsoft support case.
 
-   # If a proxy was already configured, restore its exact captured server and bypass list.
-   netsh winhttp set proxy proxy-server="<captured-proxy>" bypass-list="<captured-bypass-list>"
-   ```
-
-   **Changes:** sets the WinHTTP proxy for the whole node, which affects all of its
-   platform traffic, including Arc and update operations. It changes only the node where
-   you apply it. Require the approved-proxy precondition, retain the captured prior state,
-   and confirm rollback before applying the change.
-
-Re-pointing a node's DNS client during deployment or add-node work changes only that
-node, applies immediately, and is reversed by restoring the previous servers. On an
-already-deployed cluster that path is unsupported, so use the upstream DNS server or
-forwarder change instead. That change can affect every other system that uses the server,
-so coordinate with its owner. No node drain or reboot is required for a supported
-deployment-time DNS-client change.
+Setting a node's DNS client back to the deployment's servers, or before deployment to the
+servers you'll enter, changes only that node and applies immediately, and the undo block in
+step 3 puts the recorded servers back. Changing an upstream DNS server or forwarder can
+affect every other system that uses the server, so coordinate with its owner. No node
+drain or reboot is required for a DNS-client change.
 
 ### Pre-deployment environment check
 
@@ -748,17 +902,95 @@ after deployment.
 
 ## Verify the fix
 
-Re-run the pre-update health check so a fresh result file is written, and fresh Event ID
-17205 entries on the node that runs it:
+Re-run the system health check and read this check's result from it. Paste or run the
+whole block below at once, on any node. It starts the check with
+`Invoke-SolutionUpdatePrecheck -SystemHealth`, which returns as soon as the check starts,
+so the block then waits: every 30 seconds it reads `Get-SolutionUpdateEnvironment` until
+`HealthState` is `Success`, `Warning` or `Failure` with a `HealthCheckDate` later than the
+start time, for at most 45 minutes. The check itself takes several minutes, depending on
+cluster size. Then the block reads the result file that this run wrote to the `System`
+folder on the infrastructure share and prints one verdict for this check:
 
 ```powershell
-Invoke-SolutionUpdatePrecheck -SystemHealth
-Get-SolutionUpdateEnvironment | Format-List HealthState, HealthCheckDate
+& {
+    $ic = [Globalization.CultureInfo]::InvariantCulture
+    $names = 'AzStackHci_DNS_ExternalDnsResolution', 'AzStackHci_DNS_Test_External_Hostname_Resolution'
+    $current = @(Get-SolutionUpdateEnvironment -ErrorAction Stop)[0]
+    if ("$($current.HealthState)" -eq 'InProgress') {
+        Write-Output 'ALREADY_RUNNING: a health check is already running, so this block started nothing.'
+        return
+    }
+    $startUtc = (Get-Date).ToUniversalTime()
+    Write-Output ('Started (UTC): ' + $startUtc.ToString('yyyy-MM-dd HH:mm:ss', $ic))
+    Invoke-SolutionUpdatePrecheck -SystemHealth -ErrorAction Stop | Out-Null
+    $finished = $false
+    do {
+        Start-Sleep -Seconds 30
+        $current = @(Get-SolutionUpdateEnvironment -ErrorAction SilentlyContinue)[0]
+        $state = "$($current.HealthState)"
+        $finished = $state -in 'Success', 'Warning', 'Failure' -and $current.HealthCheckDate.ToUniversalTime() -gt $startUtc
+    } until ($finished -or $state -eq 'Error' -or (Get-Date).ToUniversalTime() -gt $startUtc.AddMinutes(45))
+    if (-not $finished) {
+        Write-Output "NOT_FINISHED: no new result yet. HealthState is '$state'."
+        return
+    }
+    Write-Output ('FINISHED: HealthState {0} at {1} UTC.' -f $state, $current.HealthCheckDate.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', $ic))
+    $base = Get-ChildItem 'C:\ClusterStorage' -Directory -ErrorAction SilentlyContinue |
+        ForEach-Object { Join-Path $_.FullName 'Shares\SU1_Infrastructure_1\Updates\HealthCheck\System' } |
+        Where-Object { Test-Path $_ } | Select-Object -First 1
+    $latest = $null
+    if ($base) {
+        $latest = Get-ChildItem $base -Filter 'HealthCheckResult.EnvironmentChecker.*.json' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    }
+    if (-not $latest -or $latest.LastWriteTimeUtc -le $startUtc) {
+        Write-Output 'NO_RESULT_FILE: this node has no result file written by this health check.'
+        return
+    }
+    $records = @((Get-Content $latest.FullName -Raw | ConvertFrom-Json) | Where-Object { $_.Name -in $names })
+    $failed = @($records | Where-Object { $_.AdditionalData.Status -ne 'SUCCESS' })
+    if ($records.Count -eq 0) {
+        Write-Output 'NO_RECORD: this health check has no record for this check.'
+    } elseif ($failed.Count -gt 0) {
+        Write-Output "STILL_FAILING: $($failed.Count) failing record(s) for this check."
+        foreach ($r in $failed) { Write-Output "  $($r.Name): $($r.AdditionalData.Detail)" }
+    } else {
+        Write-Output "PASSED: $($records.Count) passing record(s) for this check and no failing one."
+    }
+}
 ```
 
-Confirm `HealthState` is `Success` (not `Failure`) with a current `HealthCheckDate`, then
-re-read the health-check result (the query in "Where this failure appears" above): the
-check should return no failing rows. You can also confirm the underlying resolution
+The fix is confirmed only when the block prints `PASSED`. The `HealthState` on the
+`FINISHED` line covers every check in the run: `Failure` means at least one Critical check
+failed, and `Warning` means only Warning checks failed. Neither shows on its own whether
+this check passed, so go by the verdict on the next line.
+
+- `STILL_FAILING` lists the failing records: re-read the new `Detail` text, because the
+  failure may have moved to a different DNS server or a different node that needs the
+  same fix.
+- `NO_RECORD` means this run didn't include the check, so it doesn't show whether the fix
+  worked. Run the block once more; if it prints `NO_RECORD` again, contact Microsoft
+  support.
+- `NO_RESULT_FILE` means the run finished but the block found no result file from it on
+  this node. Run the block once more on another node; if it prints `NO_RESULT_FILE` there
+  too, contact Microsoft support.
+- `ALREADY_RUNNING` means a health check was already running, so the block started
+  nothing. Run the block again when `(Get-SolutionUpdateEnvironment).HealthState` is no
+  longer `InProgress`. If it is still `InProgress` after an hour, contact Microsoft
+  support.
+- `NOT_FINISHED` means the check had no new result after 45 minutes. If `HealthState` is
+  `InProgress`, the check is still running: don't start another one. Run this block again
+  once `(Get-SolutionUpdateEnvironment).HealthState` is no longer `InProgress`; if it is
+  still `InProgress` an hour after the `Started (UTC)` time, or the block prints
+  `NOT_FINISHED` a second time, contact Microsoft support. If it is `Error`, the health check couldn't run or
+  its result couldn't be read: contact Microsoft support. Otherwise the check either ended
+  without writing a result or is waiting for another operation on the cluster, such as an
+  update that is installing; if no other operation is running, contact Microsoft support.
+- If the block stops with an error after the `Started (UTC)` line, the health check didn't
+  start. Read the error, and if it names another operation that is running, run the block
+  again after that operation finishes.
+
+You can also confirm the underlying resolution
 directly against every configured DNS server on each node. Do not use only the node's
 default resolver, because it can hide a configured server that still fails:
 
@@ -796,11 +1028,10 @@ Every configured server should return one or more A records. If failures remain,
 the new `Detail` text: the failure may have moved to a different DNS server or a different
 node that needs the same fix.
 
-> **Note:** the Azure portal readiness view and the cluster-wide `HealthCheckResult` file
-> refresh only when a full health check or `Invoke-SolutionUpdatePrecheck` runs, not on a
-> targeted per-node re-test. The portal can therefore lag a just-applied fix until the
-> next precheck or the periodic (roughly daily) health check, so confirm the fix on-node
-> with `Resolve-DnsName` rather than waiting on the portal.
+> **Note:** the cluster-wide `HealthCheckResult` file refreshes only when a full health
+> check or `Invoke-SolutionUpdatePrecheck -SystemHealth` runs, not on a targeted per-node
+> re-test. The per-server block shows only that each server answers now; the fix is
+> confirmed only when the health check block above prints `PASSED`.
 
 ### Imaging validation before deployment
 
@@ -828,8 +1059,10 @@ Plain-language definitions of the DNS terms used in this guide. Experienced read
 skip this section.
 
 - **A record:** the basic DNS record that maps a name (such as `management.azure.com`) to
-  an IPv4 address. This check passes only when a configured DNS server returns at least one
-  A record for the external name.
+  an IPv4 address. This check asks each configured DNS server for the A record of the
+  external name, and passes a server whose response contains any record, including an SOA
+  record when the name exists but has no A record. The blocks in this guide that report
+  `A records` count only A records, so they report such a server as failing.
 - **DNS server / resolver:** the server a node asks to turn a name into an address. Each
   node lists one or more on its network adapters; this check tests each one.
 - **Forwarder:** a setting on a DNS server that hands off queries it cannot answer itself
