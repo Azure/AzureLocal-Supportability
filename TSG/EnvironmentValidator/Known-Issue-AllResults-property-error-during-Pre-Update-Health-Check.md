@@ -65,14 +65,26 @@ $executionJobs.AllResults += $exceptionResults
 
 ### Step 1: Find the real validator exception
 
-The real exception is captured in the Environment Validator progress file **before** the AllResults crash occurs. On the node that ran the `EnvironmentValidatorPreUpdateJIT` step (find it with `Get-ClusterGroup '*Orchestrator*' | Select OwnerNode`), the file is in the `MASLogs` folder under `$env:LocalRootFolderPath`. Each new run renames the previous file with a date and time suffix, and files older than 14 days are removed, so the block below opens the newest one:
+The real exception is captured in the Environment Validator progress file **before** the AllResults crash occurs. On the node that ran the `EnvironmentValidatorPreUpdateJIT` step (find it with `Get-ClusterGroup '*Orchestrator*' | Select OwnerNode`), the file is in the `MASLogs` folder under `$env:LocalRootFolderPath`. Each new run renames the previous file with a date and time suffix, and files older than 14 days are removed, so the block below opens the newest one. If it can't read the folder, it prints `PROGRESS-READ-ERROR` with the reason instead; fix that first (for example, run it in an elevated session), because a folder you can't read is not the same as a missing file:
 
 ```powershell
 # On the node where PreUpdateJIT ran
-$logDir = Join-Path $env:LocalRootFolderPath 'MASLogs'
-$progressFile = Get-ChildItem -Path $logDir -Filter 'AzStackHciEnvironmentProgress*.json' -ErrorAction SilentlyContinue |
-    Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
-if (-not $progressFile) {
+$progressFile = $null
+$readError = $null
+if (-not $env:LocalRootFolderPath) {
+    $readError = 'LocalRootFolderPath is not set in this session. Run this on a machine of the instance, in an elevated session.'
+} else {
+    $logDir = Join-Path $env:LocalRootFolderPath 'MASLogs'
+    try {
+        $progressFile = Get-ChildItem -Path $logDir -Filter 'AzStackHciEnvironmentProgress*.json' -ErrorAction Stop |
+            Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    } catch {
+        $readError = "Couldn't read $logDir`: $($_.Exception.Message)"
+    }
+}
+if ($readError) {
+    Write-Host "PROGRESS-READ-ERROR: $readError"
+} elseif (-not $progressFile) {
     Write-Host "No Environment Validator progress file in $logDir. Files older than 14 days are removed, so rerun the readiness check and look again."
 } else {
     Write-Host "Reading $($progressFile.FullName)"

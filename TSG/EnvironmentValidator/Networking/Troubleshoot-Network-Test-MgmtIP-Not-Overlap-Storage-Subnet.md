@@ -186,11 +186,19 @@ Alternatively, change the storage network subnets (less common):
 
 ##### 5. Verify the Fix
 
-After making changes, check that no two adapters have overlapping subnets. The check compares address ranges, so a larger management subnet that contains a storage subnet (for example a /16 management subnet that contains one of the 10.71.x.0/24 storage subnets) is reported too, as the validator does. It prints `NO_OVERLAP` when every adapter is on its own subnet, or one `OVERLAP` line per pair:
+After making changes, check that no two adapters have overlapping subnets. The check compares address ranges, so a larger management subnet that contains a storage subnet (for example a /16 management subnet that contains one of the 10.71.x.0/24 storage subnets) is reported too, as the validator does. It prints `NO_OVERLAP` when every adapter is on its own subnet, or one `OVERLAP` line per pair. If it can't read the addresses, it prints `ADDRESS-READ-ERROR` and checks nothing; run it again in an elevated session:
 
 ```powershell
 # List each adapter's IPv4 networks, then report any two adapters whose networks overlap
-$networks = Get-NetIPAddress -AddressFamily IPv4 |
+$readFailed = $false
+try {
+    $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop)
+} catch {
+    $addresses = @()
+    $readFailed = $true
+    "ADDRESS-READ-ERROR: $($_.Exception.Message)"
+}
+$networks = @($addresses |
     Where-Object { $_.IPAddress -notlike "169.254.*" -and $_.IPAddress -ne "127.0.0.1" } |
     ForEach-Object {
         $bytes = ([IPAddress]$_.IPAddress).GetAddressBytes()
@@ -205,20 +213,26 @@ $networks = Get-NetIPAddress -AddressFamily IPv4 |
             Network = [uint32]($address -band $mask)
             Mask    = $mask
         }
-    } | Sort-Object Adapter, Subnet -Unique
+    } | Sort-Object Adapter, Subnet -Unique)
 
-$overlaps = @(foreach ($a in $networks) {
-    foreach ($b in $networks) {
-        if ($a.Adapter -lt $b.Adapter) {
-            $common = [uint32]($a.Mask -band $b.Mask)
-            if (($a.Network -band $common) -eq ($b.Network -band $common)) {
-                "OVERLAP: $($a.Adapter) $($a.Subnet) and $($b.Adapter) $($b.Subnet)"
+if ($readFailed) {
+    # ADDRESS-READ-ERROR was printed above; nothing was checked
+} elseif ($networks.Count -eq 0) {
+    "ADDRESS-READ-ERROR: no IPv4 addresses other than link-local or loopback were found"
+} else {
+    $overlaps = @(foreach ($a in $networks) {
+        foreach ($b in $networks) {
+            if ($a.Adapter -lt $b.Adapter) {
+                $common = [uint32]($a.Mask -band $b.Mask)
+                if (($a.Network -band $common) -eq ($b.Network -band $common)) {
+                    "OVERLAP: $($a.Adapter) $($a.Subnet) and $($b.Adapter) $($b.Subnet)"
+                }
             }
         }
-    }
-})
-if ($overlaps.Count -gt 0) { $overlaps } else { "NO_OVERLAP: every adapter is on its own subnet" }
-$networks | Format-Table Adapter, Subnet -AutoSize | Out-Host
+    })
+    if ($overlaps.Count -gt 0) { $overlaps } else { "NO_OVERLAP: every adapter is on its own subnet" }
+    $networks | Format-Table Adapter, Subnet -AutoSize | Out-Host
+}
 ```
 
 ---
