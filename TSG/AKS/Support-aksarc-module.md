@@ -62,6 +62,15 @@ The module reports its results only in PowerShell. Where they appear, and where 
 
 ## Installation
 
+Check whether the module is installed. This check changes nothing:
+
+```powershell
+if (Get-Module -Name Support.AksArc -ListAvailable) { 'MODULE-INSTALLED' } else { 'MODULE-MISSING' }
+```
+
+- `MODULE-INSTALLED`: skip the block below and continue with [Test for known issues](#test-for-known-issues).
+- `MODULE-MISSING`: run the block below.
+
 **Changes:** installs the Support.AksArc module from the PowerShell Gallery and loads it into the current PowerShell session. It doesn't change Azure Local, MOC, or your workloads.
 
 ```powershell
@@ -73,7 +82,7 @@ The module reports its results only in PowerShell. Where they appear, and where 
 
 `Install-Module` asks you to confirm installing from the PSGallery repository, which isn't trusted by default, and to accept the module license. Answer Yes to both. When the module loads, it shows a disclaimer that starts with `THE SOFTWARE IS PROVIDED "AS IS"` and then prints `Checking if you are on the latest version`. It can also show a warning that some commands from the module `Common` use unapproved verbs. These are expected.
 
-If the module was already installed, update it before you use it, so that you run the current tests:
+Update the module only when Microsoft Support asks you to use a newer version:
 
 **Changes:** replaces the installed Support.AksArc module with the newest version from the PowerShell Gallery and reloads it.
 
