@@ -85,7 +85,7 @@ $asrKey = 'Software\Policies\Microsoft\Windows Defender\Windows Defender Exploit
 try {
     $rows = $null
     $rows = @(Get-CimInstance -Namespace 'root\rsop\computer' -ClassName 'RSOP_RegistryPolicySetting' -ErrorAction Stop |
-        Where-Object { $_.RegistryKey -eq $asrKey } |
+        Where-Object { $_.RegistryKey -eq $asrKey -and -not [string]::IsNullOrWhiteSpace($_.ValueName) } |
         Select-Object ValueName, SOMID)
     if ($rows.Count -gt 0) {
         $rows
@@ -106,11 +106,11 @@ try {
 > Retrieving the class and matching `RegistryKey` in PowerShell avoids the escaping problem,
 > and `-ErrorAction Stop` makes a genuine RSoP failure visible instead of silent.
 
-Each `ValueName` is an ASR rule GUID and each `SOMID` is the Group Policy scope that applied it (an Active Directory distinguished name for a domain GPO, or `Local` for a local group policy). A row with an empty `ValueName` can appear next to the rules from the same scope; it is not a rule. The last line gives the result:
+Each `ValueName` is an ASR rule GUID and each `SOMID` is the Group Policy scope that applied it (an Active Directory distinguished name for a domain GPO, or `Local` for a local group policy). RSoP can also hold a row with an empty `ValueName` next to the rules from the same scope; it is not a rule, so the query leaves it out, as the check does. The last line gives the result:
 
 - `ASR_GP_RULES_FOUND`: the node has Group Policy-managed ASR rules (listed above it). Continue with step 3.
 - `ASR_GP_RULES_NONE`: the node has no Group Policy-managed ASR rules.
-- `ASR_GP_RULES_ERROR`: the node's RSoP could not be read (the error follows the marker). That is not a clean result: resolve the RSoP error, then run the check again.
+- `ASR_GP_RULES_ERROR`: the node's RSoP could not be read (the error follows the marker). That is not a clean result: resolve the RSoP error, then run the check once more. If it still prints `ASR_GP_RULES_ERROR`, contact Microsoft support.
 
 #### Where this failure appears
 
@@ -161,7 +161,7 @@ Run the RSoP query across every node so you know which nodes carry a Group Polic
 $asrKey = 'Software\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules'
 Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
     Get-CimInstance -Namespace 'root\rsop\computer' -ClassName 'RSOP_RegistryPolicySetting' -ErrorAction Stop |
-        Where-Object { $_.RegistryKey -eq $using:asrKey } |
+        Where-Object { $_.RegistryKey -eq $using:asrKey -and -not [string]::IsNullOrWhiteSpace($_.ValueName) } |
         Select-Object ValueName, SOMID
 } | Sort-Object PSComputerName | Select-Object PSComputerName, ValueName, SOMID
 ```
@@ -222,16 +222,85 @@ $asrKey = 'Software\Policies\Microsoft\Windows Defender\Windows Defender Exploit
 try {
     $rows = $null
     $rows = @(Get-CimInstance -Namespace 'root\rsop\computer' -ClassName 'RSOP_RegistryPolicySetting' -ErrorAction Stop |
-        Where-Object { $_.RegistryKey -eq $asrKey })
+        Where-Object { $_.RegistryKey -eq $asrKey -and -not [string]::IsNullOrWhiteSpace($_.ValueName) })
     if (-not $rows) { 'Clean: no Group Policy-managed ASR rules' } else { $rows | Select-Object ValueName, SOMID }
 } catch {
     "ASR_GP_RULES_ERROR: $($_.Exception.Message)"
 }
 ```
 
-That query is the proof for each node. `ASR_GP_RULES_ERROR` means the node's RSoP could not be read, so the node is not proven clean: resolve the error and run the query again.
+That query is the proof for each node. `ASR_GP_RULES_ERROR` means the node's RSoP could not be read, so the node is not proven clean: resolve the error and run the query once more. If it still prints `ASR_GP_RULES_ERROR`, contact Microsoft support.
 
-**Operator step: refresh the cluster's readiness result.** After every affected node shows the clean result, the cluster operator starts a system health check so the validator re-evaluates cluster-wide: run `Invoke-SolutionUpdatePrecheck -SystemHealth` on one node. It runs the full set of system health checks across the instance and replaces their stored results; it doesn't install anything, and it can take a while to finish. Check its state with `Get-SolutionUpdateEnvironment | Format-List HealthState, HealthCheckDate`. Wait until `HealthState` is no longer `InProgress`, confirm that it's `Success` with a current `HealthCheckDate`, then re-read the Detail (Step 1). A healthy node reports `No Group Policy-managed ASR settings were found.`
+**Operator step: refresh the cluster's readiness result.** After every affected node shows the clean result, the cluster operator starts a system health check on one node so the validator re-evaluates cluster-wide. It runs the full set of system health checks across the instance and replaces their stored results; it doesn't install anything. `Invoke-SolutionUpdatePrecheck -SystemHealth` returns as soon as the health check starts, and the health check itself takes several minutes or longer. The block below starts it and waits for it to finish, checking once a minute for up to 90 minutes. If a health check is already running, the block waits for that one to finish first and then starts a new one, because a run that started before your fix can still report the old result. This step changes no configuration; the health check writes new result files and events.
+
+```powershell
+& {
+    $waitUntil = (Get-Date).AddMinutes(90)
+    $state = @(Get-SolutionUpdateEnvironment)[0]
+    while ("$($state.HealthState)" -eq 'InProgress' -and (Get-Date) -lt $waitUntil) {
+        Start-Sleep -Seconds 60
+        $state = @(Get-SolutionUpdateEnvironment)[0]
+    }
+    if ($null -eq $state) {
+        'HEALTH_CHECK_STATE_UNKNOWN: Get-SolutionUpdateEnvironment returned nothing.'
+        return
+    }
+    if ("$($state.HealthState)" -eq 'InProgress') {
+        'HEALTH_CHECK_BUSY: a health check that was already running had not finished after 90 minutes.'
+        return
+    }
+    $before = $state.HealthCheckDate
+    if ($null -eq $before) { $before = [datetime]::MinValue }
+    $startedUtc = [datetime]::UtcNow
+    try {
+        $null = Invoke-SolutionUpdatePrecheck -SystemHealth -ErrorAction Stop
+    } catch {
+        "HEALTH_CHECK_NOT_STARTED: $($_.Exception.Message)"
+        return
+    }
+    $sawRun = $false
+    while ((Get-Date) -lt $waitUntil) {
+        Start-Sleep -Seconds 60
+        $state = @(Get-SolutionUpdateEnvironment)[0]
+        if ($null -eq $state) { continue }
+        if ("$($state.HealthState)" -eq 'InProgress') { $sawRun = $true; continue }
+        if ($state.HealthCheckDate -gt $before) {
+            $ic = [Globalization.CultureInfo]::InvariantCulture
+            $folder = Get-ChildItem 'C:\ClusterStorage' -Directory -ErrorAction SilentlyContinue |
+                ForEach-Object { Join-Path $_.FullName 'Shares\SU1_Infrastructure_1\Updates\HealthCheck\System' } |
+                Where-Object { Test-Path $_ } | Select-Object -First 1
+            $file = $null
+            if ($folder) {
+                $file = Get-ChildItem $folder -Filter 'HealthCheckResult.EnvironmentChecker.*.json' -ErrorAction SilentlyContinue |
+                    Where-Object { $_.LastWriteTimeUtc -gt $startedUtc } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+            }
+            if (-not $file) {
+                "HEALTH_CHECK_NO_CHECKER_RESULT: the health check finished but wrote no Environment Checker result file after $($startedUtc.ToString('yyyy-MM-dd HH:mm:ss', $ic)) UTC."
+                return
+            }
+            "HEALTH_CHECK_FINISHED: HealthState $($state.HealthState), started $($startedUtc.ToString('yyyy-MM-dd HH:mm:ss', $ic)) UTC, result file $($file.Name)"
+            return
+        }
+        if ($sawRun) {
+            'HEALTH_CHECK_ENDED_NO_RESULT: the health check stopped without writing a new result.'
+            return
+        }
+    }
+    'HEALTH_CHECK_NOT_FINISHED: the health check had not finished after 90 minutes.'
+}
+```
+
+The block prints one of these:
+
+- `HEALTH_CHECK_FINISHED`: the new health check finished and wrote a new Environment Checker result file, named in the output. Continue below.
+- `HEALTH_CHECK_BUSY` or `HEALTH_CHECK_NOT_FINISHED`: there's no new result yet. Check whether an update or another operation is running on the cluster, and run the block once more after it finishes.
+- `HEALTH_CHECK_NOT_STARTED`: the cmdlet couldn't start the health check, and the text after the marker says why. Resolve that, then run the block once more.
+- `HEALTH_CHECK_STATE_UNKNOWN`: the block couldn't read the health check state; any error above the marker says why. Resolve that, then run the block once more.
+- `HEALTH_CHECK_ENDED_NO_RESULT` or `HEALTH_CHECK_NO_CHECKER_RESULT`: the health check stopped without writing a new Environment Checker result, so the result files hold only older runs. Contact Microsoft support.
+
+If the second run also prints something other than `HEALTH_CHECK_FINISHED`, contact Microsoft support.
+
+Then read the result with the first step 1 block. It reads the newest result file, which is now the one the block named. Every node should show `NeedsAttention` `False`, with the Detail `No Group Policy-managed ASR settings were found.` If the step 1 block prints nothing, this run has no record for the check: read Event ID 17205 on the machine that ran the health check, as the table in step 1 describes, and use only records written after the start time the block printed. That time is in UTC; Event Viewer shows local time. Don't judge this check by `HealthState`: it's `Failure` only when a Critical check fails and `Warning` only when a Warning-severity check fails. This check's `Status` is always `SUCCESS`, so it never changes `HealthState`, and a `Warning` or `Failure` there comes from other checks.
 
 > **Note:** the Azure portal readiness view and the cluster-wide health-check result refresh only when a full health check or `Invoke-SolutionUpdatePrecheck` runs, not on a targeted per-node re-test, so confirm the fix on-node with the RSoP query above rather than waiting on the portal.
 
