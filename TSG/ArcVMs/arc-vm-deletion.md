@@ -14,7 +14,7 @@ The check below finds orphaned Arc VMs from the cluster. Run it on any machine i
 
 It lists the VMs that Arc VM management runs on the cluster (the MOC VMs). Each of them carries the Azure resource it belongs to in its tags: `Subscription`, `ResourceGroup` and `ResourceName`. For each VM, the check asks Azure whether that resource still exists. It changes nothing.
 
-It uses Azure CLI, which is installed on Azure Local machines. Sign in first with an account that can read the VMs' resource groups. If `az account show` reports that you aren't signed in, run `az login --use-device-code` and finish the sign-in in a browser.
+It uses Azure CLI, which is installed on Azure Local machines. Sign in first with an account that can read the VMs' resource groups. If a VM's resource group might have been deleted too, use an account that can read the subscription (for example, Reader on the subscription): access granted only on a resource group is deleted with it, and Azure then answers `AuthorizationFailed` instead of reporting that the resource group is gone. If `az account show` reports that you aren't signed in, run `az login --use-device-code` and finish the sign-in in a browser.
 
 ```powershell
 & {
@@ -63,8 +63,12 @@ It uses Azure CLI, which is installed on Azure Local machines. Sign in first wit
         }
     }
     if ($rows.Count) {
-        $null = & az account show --only-show-errors -o none 2>&1
-        if ($LASTEXITCODE -ne 0) {
+        $azFound = [bool](Get-Command az -ErrorAction SilentlyContinue)
+        if ($azFound) { $null = & az account show --only-show-errors -o none 2>&1 }
+        if (-not $azFound) {
+            $problems += 'Azure CLI (az) was not found in this PowerShell session, so no VM was checked in Azure.'
+            foreach ($row in $rows) { $row.Detail = 'not checked, because Azure CLI was not found' }
+        } elseif ($LASTEXITCODE -ne 0) {
             $problems += 'Azure CLI is not signed in on this machine. Run az login --use-device-code, then run this check again.'
             foreach ($row in $rows) { $row.Detail = 'not checked, because Azure CLI is not signed in' }
         } else {
@@ -108,7 +112,7 @@ It uses Azure CLI, which is installed on Azure Local machines. Sign in first wit
 | `ORPHANED_ARC_VM_FOUND: <name> (resource group <rg>, ..., cluster role '<role name>' ...)` | The VM runs on the cluster, but its Azure resource doesn't exist. This is the issue this article covers. Note the name, the resource group and the cluster role name for the workaround below. If the line says the resource group no longer exists, it was deleted too; step 2 of the workaround covers that. |
 | `NO_ORPHANED_ARC_VMS` | Every Arc VM on the cluster still has its Azure resource. This issue isn't present. |
 | `NO_ARC_VMS_FOUND_ON_CLUSTER` | The cluster runs no Arc VMs, so nothing was checked. |
-| `ORPHAN_CHECK_INCOMPLETE: <reason>` | A query failed or returned nothing, so at least one VM wasn't checked. Fix the reason it gives (for example, sign in to Azure CLI, or use an account that can read the VM's resource group) and run the check again. Don't read this as "no orphans". If it keeps printing the same reason, contact Microsoft Support. |
+| `ORPHAN_CHECK_INCOMPLETE: <reason>` | A query failed or returned nothing, so at least one VM wasn't checked. Fix the reason it gives (for example, sign in to Azure CLI, or use an account that can read the VM's resource group; if the reason is `AuthorizationFailed` and the resource group might have been deleted, use an account that can read the subscription) and run the check again. Don't read this as "no orphans". If it keeps printing the same reason, contact Microsoft Support. |
 
 The check reads the cluster-wide list of VMs, so one machine is enough. The resource group on the cluster can be in lowercase; resource group names aren't case-sensitive in Azure.
 
