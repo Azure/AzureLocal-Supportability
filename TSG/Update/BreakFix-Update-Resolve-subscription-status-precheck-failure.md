@@ -38,14 +38,20 @@ To confirm this scenario, check for any of these:
 
     ```powershell
     & {
-        $status = "$((Get-AzureStackHCI).ConnectionStatus)"
-        $hci = @(Get-AzureStackHCISubscriptionStatus | Where-Object SubscriptionName -eq 'Azure Stack HCI')
-        $subscription = if ($hci.Count -eq 1) { "$($hci[0].Status)" } else { 'Unknown' }
         try {
-            $event591 = Get-WinEvent -LogName 'Microsoft-AzureStack-Hci/Admin' -FilterXPath '*[System[EventID=591]]' -MaxEvents 1 -ErrorAction Stop
+            $status = "$((Get-AzureStackHCI -ErrorAction Stop).ConnectionStatus)"
+            $hci = @(Get-AzureStackHCISubscriptionStatus -ErrorAction Stop | Where-Object SubscriptionName -eq 'Azure Stack HCI')
+            try {
+                $event591 = Get-WinEvent -LogName 'Microsoft-AzureStack-Hci/Admin' -FilterXPath '*[System[EventID=591]]' -MaxEvents 1 -ErrorAction Stop
+            } catch {
+                if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $event591 = $null } else { throw }
+            }
         } catch {
-            if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $event591 = $null } else { throw }
+            'CHECK_FAILED'
+            "Couldn't read the registration status, the subscription status or the Azure Stack HCI event log: $($_.Exception.Message)"
+            return
         }
+        $subscription = if ($hci.Count -eq 1) { "$($hci[0].Status)" } else { 'Unknown' }
         if ($subscription -eq 'Active' -and $status -eq 'Connected') {
             'SUBSCRIPTION_ACTIVE'
             "Azure Stack HCI subscription: $subscription; connection status: $status. This machine passes the precheck."
@@ -59,7 +65,7 @@ To confirm this scenario, check for any of these:
     }
     ```
 
-    `SUBSCRIPTION_ACTIVE` means this machine is not the cause; run the check on the other machines. A `Connected` status alone doesn't mean the precheck passes: the subscription status can be inactive while the connection status is `Connected`.
+    `SUBSCRIPTION_ACTIVE` means this machine is not the cause; run the check on the other machines. A `Connected` status alone doesn't mean the precheck passes: the subscription status can be inactive while the connection status is `Connected`. `CHECK_FAILED` means the check couldn't read a status, which isn't evidence either way; fix the error it prints, for example by running PowerShell as an administrator, and run the check again before you change anything.
 
 # Cause
 
@@ -86,7 +92,7 @@ If the `Azure Stack HCI` entry shows `Active` on every machine, go to Step 4. If
 
 ## Step 2: Repair registration
 
-**Operator action.** A person with **HciDeployment**/**HciRegistration** permissions repairs the registration from one machine and completes the device-code sign-in that the command starts, in a browser on a management machine. Step 4 checks this: every machine prints `SUBSCRIPTION_ACTIVE`.
+**Operator action.** A person with **HciDeployment**/**HciRegistration** permissions repairs the registration from one machine and completes the device-code sign-in that the command starts, in a browser on a management machine. Done when the command finishes without an error and Step 4 prints `SUBSCRIPTION_ACTIVE` on every machine.
 
 **Changes:** renews the cluster's connection to Azure. Workloads are not affected.
 
@@ -98,22 +104,30 @@ Then run Step 1 again once.
 
 ## Step 3: Fix the Azure subscription state
 
-**Operator action.** If the `Azure Stack HCI` entry still isn't `Active` after Step 1 (and Step 2 if it applied), the subscription owner checks the Azure subscription the cluster is registered to in the Azure portal. If it's disabled or expired, they reactivate it; see [Reactivate a disabled Azure subscription](https://learn.microsoft.com/azure/cost-management-billing/manage/subscription-disabled). After that, Step 1 is next. Done when the subscription shows as enabled in the Azure portal and Step 4 prints `SUBSCRIPTION_ACTIVE` on every machine. If the subscription is enabled and the status still isn't `Active`, contact Microsoft Support.
+**Operator action.** If the `Azure Stack HCI` entry still isn't `Active` after Step 1 (and Step 2 if it applied), the subscription owner checks the Azure subscription the cluster is registered to in the Azure portal. If it's disabled or expired, they reactivate it; see [Reactivate a disabled Azure subscription](https://learn.microsoft.com/azure/cost-management-billing/manage/subscription-disabled). After that, Step 1 is next. Done when the subscription shows as enabled in the Azure portal and Step 4 prints `SUBSCRIPTION_ACTIVE` on every machine.
+
+If the subscription is enabled and the status still isn't `Active`, contact Microsoft Support.
 
 ## Step 4: Verify the fix
 
-Run this on each machine. Each machine should print `SUBSCRIPTION_ACTIVE`. If a machine prints anything else, go back to the step that output names, once; if it still isn't `SUBSCRIPTION_ACTIVE`, contact Microsoft Support. This step changes nothing.
+Run this on each machine. Each machine should print `SUBSCRIPTION_ACTIVE`. If a machine prints `CHECK_FAILED`, fix the error it prints and run it again. If it prints anything else, go back to the step that output names, once; if it still isn't `SUBSCRIPTION_ACTIVE`, contact Microsoft Support. This step changes nothing.
 
 ```powershell
 & {
-    $status = "$((Get-AzureStackHCI).ConnectionStatus)"
-    $hci = @(Get-AzureStackHCISubscriptionStatus | Where-Object SubscriptionName -eq 'Azure Stack HCI')
-    $subscription = if ($hci.Count -eq 1) { "$($hci[0].Status)" } else { 'Unknown' }
     try {
-        $event591 = Get-WinEvent -LogName 'Microsoft-AzureStack-Hci/Admin' -FilterXPath '*[System[EventID=591]]' -MaxEvents 1 -ErrorAction Stop
+        $status = "$((Get-AzureStackHCI -ErrorAction Stop).ConnectionStatus)"
+        $hci = @(Get-AzureStackHCISubscriptionStatus -ErrorAction Stop | Where-Object SubscriptionName -eq 'Azure Stack HCI')
+        try {
+            $event591 = Get-WinEvent -LogName 'Microsoft-AzureStack-Hci/Admin' -FilterXPath '*[System[EventID=591]]' -MaxEvents 1 -ErrorAction Stop
+        } catch {
+            if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $event591 = $null } else { throw }
+        }
     } catch {
-        if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $event591 = $null } else { throw }
+        'CHECK_FAILED'
+        "Couldn't read the registration status, the subscription status or the Azure Stack HCI event log: $($_.Exception.Message)"
+        return
     }
+    $subscription = if ($hci.Count -eq 1) { "$($hci[0].Status)" } else { 'Unknown' }
     if ($subscription -eq 'Active' -and $status -eq 'Connected') {
         'SUBSCRIPTION_ACTIVE'
         "Azure Stack HCI subscription: $subscription; connection status: $status. This machine passes the precheck."

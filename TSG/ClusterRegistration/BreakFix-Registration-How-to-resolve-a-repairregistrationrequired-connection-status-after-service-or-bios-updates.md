@@ -1,6 +1,6 @@
 After installing certain updates (including BIOS), Azure Stack HCI clusters may report `RepairRegistrationRequired` and show a stale connection state.
 
-**Severity:** Critical. Until the registration is repaired, new clustered roles and resources can't be created.
+**Severity:** Critical. If the cluster stays disconnected until it's out of policy, new clustered roles and resources can't be created until the registration is repaired.
 
 # Symptoms
 
@@ -39,11 +39,17 @@ To confirm this scenario, check for any of these:
 
     ```powershell
     & {
-        $status = "$((Get-AzureStackHCI).ConnectionStatus)"
         try {
-            $event591 = Get-WinEvent -LogName 'Microsoft-AzureStack-Hci/Admin' -FilterXPath '*[System[EventID=591]]' -MaxEvents 1 -ErrorAction Stop
+            $status = "$((Get-AzureStackHCI -ErrorAction Stop).ConnectionStatus)"
+            try {
+                $event591 = Get-WinEvent -LogName 'Microsoft-AzureStack-Hci/Admin' -FilterXPath '*[System[EventID=591]]' -MaxEvents 1 -ErrorAction Stop
+            } catch {
+                if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $event591 = $null } else { throw }
+            }
         } catch {
-            if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $event591 = $null } else { throw }
+            'CHECK_FAILED'
+            "Couldn't read the registration status or the Azure Stack HCI event log: $($_.Exception.Message)"
+            return
         }
         if ($status -eq 'Connected') {
             'REGISTRATION_CONNECTED'
@@ -58,6 +64,8 @@ To confirm this scenario, check for any of these:
     }
     ```
 
+    `CHECK_FAILED` means the check couldn't read the status, which isn't evidence either way. Fix the error it prints, for example by running PowerShell as an administrator, and run the check again before you change anything.
+
 # Cause
 
 Updates or BIOS FW affecting SecureBoot or VBS encryption keys, the connection to Azure must be repaired.
@@ -66,7 +74,7 @@ Updates or BIOS FW affecting SecureBoot or VBS encryption keys, the connection t
 
 ## Step 1: Repair registration
 
-**Operator action.** A person with **HciDeployment**/**HciRegistration** permissions runs the command below on one machine and completes the device-code sign-in that it starts, in a browser on a management machine. Step 2 checks this: it prints `REGISTRATION_CONNECTED`.
+**Operator action.** A person with **HciDeployment**/**HciRegistration** permissions runs the command below on one machine and completes the device-code sign-in that it starts, in a browser on a management machine. Done when the command finishes without an error and Step 2 prints `REGISTRATION_CONNECTED`.
 
 **Changes:** renews the cluster's connection to Azure. Workloads are not affected.
 
@@ -80,11 +88,17 @@ Run this on the same machine. It should print `REGISTRATION_CONNECTED`. This ste
 
 ```powershell
 & {
-    $status = "$((Get-AzureStackHCI).ConnectionStatus)"
     try {
-        $event591 = Get-WinEvent -LogName 'Microsoft-AzureStack-Hci/Admin' -FilterXPath '*[System[EventID=591]]' -MaxEvents 1 -ErrorAction Stop
+        $status = "$((Get-AzureStackHCI -ErrorAction Stop).ConnectionStatus)"
+        try {
+            $event591 = Get-WinEvent -LogName 'Microsoft-AzureStack-Hci/Admin' -FilterXPath '*[System[EventID=591]]' -MaxEvents 1 -ErrorAction Stop
+        } catch {
+            if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $event591 = $null } else { throw }
+        }
     } catch {
-        if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $event591 = $null } else { throw }
+        'CHECK_FAILED'
+        "Couldn't read the registration status or the Azure Stack HCI event log: $($_.Exception.Message)"
+        return
     }
     if ($status -eq 'Connected') {
         'REGISTRATION_CONNECTED'
@@ -99,7 +113,7 @@ Run this on the same machine. It should print `REGISTRATION_CONNECTED`. This ste
 }
 ```
 
-If it prints anything else after Step 1 succeeded, contact Microsoft Support.
+If it prints `CHECK_FAILED`, fix the error it prints and run it again. If it prints anything else after Step 1 succeeded, contact Microsoft Support.
 
 ## Step 3: Sync with Azure (optional)
 
