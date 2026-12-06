@@ -3,6 +3,12 @@ This troubleshooting guide will assist engineers with the basics of troubleshoot
 - For for a general overview on solution builder extension, see the [Solution builder extension overview guide](./Solution-builder-extension-overview.md).
 - For help troubleshooting solution builder extension update issues, see the [Solution builder extension update scenarios guide](./Solution-builder-extension-update-scenarios.md).
 
+# Symptoms
+Use this guide when a deployment that includes a solution builder extension (SBE) shows one of these:
+- Validation fails while extracting the SBE staged at `C:\SBE` (see [`ExtractOEMContents.ps1` failures](#scenario-extractoemcontentsps1-failures)).
+- The **Azure Stack SBE Health** entry in the portal's validation results reports a failed check (see [Validation fails a "SBEHealth" test](#scenario-validation-fails-a-sbehealth-test)).
+- The deployment action plan fails on a step that mentions "SBE" or "SBEPartner", including `Test-SBEContentIntegrity` errors and `SBE CAU Scan failed` messages (see [Deployment failures in action plan](#scenario-deployment-failures-in-action-plan)).
+
 # SBE Deployment Flow
 The SBE package is in several ways between the end of bootstrap until the end of deployment. See below for a high level overview.
 
@@ -110,7 +116,10 @@ Issues seen in this space to date:
 - Scan fails because it can't reach the BMC via USB nic (fix - manually configure BMC properly)
 - Scan fails due to exception in partner logic (fix - get a new SBE from partner)
 - Scan fails due to HardwareUpdatePlugin COM server connection error (fix - stop/start the com service as listed below).
-```
+
+**Changes:** restarts the `HardwareComServer` service on this node. Workloads are not affected. The script does nothing if the service doesn't exist.
+
+```powershell
 $comServerService = Get-Service -Name HardwareComServer -ErrorAction SilentlyContinue
 if ($comServerService -ne $null)
 {
@@ -119,3 +128,16 @@ if ($comServerService -ne $null)
     $comServerService | Start-Service
 }
 ```
+
+# Verify the fix
+
+## Retry the deployment
+
+**Operator action.** After you apply the fix for your scenario, the deployment owner runs the deployment validation again from the Azure portal, or resumes the failed deployment there. Done when the validation passes or the deployment continues past the SBE step that failed.
+
+The fix worked when:
+- For an `ExtractOEMContents.ps1` failure: validation passes, and the newest `C:\MASLogs\Lcm_Controller_Start_Validate_Scheduled_job_*.log` no longer shows an SBE extraction error.
+- For an SBEHealth failure: the **Azure Stack SBE Health** entry no longer reports the failed check.
+- For an action plan failure: the deployment continues past the SBE step that failed.
+
+If the same failure returns, collect the log files named in your scenario and open a support case with the hardware partner that published the SBE.

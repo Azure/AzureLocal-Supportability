@@ -13,6 +13,10 @@
     <th style="text-align:left;">Affected Versions</th>
     <td><strong>Arc Agent versions below 1.62</strong></td>
   </tr>
+  <tr>
+    <th style="text-align:left;">Severity</th>
+    <td><strong>Critical</strong> (the update can't complete)</td>
+  </tr>
 </table>
 
 ## Overview
@@ -51,21 +55,46 @@ Check `C:\ImageComposition\ArcAgent\arcInstallLog.txt` on the affected node(s) f
 
 - Remote PowerShell access or local console access to the affected cluster node(s).
 
-### Steps
+### Step 1: Diagnose the issue
 
-1. **Diagnose the issue**
-   Review the Arc agent install log on each affected node to confirm the lockdown error.
+Review the Arc agent install log on each affected node to confirm the lockdown error.
 
-   ```powershell
-   Get-Content "C:\ImageComposition\ArcAgent\arcInstallLog.txt" | Select-String -Pattern "lockdown"
-   ```
+```powershell
+Get-Content "C:\ImageComposition\ArcAgent\arcInstallLog.txt" | Select-String -Pattern "lockdown"
+```
 
-2. **Move the existing log file**
-   Move the `azcmagent.log` file to a backup location outside of the `C:\ProgramData\AzureConnectedMachineAgent` directory. This allows the Arc agent installer to create a fresh log file without encountering the locking issue.
+### Step 2: Move the existing log file
 
-   > **Note:** Repeat this step on all affected nodes in the cluster.
+Move the `azcmagent.log` file to a backup location outside of the `C:\ProgramData\AzureConnectedMachineAgent` directory. This allows the Arc agent installer to create a fresh log file without encountering the locking issue. Run this on each affected node.
 
-3. **Retry the update**
-   Attempt the update again after the old log file has been moved. The Arc agent installer should now be able to proceed without the locking issue.
+**Changes:** moves the Arc agent's log file to `C:\ArcAgentLogBackup`. The Arc agent creates a new log file the next time it writes one. Workloads are not affected. To undo, move the file back.
+
+```powershell
+& {
+    $log = 'C:\ProgramData\AzureConnectedMachineAgent\Log\azcmagent.log'
+    $backup = 'C:\ArcAgentLogBackup'
+    if (-not (Test-Path -LiteralPath $log)) { 'LOG_NOT_PRESENT'; return }
+    New-Item -ItemType Directory -Path $backup -Force | Out-Null
+    $name = 'azcmagent-{0}.log' -f (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss', [Globalization.CultureInfo]::InvariantCulture)
+    Move-Item -LiteralPath $log -Destination (Join-Path $backup $name) -ErrorAction Stop
+    if (Test-Path -LiteralPath $log) { 'LOG_STILL_PRESENT' } else { 'LOG_MOVED' }
+}
+```
+
+`LOG_MOVED` means the file was moved. `LOG_NOT_PRESENT` means there was no log file to move. If `Move-Item` reports that the file is in use, or the output is `LOG_STILL_PRESENT`, stop and contact Microsoft Support.
+
+### Step 3: Retry the update
+
+**Operator action.** After the log file is moved on every affected node, retry the update from the cluster's **Updates** page in the Azure portal. Done when the update shows as in progress in the Azure portal and passes the Arc agent installation step.
+
+### Step 4: Verify the fix
+
+Check the update state. This step changes nothing.
+
+```powershell
+Get-SolutionUpdate | Format-Table DisplayName, Version, State -AutoSize
+```
+
+The update should no longer stop at the Arc agent installation step. Then run `azcmagent version` on each node: the agent should be at version 1.62 or later, so the issue does not apply again. If the update fails at the same step again, run the step 1 check again and contact Microsoft Support if the lockdown error is still logged.
 
 ---
