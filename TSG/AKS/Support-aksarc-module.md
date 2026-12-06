@@ -428,9 +428,7 @@ After any remediation, run this check. It runs only those two tests and changes 
 
    Each result names the machine it checked in `Machine=`. Keep this PowerShell window open: the command that starts the Cluster service uses that machine.
 
-2. Check the machine from its baseboard management controller (BMC) or at the machine. Restart it only if it's powered off or doesn't respond at all, from its console or on the network. If it's powered on and responds, don't restart it; contact Microsoft Support.
-
-   On an instance with more than one machine, run this on a machine that is `Up` to confirm that the clustered VMs of the machine that is `Down` moved to other machines. It finds that machine the same way as step 1, and changes nothing:
+2. On an instance with more than one machine, run this on a machine that is `Up` to confirm that the clustered VMs of the machine that is `Down` moved to other machines. It finds that machine the same way as step 1, and changes nothing:
 
    ```powershell
    try {
@@ -441,9 +439,9 @@ After any remediation, run this check. It runs only those two tests and changes 
    } catch { "FAILOVER-CHECK-ERROR: $($_.Exception.Message)" }
    ```
 
-   Restart the machine only if this prints `ROLES-MOVED` for the machine that step 1 checked. `ROLES-NOT-MOVED` lists the roles that didn't move, and `FAILOVER-CHECK-ERROR` means the check didn't find exactly one machine that is `Down` or the instance couldn't be queried, so the check couldn't confirm that the VMs moved. In both cases, don't restart the machine. Contact Microsoft Support.
+   `ROLES-MOVED` for the machine that step 1 checked means its clustered VMs moved; go to step 3. `ROLES-NOT-MOVED` lists the roles that didn't move, and `FAILOVER-CHECK-ERROR` means the check didn't find exactly one machine that is `Down` or the instance couldn't be queried, so the check couldn't confirm that the VMs moved. In both cases, don't restart the machine. Contact Microsoft Support.
 
-3. **Operator action.** An administrator turns on or restarts the machine from its BMC or at the machine, only after step 2 shows that it's off or unresponsive and, on an instance with more than one machine, that its VMs moved. Done looks like: step 4 prints `MACHINE-UP-OR-PAUSED`.
+3. **Operator action.** An administrator checks the machine from its baseboard management controller (BMC) or at the machine, and turns it on or restarts it from there only if it's powered off or doesn't respond at all, from its console or on the network, and, on an instance with more than one machine, step 2 printed `ROLES-MOVED`. If it's powered on and responds, don't restart it; contact Microsoft Support. Done looks like: step 4 prints `MACHINE-UP-OR-PAUSED`.
 
 4. Run this on any machine that is `Up` (on a single-machine instance, on that machine), until it prints `MACHINE-UP-OR-PAUSED`. Step 1 found exactly one machine that is `Down`, so when every machine is `Up` or `Paused`, that machine is back. It changes nothing:
 
