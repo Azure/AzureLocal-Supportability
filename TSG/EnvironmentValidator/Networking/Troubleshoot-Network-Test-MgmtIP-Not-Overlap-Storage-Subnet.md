@@ -186,29 +186,39 @@ Alternatively, change the storage network subnets (less common):
 
 ##### 5. Verify the Fix
 
-After making changes, verify subnets are unique:
+After making changes, check that no two adapters have overlapping subnets. The check compares address ranges, so a larger management subnet that contains a storage subnet (for example a /16 management subnet that contains one of the 10.71.x.0/24 storage subnets) is reported too, as the validator does. It prints `NO_OVERLAP` when every adapter is on its own subnet, or one `OVERLAP` line per pair:
 
 ```powershell
-# Check all adapter subnets
-$subnets = @{}
-Get-NetIPAddress -AddressFamily IPv4 |
+# List each adapter's IPv4 networks, then report any two adapters whose networks overlap
+$networks = Get-NetIPAddress -AddressFamily IPv4 |
     Where-Object { $_.IPAddress -notlike "169.254.*" -and $_.IPAddress -ne "127.0.0.1" } |
     ForEach-Object {
-        $ip = $_.IPAddress
-        $prefix = $_.PrefixLength
-        $ipObj = [IPAddress]$ip
-        $mask = [IPAddress]([math]::pow(2, 32) - [math]::pow(2, (32 - $prefix)))
-        $subnet = ([IPAddress]($ipObj.Address -band $mask.Address)).IPAddressToString + "/$prefix"
+        $bytes = ([IPAddress]$_.IPAddress).GetAddressBytes()
+        [Array]::Reverse($bytes)
+        $address = [BitConverter]::ToUInt32($bytes, 0)
+        $mask = [uint32]([math]::Pow(2, 32) - [math]::Pow(2, 32 - $_.PrefixLength))
+        $netBytes = [BitConverter]::GetBytes([uint32]($address -band $mask))
+        [Array]::Reverse($netBytes)
+        [PSCustomObject]@{
+            Adapter = $_.InterfaceAlias
+            Subnet  = "$(([IPAddress]$netBytes).IPAddressToString)/$($_.PrefixLength)"
+            Network = [uint32]($address -band $mask)
+            Mask    = $mask
+        }
+    } | Sort-Object Adapter, Subnet -Unique
 
-        if ($subnets.ContainsKey($subnet)) {
-            $subnets[$subnet] += ", " + $_.InterfaceAlias
-        } else {
-            $subnets[$subnet] = $_.InterfaceAlias
+$overlaps = @(foreach ($a in $networks) {
+    foreach ($b in $networks) {
+        if ($a.Adapter -lt $b.Adapter) {
+            $common = [uint32]($a.Mask -band $b.Mask)
+            if (($a.Network -band $common) -eq ($b.Network -band $common)) {
+                "OVERLAP: $($a.Adapter) $($a.Subnet) and $($b.Adapter) $($b.Subnet)"
+            }
         }
     }
-
-# Display results
-$subnets.GetEnumerator()
+})
+if ($overlaps.Count -gt 0) { $overlaps } else { "NO_OVERLAP: every adapter is on its own subnet" }
+$networks | Format-Table Adapter, Subnet -AutoSize | Out-Host
 ```
 
 ---

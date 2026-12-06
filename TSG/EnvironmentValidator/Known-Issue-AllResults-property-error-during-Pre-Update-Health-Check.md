@@ -65,20 +65,21 @@ $executionJobs.AllResults += $exceptionResults
 
 ### Step 1: Find the real validator exception
 
-The real exception is captured in the Environment Validator progress file **before** the AllResults crash occurs. On the node that ran the `EnvironmentValidatorPreUpdateJIT` step, (find with `Get-ClusterGroup '*Orchestrator*' | Select OwnerNode`) open the progress file:
+The real exception is captured in the Environment Validator progress file **before** the AllResults crash occurs. On the node that ran the `EnvironmentValidatorPreUpdateJIT` step (find it with `Get-ClusterGroup '*Orchestrator*' | Select OwnerNode`), the file is in the `MASLogs` folder under `$env:LocalRootFolderPath`. Each new run renames the previous file with a date and time suffix, and files older than 14 days are removed, so the block below opens the newest one:
 
 ```powershell
 # On the node where PreUpdateJIT ran
-$progressPath = "$env:SystemDrive\CloudDeployment\MASLogs\AzStackHciEnvironmentProgress.json"
-if (-not (Test-Path $progressPath))
-{
-    # Alternative location
-    $progressPath = "C:\MASLogs\AzStackHciEnvironmentProgress.json"
+$logDir = Join-Path $env:LocalRootFolderPath 'MASLogs'
+$progressFile = Get-ChildItem -Path $logDir -Filter 'AzStackHciEnvironmentProgress*.json' -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+if (-not $progressFile) {
+    Write-Host "No Environment Validator progress file in $logDir. Files older than 14 days are removed, so rerun the readiness check and look again."
+} else {
+    Write-Host "Reading $($progressFile.FullName)"
+    # Find the validator(s) that actually failed
+    $progress = Get-Content -LiteralPath $progressFile.FullName -Raw | ConvertFrom-Json
+    $progress | Where-Object { $_.Status -eq 'Error' } | Format-List Name, Command, Status, ExecutionDetail
 }
-
-# Find the validator(s) that actually failed
-$progress = Get-Content $progressPath | ConvertFrom-Json
-$progress | Where-Object { $_.Status -eq 'Error' } | Format-List Name, Command, Status, ExecutionDetail
 ```
 
 Example output showing the **real** failure:
