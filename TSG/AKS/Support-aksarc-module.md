@@ -186,7 +186,7 @@ Then check whether the module's fix would remove VMs. This check runs only that 
 
 - `NO-VM-REMOVAL`: the fix would remove no VMs. Run the block below.
 - `VM-REMOVAL-PENDING`: the module's fix would stop and remove the VMs that the message lists, and any other VM whose name contains one of those names. Run the block below, which fixes every other failed test and never removes VMs, and follow [If the fix would remove VMs](#if-the-fix-would-remove-vms) for the VM removal.
-- `TEST-DID-NOT-RUN`: the test ran no checks. Use the results table above to find out why.
+- `TEST-DID-NOT-RUN`: the test ran no checks. Use the results table above to find out why. Run the block below anyway; it never removes VMs.
 
 Run this block after the solution update check printed `NO-UPDATE-IN-PROGRESS`, or `UPDATE-SCHEDULED` with a start time after the block will finish, whatever the VM removal check printed. It fixes every failed test except `Validate Virtual Machine Stuck In Deleting Due To OS Disk Lock`, which removes VMs and is left to [If the fix would remove VMs](#if-the-fix-would-remove-vms). It runs the test and reads each test's ID from its `Running test: <test name> with ID: <ID>` line. Then it runs the remediation for each test that failed, had an error, or stopped the run as a critical test, except `MOC-0017`. A critical test that fails stops the test run, so the tests after it don't run. After the block fixes that test, it runs the test again, for at most 4 passes. While it runs, it prints:
 
