@@ -51,7 +51,7 @@ Wait a few minutes, then run this on the node whose extension you deleted. It re
         $state = Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
         if ($wanted -contains $state.ExtensionName) { $found[$state.ExtensionName] = $state }
     }
-    $notReady = @($wanted | Where-Object { -not $found.ContainsKey($_) -or $found[$_].ExtensionState -ne 'ENABLED' -or $found[$_].ErrorMsg })
+    $notReady = @($wanted | Where-Object { -not $found.ContainsKey($_) -or $found[$_].ExtensionState -ne 'ENABLED' -or $found[$_].ErrorMsg -or $found[$_].SequenceNumberFinished -ne $found[$_].SequenceNumberStarted })
     if ($notReady.Count -eq 0) { 'EXTENSIONS_ENABLED' } else { 'EXTENSIONS_NOT_READY' }
     foreach ($name in $wanted) {
         if ($found.ContainsKey($name)) { '{0}: {1} {2} {3}' -f $name, $found[$name].ExtensionState, $found[$name].ExtensionVersion, $found[$name].ErrorMsg } else { '{0}: not installed' -f $name }
@@ -59,7 +59,7 @@ Wait a few minutes, then run this on the node whose extension you deleted. It re
 }
 ```
 
-`EXTENSIONS_ENABLED` means all four extensions are installed and enabled on this node. If it prints `EXTENSIONS_NOT_READY`, wait a few more minutes and run it again, up to 30 minutes after Step 2. In the Azure portal, the extension should also show **Succeeded** on the node's **Extensions** page.
+`EXTENSIONS_ENABLED` means all four extensions are installed and enabled on this node, with no error and no enable operation still running. If it prints `EXTENSIONS_NOT_READY`, wait a few more minutes and run it again, up to 30 minutes after Step 2. In the Azure portal, the extension should also show **Succeeded** on the node's **Extensions** page. Whatever the result, including an error from the check or a timeout, do Step 4 so the node gets its locks back.
 
 ### Step 4: Recreate locks
 

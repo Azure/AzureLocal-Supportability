@@ -88,7 +88,7 @@ Sync-AzureStackHCI
 Get-ClusterNode | ForEach-Object { Get-AzureStackHCISubscriptionStatus -ComputerName $_.Name }
 ```
 
-If the `Azure Stack HCI` entry shows `Active` on every machine, go to Step 4. If a machine reports `RepairRegistrationRequired` in the check above, go to Step 2. Otherwise go to Step 3.
+Then run the check in Step 4 on every machine, because the command above doesn't read the connection status. If every machine prints `SUBSCRIPTION_ACTIVE`, go to Step 5. If a machine prints `REPAIR_REGISTRATION_REQUIRED`, go to Step 2. If a machine prints `SUBSCRIPTION_NOT_ACTIVE`, go to Step 3.
 
 ## Step 2: Repair registration
 

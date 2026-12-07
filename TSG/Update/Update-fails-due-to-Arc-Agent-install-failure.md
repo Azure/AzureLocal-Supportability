@@ -77,11 +77,11 @@ Move the `azcmagent.log` file to a backup location outside of the `C:\ProgramDat
     New-Item -ItemType Directory -Path $backup -Force | Out-Null
     $name = 'azcmagent-{0}.log' -f (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss', [Globalization.CultureInfo]::InvariantCulture)
     Move-Item -LiteralPath $log -Destination (Join-Path $backup $name) -ErrorAction Stop
-    if (Test-Path -LiteralPath $log) { 'LOG_STILL_PRESENT' } else { 'LOG_MOVED' }
+    if (Test-Path -LiteralPath (Join-Path $backup $name)) { 'LOG_MOVED' } else { 'LOG_MOVE_UNCONFIRMED' }
 }
 ```
 
-`LOG_MOVED` means the file was moved. `LOG_NOT_PRESENT` means there was no log file to move. If `Move-Item` reports that the file is in use, or the output is `LOG_STILL_PRESENT`, stop and contact Microsoft Support.
+`LOG_MOVED` means the file is now in `C:\ArcAgentLogBackup`; the agent may create a new `azcmagent.log` right away, which is expected. `LOG_NOT_PRESENT` means there was no log file to move. If `Move-Item` reports that the file is in use, or the output is `LOG_MOVE_UNCONFIRMED`, stop and contact Microsoft Support.
 
 ### Step 3: Retry the update
 
