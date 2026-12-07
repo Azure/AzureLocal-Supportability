@@ -58,14 +58,17 @@ To confirm this scenario, check for any of these:
         } elseif ($status -eq 'RepairRegistrationRequired') {
             'REPAIR_REGISTRATION_REQUIRED'
             "Azure Stack HCI subscription: $subscription; connection status: $status; event 591 found: $([bool]$event591). Follow Mitigation Step 2."
-        } else {
+        } elseif ($subscription -ne 'Active') {
             'SUBSCRIPTION_NOT_ACTIVE'
+            "Azure Stack HCI subscription: $subscription; connection status: $status. Follow Mitigation Step 1."
+        } else {
+            'NOT_CONNECTED'
             "Azure Stack HCI subscription: $subscription; connection status: $status. Follow Mitigation Step 1."
         }
     }
     ```
 
-    `SUBSCRIPTION_ACTIVE` means this machine is not the cause; run the check on the other machines. A `Connected` status alone doesn't mean the precheck passes: the subscription status can be inactive while the connection status is `Connected`. `CHECK_FAILED` means the check couldn't read a status, which isn't evidence either way; fix the error it prints, for example by running PowerShell as an administrator, and run the check again before you change anything.
+    `SUBSCRIPTION_ACTIVE` means this machine is not the cause; run the check on the other machines. `NOT_CONNECTED` means the subscription status is `Active` but the machine isn't connected to Azure; Step 1 syncs it. A `Connected` status alone doesn't mean the precheck passes: the subscription status can be inactive while the connection status is `Connected`. `CHECK_FAILED` means the check couldn't read a status, which isn't evidence either way; fix the error it prints, for example by running PowerShell as an administrator, and run the check again before you change anything.
 
 # Cause
 
@@ -88,16 +91,16 @@ Sync-AzureStackHCI
 Get-ClusterNode | ForEach-Object { Get-AzureStackHCISubscriptionStatus -ComputerName $_.Name }
 ```
 
-Then run the check in Step 4 on every machine, because the command above doesn't read the connection status. If every machine prints `SUBSCRIPTION_ACTIVE`, go to Step 5. If a machine prints `REPAIR_REGISTRATION_REQUIRED`, go to Step 2. If a machine prints `SUBSCRIPTION_NOT_ACTIVE`, go to Step 3.
+Then run the check in Step 4 on every machine, because the command above doesn't read the connection status. If every machine prints `SUBSCRIPTION_ACTIVE`, go to Step 5. If a machine prints `REPAIR_REGISTRATION_REQUIRED`, go to Step 2. If a machine prints `SUBSCRIPTION_NOT_ACTIVE`, go to Step 3. If a machine prints `NOT_CONNECTED`, wait a few minutes and run Step 1 again once; if it still prints `NOT_CONNECTED`, contact Microsoft Support. If a machine prints `CHECK_FAILED`, fix the error it prints and run the check again, as described in Step 4.
 
 ## Step 2: Repair registration
 
 **Operator action.** A person with **HciDeployment**/**HciRegistration** permissions repairs the registration from one machine and completes the device-code sign-in that the command starts, in a browser on a management machine. Done when the command finishes without an error and Step 4 prints `SUBSCRIPTION_ACTIVE` on every machine.
 
-**Changes:** renews the cluster's connection to Azure. Workloads are not affected.
+**Changes:** replaces the registration certificates on every machine and in the cluster's Microsoft Entra app, which renews the cluster's connection to Azure. The resource group, resource name, and other registration choices are kept. Workloads are not affected.
 
 ```powershell
-Register-AzStackHCI -SubscriptionId "<subscription_ID>" -TenantId "<tenant_ID>" -RepairRegistration
+Register-AzStackHCI -SubscriptionId "<subscription_ID>" -TenantId "<tenant_ID>" -RepairRegistration -UseDeviceAuthentication
 ```
 
 Then run Step 1 again once.
@@ -134,8 +137,11 @@ Run this on each machine. Each machine should print `SUBSCRIPTION_ACTIVE`. If a 
     } elseif ($status -eq 'RepairRegistrationRequired') {
         'REPAIR_REGISTRATION_REQUIRED'
         "Azure Stack HCI subscription: $subscription; connection status: $status; event 591 found: $([bool]$event591). Follow Mitigation Step 2."
-    } else {
+    } elseif ($subscription -ne 'Active') {
         'SUBSCRIPTION_NOT_ACTIVE'
+        "Azure Stack HCI subscription: $subscription; connection status: $status. Follow Mitigation Step 1."
+    } else {
+        'NOT_CONNECTED'
         "Azure Stack HCI subscription: $subscription; connection status: $status. Follow Mitigation Step 1."
     }
 }

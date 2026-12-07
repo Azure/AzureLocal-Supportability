@@ -27,7 +27,9 @@ To correctly reinstall any of the extensions listed above to an Azure Local node
 
 ### Step 1: Remove locks and delete the extension
 
-**Operator action.** In the Azure portal, navigate to the node with the failed extension. Expand **Settings** in the left menu and select **Locks**. Make a note of any locks present, because you recreate them in Step 4, then delete them: locks prevent deleting a failed extension. Then select **Extensions**, and uninstall or delete the failed extension or the extension that needs to be reinstalled. Deleting can take several minutes. Done when the extension no longer appears on the node's **Extensions** page.
+**Operator action.** In the Azure portal, navigate to the node with the failed extension. Expand **Settings** in the left menu and select **Locks**. Make a note of any locks present, because you recreate them in Step 4, then delete them: locks prevent deleting a failed extension. If a later step fails or you stop before the end, do Step 4 so the node gets its locks back. Then select **Extensions**, and uninstall or delete the failed extension or the extension that needs to be reinstalled. Deleting can take several minutes. Done when the extension no longer appears on the node's **Extensions** page.
+
+**Changes:** removes the node's delete locks and this node's copy of the extension. The feature that the extension provides stops on this node until Step 3 shows the extension enabled. Other nodes are not affected.
 
 ### Step 2: Start the automated remediation
 

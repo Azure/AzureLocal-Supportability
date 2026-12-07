@@ -117,7 +117,7 @@ Issues seen in this space to date:
 - Scan fails due to exception in partner logic (fix - get a new SBE from partner)
 - Scan fails due to HardwareUpdatePlugin COM server connection error (fix - stop/start the com service as listed below).
 
-**Changes:** restarts the `HardwareComServer` service on this node. Workloads are not affected. The script does nothing if the service doesn't exist.
+**Changes:** restarts the `HardwareComServer` service on the node it runs on. Run it on the node named in the `SBE CAU Scan failed` message (`on node "..."`). Workloads are not affected. The script does nothing if the service doesn't exist.
 
 ```powershell
 $comServerService = Get-Service -Name HardwareComServer -ErrorAction SilentlyContinue
@@ -140,4 +140,9 @@ The fix worked when:
 - For an SBEHealth failure: the **Azure Stack SBE Health** entry no longer reports the failed check.
 - For an action plan failure: the deployment continues past the SBE step that failed.
 
-If the same failure returns, collect the log files named in your scenario and open a support case with the hardware partner that published the SBE.
+If the same failure returns, collect the evidence for your scenario:
+- For an `ExtractOEMContents.ps1` failure: the extraction output in the newest `C:\MASLogs\Lcm_Controller_Start_Validate_Scheduled_job_*.log`.
+- For an SBEHealth failure: the failed check, its severity, and its *Remediation* text from the **Azure Stack SBE Health** entry.
+- For an action plan failure: the exception message and the `C:\CloudDeployment\logs\CloudDeployment.*.log` files from the first node. For a `SBE CAU Scan failed` message, also collect the `c:\Observability\OEMDiagnostics\*.etl` files.
+
+For a `Test-SBEContentIntegrity` failure, first work through [SBE Content Integrity Issues](#sbe-content-integrity-issues) to rule out tampering or deleted files. Otherwise, open a support case with the hardware partner that published the SBE and include that evidence.

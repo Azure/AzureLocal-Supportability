@@ -79,7 +79,7 @@ Updates or BIOS FW affecting SecureBoot or VBS encryption keys, the connection t
 **Changes:** renews the cluster's connection to Azure. Workloads are not affected.
 
 ```powershell
-Register-AzStackHCI -SubscriptionId "<subscription_ID>" -TenantId "<tenant_ID>" -RepairRegistration
+Register-AzStackHCI -SubscriptionId "<subscription_ID>" -TenantId "<tenant_ID>" -RepairRegistration -UseDeviceAuthentication
 ```
 
 ## Step 2: Verify the fix
@@ -105,15 +105,15 @@ Run this on the same machine. It should print `REGISTRATION_CONNECTED`. This ste
         "Status: $status; cluster connected - no action needed."
     } elseif ($status -eq 'RepairRegistrationRequired' -and $event591) {
         'REPAIR_REGISTRATION_REQUIRED'
-        "Status: $status; event 591 found (newest: $($event591.TimeCreated.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)) UTC). Follow the mitigation steps."
+        "Status: $status; event 591 found (newest: $($event591.TimeCreated.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)) UTC). The repair didn't return the status to Connected. Contact Microsoft Support."
     } else {
         'REGISTRATION_STATUS_OTHER'
-        "Status: $status; event 591 found: $([bool]$event591). Try the mitigation steps; if they don't return the status to Connected, further investigation is required."
+        "Status: $status; event 591 found: $([bool]$event591). The repair didn't return the status to Connected. Contact Microsoft Support."
     }
 }
 ```
 
-If it prints `CHECK_FAILED`, fix the error it prints and run it again. If it prints anything else after Step 1 succeeded, contact Microsoft Support.
+If it prints `CHECK_FAILED`, fix the error it prints and run it again. If it prints anything other than `REGISTRATION_CONNECTED` after Step 1 succeeded, contact Microsoft Support.
 
 ## Step 3: Sync with Azure (optional)
 

@@ -89,12 +89,33 @@ Move the `azcmagent.log` file to a backup location outside of the `C:\ProgramDat
 
 ### Step 4: Verify the fix
 
-Check the update state. This step changes nothing.
+Check the overall update state. This step changes nothing.
 
 ```powershell
 Get-SolutionUpdate | Format-Table DisplayName, Version, State -AutoSize
 ```
 
-The update should no longer stop at the Arc agent installation step. Then run `azcmagent version` on each node: the agent should be at version 1.62 or later, so the issue does not apply again. If the update fails at the same step again, run the step 1 check again and contact Microsoft Support if the lockdown error is still logged.
+The fix worked when **State** is `Installing` or `Installed`, not `InstallationFailed`. **State** shows only the overall update state, not the step the update is on.
+
+While the update is `Installing`, run this to list the steps that are in progress. It follows the pattern in [About update phases](https://learn.microsoft.com/azure/azure-local/update/update-phases-23h2). The Arc agent installation step should finish and drop off the list as the update moves on. This step changes nothing.
+
+```powershell
+& {
+    $runs = @(Get-SolutionUpdate | Where-Object State -eq 'Installing' | Get-SolutionUpdateRun | Where-Object State -eq 'InProgress')
+    if ($runs.Count -eq 0) { 'NO_UPDATE_RUN_IN_PROGRESS'; return }
+    $show = {
+        param($steps)
+        foreach ($step in $steps) {
+            if ($step.Status -eq 'InProgress') { '{0}: {1} (started {2} UTC)' -f $step.Name, $step.Description, $step.StartTimeUtc }
+            if ($step.Steps) { & $show $step.Steps }
+        }
+    }
+    foreach ($run in $runs) { & $show $run.Progress.Steps }
+}
+```
+
+`NO_UPDATE_RUN_IN_PROGRESS` means no update is installing right now; check **State** with the first command.
+
+Then run `azcmagent version` on each node. A version of 1.62 or later is expected to include the fix for this issue, so it shouldn't occur again. If `azcmagent version` still reports a version below 1.62, repeat Step 2 before the next update, or contact Microsoft Support. If the update fails at the same step again, run the Step 1 check again and contact Microsoft Support if the lockdown error is still logged.
 
 ---
