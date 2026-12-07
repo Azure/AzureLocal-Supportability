@@ -76,10 +76,12 @@ Updates or BIOS FW affecting SecureBoot or VBS encryption keys, the connection t
 
 **Operator action.** A person with **HciDeployment**/**HciRegistration** permissions runs the command below on one machine and completes the device-code sign-in that it starts, in a browser on a management machine. Done when the command finishes without an error and Step 2 prints `REGISTRATION_CONNECTED`.
 
-**Changes:** renews the cluster's connection to Azure. Workloads are not affected.
+**Changes:** replaces the registration certificates on every machine and in the cluster's Microsoft Entra app, which renews the cluster's connection to Azure. The resource group, resource name, and other registration choices are kept. Workloads are not affected.
+
+Replace `<region>` with the Azure region of the cluster's existing Azure resource (its **Location** in the Azure portal).
 
 ```powershell
-Register-AzStackHCI -SubscriptionId "<subscription_ID>" -TenantId "<tenant_ID>" -RepairRegistration -UseDeviceAuthentication
+Register-AzStackHCI -SubscriptionId "<subscription_ID>" -TenantId "<tenant_ID>" -Region "<region>" -RepairRegistration -UseDeviceAuthentication
 ```
 
 ## Step 2: Verify the fix

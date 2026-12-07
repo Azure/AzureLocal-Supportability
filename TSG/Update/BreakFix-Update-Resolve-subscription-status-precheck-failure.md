@@ -99,8 +99,10 @@ Then run the check in Step 4 on every machine, because the command above doesn't
 
 **Changes:** replaces the registration certificates on every machine and in the cluster's Microsoft Entra app, which renews the cluster's connection to Azure. The resource group, resource name, and other registration choices are kept. Workloads are not affected.
 
+Replace `<region>` with the Azure region of the cluster's existing Azure resource (its **Location** in the Azure portal).
+
 ```powershell
-Register-AzStackHCI -SubscriptionId "<subscription_ID>" -TenantId "<tenant_ID>" -RepairRegistration -UseDeviceAuthentication
+Register-AzStackHCI -SubscriptionId "<subscription_ID>" -TenantId "<tenant_ID>" -Region "<region>" -RepairRegistration -UseDeviceAuthentication
 ```
 
 Then run Step 1 again once.
