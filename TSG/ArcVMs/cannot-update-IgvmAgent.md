@@ -45,8 +45,8 @@
 | Severity | High. The update stays blocked until the step succeeds. Running virtual machines (VMs) keep running. |
 | Is it a network, hardware, or OEM problem? | No. A file that Windows still holds open cannot be deleted. No firmware, driver, or network change is needed. |
 | Who should act | An administrator with local administrator rights on every machine of the cluster, plus the person who can approve restarting each machine. |
-| Time to fix | About 15 minutes per machine for the restarts, about 10 to 30 minutes for the action plan, then the rest of the update. |
-| Impact | Each machine restarts once, one at a time, with its VMs moved to the other machines first. On a single-machine system, the restart stops all VMs. |
+| Time to fix | About 15 minutes per machine for the restarts, usually a few minutes for the action plan, then the rest of the update. |
+| Impact | Each machine restarts once, one at a time, with its VMs moved to the other machines first. On a single-machine system, the restart stops all VMs, and Trusted launch VMs may not start again until Step 7 prints `IGVM_PLAN_SUCCEEDED`. |
 | First step | Run [Step 1](#step-1-check-the-failed-update-for-this-error). |
 
 ## Overview
@@ -64,7 +64,7 @@ During a solution update, the step **Update IgvmAgent** (action `UpdateIgvmAgent
 
 ## Symptoms
 
-The update fails in the step **Update IgvmAgent**, part of **Update agents for confidential computing**. The update's `State` becomes `InstallationFailed`. The error names one machine. It takes one of these forms; the drive, the folder name, and the file name vary.
+The update fails in the step **Update IgvmAgent**, part of **Update agents for confidential computing**. The update's `State` becomes `InstallationFailed`. The error does not name the machine where it happened; [Step 2](#step-2-check-the-version-folders-on-each-machine) finds it. The error takes one of these forms; the drive, the folder name, and the file name vary.
 
 **The folder limit is reached:**
 
@@ -199,7 +199,7 @@ Run this on one machine. It changes nothing. It reads the last run of each faile
 
 | Result | Meaning | Next step |
 | --- | --- | --- |
-| `IGVM_UPDATE_FAILED_MATCH` | A failed update shows the error from this article. The lines after it name the update, the step, and the error form, and show the start of the error, including the machine and path it names. | Run [Step 2](#step-2-check-the-version-folders-on-each-machine) on every machine. |
+| `IGVM_UPDATE_FAILED_MATCH` | A failed update shows the error from this article. The lines after it name the update, the step, and the error form, and show the start of the error. The error does not name the machine. | Run [Step 2](#step-2-check-the-version-folders-on-each-machine) on every machine. |
 | `IGVM_UPDATE_FAILED_OTHER_IGVM_ERROR` | The IgvmAgent step failed, but with an error other than the two in [Symptoms](#symptoms). | Do not follow the steps in this article. [Contact Microsoft support](#when-to-contact-microsoft-support) with the error shown. |
 | `IGVM_UPDATE_FAILED_OTHER` | An update failed for another reason. | This article does not apply. See [Troubleshoot solution updates for Azure Local](https://learn.microsoft.com/azure/azure-local/update/update-troubleshooting-23h2). |
 | `IGVM_NO_FAILED_UPDATE` | No update has failed. | If you are here because Step 2 found leftover folders before an update, see [Prevention](#prevention). Otherwise this article does not apply. |
@@ -303,7 +303,7 @@ Run this on every machine. It changes nothing. It lists the version folders, fin
 | `IGVM_VERSION_FOLDERS_EXHAUSTED` | All ten numbered folders (`_v1` to `_v10`) exist on this machine, so the update has no free version folder left. This matches the folder-limit error. | Continue with [Step 3](#step-3-check-the-installed-release). The restart and the action plan in Steps 5 to 7 are the fix. |
 | `IGVM_BINARY_LOCKED` | A file in a version folder is still in use on this machine. The `In use:` lines name the process or file. | Continue with Step 3. The restart in Step 6 releases the files. |
 | `IGVM_LEFTOVER_FOLDERS` | Leftover folders exist but nothing holds their files. | Continue with Step 3. If Step 1 printed `IGVM_UPDATE_FAILED_MATCH`, follow Steps 4 to 9. |
-| `IGVM_FOLDERS_CLEAN` | One active folder, no leftovers, and no file in use on this machine. | Run Step 2 on the other machines. The machine named in the error from Step 1 is usually the affected one. |
+| `IGVM_FOLDERS_CLEAN` | One active folder, no leftovers, and no file in use on this machine. | Run Step 2 on the other machines. The affected machine is the one that prints `IGVM_VERSION_FOLDERS_EXHAUSTED`, `IGVM_BINARY_LOCKED`, or a `Mismatch:` line. |
 | `IGVM_NOT_PRESENT` | The IgvmAgent is not installed on this machine. | This article does not apply to this machine. |
 | `IGVM_CHECK_FAILED` | The version folders could not be listed, so nothing was checked. The line after it shows why. | Run the check once more in an administrator console. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `WINDOWS_POWERSHELL_REQUIRED` | The script ran in PowerShell 7 and did nothing. | Run it in Windows PowerShell 5.1. |
@@ -347,7 +347,7 @@ Run this on one machine. It changes nothing. It reads the installed solution ver
 
 | Surface | Status | Evidence |
 | --- | --- | --- |
-| PowerShell on an Azure Local node | shown | [Step 1](#step-1-check-the-failed-update-for-this-error) prints `IGVM_UPDATE_FAILED_MATCH` from the failed step of `Get-SolutionUpdate \| Get-SolutionUpdateRun` on any machine. [Step 2](#step-2-check-the-version-folders-on-each-machine) shows the version folders and the files in use on the machine that the error names. |
+| PowerShell on an Azure Local node | shown | [Step 1](#step-1-check-the-failed-update-for-this-error) prints `IGVM_UPDATE_FAILED_MATCH` from the failed step of `Get-SolutionUpdate \| Get-SolutionUpdateRun` on any machine. [Step 2](#step-2-check-the-version-folders-on-each-machine) run on every machine, shows the version folders and the files in use; the affected machine is the one that prints `IGVM_VERSION_FOLDERS_EXHAUSTED`, `IGVM_BINARY_LOCKED`, or a `Mismatch:` line. |
 | Azure portal | absent | Not characterized. |
 | Windows event logs | not-evident | Scope checked: every Windows event log on every machine, for the minutes the failed update ran. No event holds the error text. The System, Security and `Microsoft-Windows-IGVmAgent/Operational` logs only record the IGVmAgent and IGVmSystem services stopping, being installed again, and starting (for example, provider `Service Control Manager`, Event ID 7036 and 7045), which a successful IgvmAgent update also does. |
 | Cluster logs (`Get-ClusterLog`) | not-evident | Scope checked: the failover clustering diagnostic log, which `Get-ClusterLog` renders, on every machine, for the minutes the failed update ran. It has no entry about IgvmAgent, because the IgvmAgent services aren't cluster resources. |
@@ -368,7 +368,7 @@ These steps follow the documented workaround for this error. Each step says how 
 
 Run this on every machine, just before you start the restarts in Step 6. It saves the current time so that Step 6 can confirm that each machine restarted afterwards.
 
-**Changes:** writes the current time (UTC) to `IgvmAgentUpdateFix\RestartStartedUtc.txt` under your local application data folder (`$env:LOCALAPPDATA`), replacing an earlier file, and removes the update version that Step 8 saved in that folder during an earlier attempt. Nothing else changes.
+**Changes:** writes the current time (UTC) to `IgvmAgentUpdateFix\RestartStartedUtc.txt` under your local application data folder (`$env:LOCALAPPDATA`), replacing an earlier file, and removes the update version and resume time that Step 8 saved in that folder during an earlier attempt. Nothing else changes.
 
 ```powershell
 & {
@@ -378,7 +378,7 @@ Run this on every machine, just before you start the restarts in Step 6. It save
         $null = New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop
         $now = [DateTime]::UtcNow.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
         Set-Content -LiteralPath $file -Value $now -Encoding ASCII -ErrorAction Stop
-        foreach ($old in @('ResumedUpdateVersion.txt')) {
+        foreach ($old in @('ResumedUpdateVersion.txt', 'ResumeStartedUtc.txt')) {
             $oldFile = Join-Path $folder $old
             if (Test-Path -LiteralPath $oldFile) { Remove-Item -LiteralPath $oldFile -ErrorAction Stop }
         }
@@ -395,14 +395,14 @@ If it prints `RESTART_START_NOT_RECORDED`, fix the reason it shows and run it ag
 
 ### Step 6: Restart each machine, one at a time
 
-**Operator action.** A person restarts every machine of the cluster, one at a time, from the machine's console or a remote session. For each machine: pause and drain it (`Suspend-ClusterNode -Name <machine name> -Drain`), wait until its VMs have moved, restart it, wait until it is back and shows `Up` or `Paused` in `Get-ClusterNode`, resume it (`Resume-ClusterNode -Name <machine name> -Failback Immediate`), and only then move to the next machine. Restart every machine, not only the one named in the error, because the update step runs on all of them. If the drain fails or a VM cannot move, stop: do not restart that machine until you know why its VMs could not move. On a single-machine system, skip the pause and drain: in a maintenance window, shut down its VMs gracefully, restart the machine, and start the VMs again when it is back. Done when the check below prints `RESTART_CONFIRMED` on every machine.
+**Operator action.** A person restarts every machine of the cluster, one at a time, from the machine's console or a remote session. For each machine: pause and drain it (`Suspend-ClusterNode -Name <machine name> -Drain`), wait until its VMs have moved, restart it, wait until it is back and shows `Up` or `Paused` in `Get-ClusterNode`, resume it (`Resume-ClusterNode -Name <machine name> -Failback Immediate`), and only then move to the next machine. Restart every machine, because the update step runs on all of them. If the drain fails or a VM cannot move, stop: do not restart that machine until you know why its VMs could not move. On a single-machine system, skip the pause and drain: in a maintenance window, shut down its VMs gracefully, restart the machine, and start the other VMs again when it is back. Trusted launch VMs may not start until Step 7 prints `IGVM_PLAN_SUCCEEDED`, because the failed update can leave the machine without the IgvmAgent services; start them after Step 7. Done when the check below prints `RESTART_CONFIRMED` on every machine.
 
-**Changes:** restarts each machine once. Its VMs move to the other machines while it restarts and can move back when you resume it. On a single-machine system there is no other machine to move to, so the restart stops all its VMs.
+**Changes:** restarts each machine once. Its VMs move to the other machines while it restarts and can move back when you resume it. On a single-machine system there is no other machine to move to, so the restart stops all its VMs, and its Trusted launch VMs stay stopped until Step 7 prints `IGVM_PLAN_SUCCEEDED`.
 
-**Plan for:** a window in which each machine can be drained and restarted. On a single-machine system, a maintenance window for its VMs.
+**Plan for:** a window in which each machine can be drained and restarted. On a single-machine system, a maintenance window for its VMs that lasts until Step 7 has finished, for its Trusted launch VMs.
 
 > [!WARNING]
-> Do not restart a machine while another machine is drained, restarting, or down, or while storage is repairing. The check below prints `STORAGE_REPAIR_RUNNING` until storage has finished repairing after a restart. On a single-machine system, every VM is unavailable until the machine is back up and the VMs are started again.
+> Do not restart a machine while another machine is drained, restarting, or down, or while storage is repairing. The check below prints `STORAGE_REPAIR_RUNNING` until storage has finished repairing after a restart. On a single-machine system, every VM is unavailable until the machine is back up and the VMs are started again, and Trusted launch VMs until Step 7 prints `IGVM_PLAN_SUCCEEDED`.
 
 Run this check on each machine after its restart. It changes nothing.
 
@@ -466,9 +466,9 @@ It looks up the `DeployIgvmAgent` plans that the orchestrator knows about for th
 - If a plan started after the failed update's last run, it reports that plan's result and starts nothing, so running this step again is safe.
 - Otherwise no plan has run for this failure yet, and it starts one.
 
-To start another plan after one has already run for this failure, change the line `$startNewPlan = $false` at the top of the block to `$startNewPlan = $true`. Make that change only when a result below tells you to.
+To start another plan after one has already run for this failure, change the line `$startNewPlan = $false` at the top of the block to `$startNewPlan = $true`. Make that change only when a result below tells you to, and set the line back to `$startNewPlan = $false` after that one run, so that running this step again finds that plan instead of starting another.
 
-**Changes:** when it starts a plan: on every machine, installs the IgvmAgent into a version folder, configures it, and starts the `IGVmAgent` and `IGVmSystem` services, which stop briefly while it runs. When it only reports an earlier plan, nothing changes. It does not start or stop VMs, and it does not delete `C:\NugetStore` files.
+**Changes:** when it starts a plan: on every machine, installs the IgvmAgent into a new version folder, removes the previous folder, points `IgvmInstallationPath` at the new one, and restarts the `IGVmAgent` and `IGVmSystem` services, which stop briefly while it runs. When it only reports an earlier plan, nothing changes. It does not start or stop VMs, and it does not delete `C:\NugetStore` files.
 
 **Plan for:** Trusted launch VMs cannot start while the IgvmAgent restarts, for a few minutes. Running VMs keep running.
 
@@ -556,10 +556,10 @@ To start another plan after one has already run for this failure, change the lin
 | --- | --- |
 | `IGVM_PLAN_SUCCEEDED` | Go to [Verify the fix](#verify-the-fix). |
 | `IGVM_PLAN_RUN_ON_OTHER_MACHINE` | Nothing ran here. Run this step on the machine it names. |
-| `IGVM_PLAN_STILL_RUNNING` | The plan is still running after 45 minutes. Run this step again, once; it waits for the same plan. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
-| `IGVM_PLAN_FAILED_SAME_ERROR` | A file was still in use. Run [Step 2](#step-2-check-the-version-folders-on-each-machine) on the machine the error names, go back to Step 5 and Step 6 for that machine only, then change the line at the top of this block to `$startNewPlan = $true` and run it once more. If it prints this a second time, stop and [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `IGVM_PLAN_STILL_RUNNING` | The plan is still running after 45 minutes. Make sure the line at the top reads `$startNewPlan = $false` (or paste the block again unchanged), then run this step again, once; it waits for the same plan. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `IGVM_PLAN_FAILED_SAME_ERROR` | A file was still in use. The error does not name the machine, so run [Step 2](#step-2-check-the-version-folders-on-each-machine) on every machine; the affected machine prints `IGVM_VERSION_FOLDERS_EXHAUSTED`, `IGVM_BINARY_LOCKED`, or a `Mismatch:` line. Go back to Step 5 and Step 6 for that machine only, then change the line at the top of this block to `$startNewPlan = $true` and run it once more. If it prints this a second time, stop and [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `IGVM_PLAN_FAILED` | The plan failed or was canceled, shown in the `Action plan` and `Error:` lines. [Contact Microsoft support](#when-to-contact-microsoft-support). |
-| `IGVM_PLAN_STATE_UNKNOWN` | The plan's state could not be read five times in a row. Run this step once more without changing `$startNewPlan`; it finds the same plan instead of starting another. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `IGVM_PLAN_STATE_UNKNOWN` | The plan's state could not be read five times in a row. Make sure the line at the top reads `$startNewPlan = $false` (or paste the block again unchanged), then run this step once more; it finds the same plan instead of starting another. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `IGVM_PLAN_NOT_STARTED` | A precondition failed or the plan could not start; the next line shows why. After the restarts, Azure Local can run a "Check System Update readiness" run for about 30 minutes, and the action plan cannot start until it finishes. If the line says that an update or another action plan is running, wait 10 minutes and run this step again, up to six times. For any other reason, fix it and run this step again, once. |
 | `WINDOWS_POWERSHELL_REQUIRED` | Run it in Windows PowerShell 5.1. |
 
@@ -605,7 +605,7 @@ Run this on every machine. It changes nothing. It confirms that both services ru
 | Result | What to do |
 | --- | --- |
 | `IGVM_AGENT_HEALTHY` | This machine is fixed. When every machine prints this, go to [Resume the update](#resume-the-update). |
-| `IGVM_LEFTOVER_FOLDERS_REMAIN` | The services are healthy, but old version folders remain (the `Leftover folder:` lines). Do not resume the update yet. Run [Step 7](#step-7-run-the-igvmagent-deployment-action-plan-again) once more with the line at the top of its block changed to `$startNewPlan = $true`; a second plan removes old folders that the first one left. If the same folder is still listed, run [Step 2](#step-2-check-the-version-folders-on-each-machine) on this machine, restart it as in Steps 5 and 6, and run Step 7 again with `$startNewPlan = $true`. If it is still listed after that, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `IGVM_LEFTOVER_FOLDERS_REMAIN` | The services are healthy, but old version folders remain (the `Leftover folder:` lines). Do not resume the update yet. Run [Step 7](#step-7-run-the-igvmagent-deployment-action-plan-again) once more with the line at the top of its block changed to `$startNewPlan = $true`; a second plan removes old folders that the first one left. If the same folder is still listed, run [Step 2](#step-2-check-the-version-folders-on-each-machine) on this machine, restart it as in Steps 5 and 6, and run Step 7 again with `$startNewPlan = $true`. After each of these runs, set the line back to `$startNewPlan = $false` before you run Step 7 again. If it is still listed after that, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `IGVM_SERVICE_STOPPED` | The only problem is a stopped service, named in the `Problem:` lines. Run the block in [Rollback](#rollback) on this machine, then this check once more. |
 | `IGVM_AGENT_NOT_HEALTHY` | Read the `Problem:` lines and [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `IGVM_VERIFY_FAILED` | The version folders could not be listed, so the check is not complete. Run it once more. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
@@ -617,7 +617,9 @@ Run this on every machine. It changes nothing. It confirms that both services ru
 
 Run this on any machine after [Verify the fix](#verify-the-fix) printed `IGVM_AGENT_HEALTHY` on every machine. It resumes the update only from the machine that owns the cluster's core resources, only when exactly one update is `InstallationFailed` with the error from this article, and only when no update is running. In every other case it changes nothing.
 
-**Changes:** resumes the failed solution update from the step that failed, and saves its version to `IgvmAgentUpdateFix\ResumedUpdateVersion.txt` under `$env:LOCALAPPDATA` for Step 9. Nothing else changes.
+**Changes:** resumes the failed solution update from the step that failed, and saves its version and the time it was resumed to `IgvmAgentUpdateFix\ResumedUpdateVersion.txt` and `ResumeStartedUtc.txt` under `$env:LOCALAPPDATA` for Step 9. Nothing else changes.
+
+After it resumes the update, it reads the update again every 30 seconds for up to 5 minutes, and prints `SOLUTION_UPDATE_RESUMED` only when the update is no longer `InstallationFailed`.
 
 **Plan for:** the rest of the update installation, including any machine restarts that the update performs, as when you first started it.
 
@@ -631,6 +633,8 @@ Run this on any machine after [Verify the fix](#verify-the-fix) printed `IGVM_AG
     if ($owner -ne $env:COMPUTERNAME) { Write-Output 'RESUME_RUN_ON_OTHER_MACHINE'; Write-Output "Run this step on $owner."; return }
     $folder = Join-Path $env:LOCALAPPDATA 'IgvmAgentUpdateFix'
     $versionFile = Join-Path $folder 'ResumedUpdateVersion.txt'
+    $timeFile = Join-Path $folder 'ResumeStartedUtc.txt'
+    $toUtc = { param($t) if ($t.Kind -eq [DateTimeKind]::Local) { $t.ToUniversalTime() } else { [DateTime]::SpecifyKind($t, [DateTimeKind]::Utc) } }
     $updates = $null
     $readError = $null
     foreach ($attempt in 1..3) {
@@ -642,7 +646,16 @@ Run this on any machine after [Verify the fix](#verify-the-fix) printed `IGVM_AG
     if ($null -eq $updates) { Write-Output 'UPDATE_CHECK_BUSY'; Write-Output "Could not read solution updates: $readError"; return }
     $active = @($updates | Where-Object { 'Installing', 'Preparing', 'HealthChecking', 'Downloading', 'ScanInProgress' -contains "$($_.State)" })
     if ($active.Count -gt 0) {
-        try { $null = New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop; Set-Content -LiteralPath $versionFile -Value "$($active[0].Version)" -Encoding ASCII -ErrorAction Stop }
+        $since = [DateTime]::UtcNow
+        try {
+            $newest = @($active[0] | Get-SolutionUpdateRun -ErrorAction Stop 4>$null | Sort-Object -Property TimeStarted)[-1]
+            if ($newest -and $newest.TimeStarted) { $since = & $toUtc ([datetime]$newest.TimeStarted) }
+        } catch { }
+        try {
+            $null = New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop
+            Set-Content -LiteralPath $versionFile -Value "$($active[0].Version)" -Encoding ASCII -ErrorAction Stop
+            Set-Content -LiteralPath $timeFile -Value $since.ToString('o', [Globalization.CultureInfo]::InvariantCulture) -Encoding ASCII -ErrorAction Stop
+        }
         catch { Write-Output 'RESUME_RECORD_NOT_SAVED'; Write-Output "$($active[0].DisplayName) is $($active[0].State), but $versionFile could not be written: $($_.Exception.Message)"; return }
         Write-Output 'ALREADY_IN_PROGRESS'
         Write-Output "$($active[0].DisplayName) $($active[0].Version) is $($active[0].State)."
@@ -657,15 +670,26 @@ Run this on any machine after [Verify the fix](#verify-the-fix) printed `IGVM_AG
         $related = ($lastRun.Progress | ConvertTo-Json -Depth 30 -Compress) -match $pattern
     } catch { }
     if (-not $related) { Write-Output 'UPDATE_FAILED_FOR_OTHER_REASON'; Write-Output "$($failed[0].DisplayName) did not fail with the error in this article, so it was not resumed."; return }
-    try { $null = New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop; Set-Content -LiteralPath $versionFile -Value "$($failed[0].Version)" -Encoding ASCII -ErrorAction Stop }
-    catch { Write-Output 'RESUME_RECORD_NOT_SAVED'; Write-Output "$versionFile could not be written, so the update was not resumed: $($_.Exception.Message)"; return }
     try {
-        $run = $failed[0] | Start-SolutionUpdate -ErrorAction Stop 4>$null
+        $null = New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop
+        Set-Content -LiteralPath $versionFile -Value "$($failed[0].Version)" -Encoding ASCII -ErrorAction Stop
+        Set-Content -LiteralPath $timeFile -Value ([DateTime]::UtcNow.ToString('o', [Globalization.CultureInfo]::InvariantCulture)) -Encoding ASCII -ErrorAction Stop
+    } catch { Write-Output 'RESUME_RECORD_NOT_SAVED'; Write-Output "The files for Step 9 could not be written, so the update was not resumed: $($_.Exception.Message)"; return }
+    $run = $null
+    try { $run = $failed[0] | Start-SolutionUpdate -ErrorAction Stop 4>$null }
+    catch { Write-Output 'SOLUTION_UPDATE_NOT_RESUMED'; Write-Output "Start-SolutionUpdate did not resume the update: $($_.Exception.Message)"; return }
+    $state = 'InstallationFailed'
+    foreach ($poll in 1..10) {
+        Start-Sleep -Seconds 30
+        try { $state = "$(@(Get-SolutionUpdate -ErrorAction Stop 4>$null | Where-Object { "$($_.Version)" -eq "$($failed[0].Version)" })[0].State)" } catch { }
+        if ($state -and $state -ne 'InstallationFailed') { break }
+    }
+    if ($state -and $state -ne 'InstallationFailed') {
         Write-Output 'SOLUTION_UPDATE_RESUMED'
-        Write-Output "Resumed $($failed[0].DisplayName) $($failed[0].Version). Update run: $run"
-    } catch {
+        Write-Output "Resumed $($failed[0].DisplayName) $($failed[0].Version); it is now $state. Update run: $run"
+    } else {
         Write-Output 'SOLUTION_UPDATE_NOT_RESUMED'
-        Write-Output "Start-SolutionUpdate did not resume the update: $($_.Exception.Message)"
+        Write-Output "Start-SolutionUpdate returned, but $($failed[0].DisplayName) is still InstallationFailed after 5 minutes. Another action plan, such as a readiness run, may be running."
     }
 }
 ```
@@ -677,35 +701,47 @@ Run this on any machine after [Verify the fix](#verify-the-fix) printed `IGVM_AG
 | `ALREADY_IN_PROGRESS` | An update is already running. Go to Step 9. |
 | `UPDATE_CHECK_BUSY` | The update service did not answer after three tries. Wait five minutes and run this step again, once. |
 | `UPDATE_FAILED_FOR_OTHER_REASON` | The failed update does not show this error any more. Read its error under **Updates** and see [Troubleshoot solution updates for Azure Local](https://learn.microsoft.com/azure/azure-local/update/update-troubleshooting-23h2). |
-| `RESUME_RECORD_NOT_SAVED` | The version file for Step 9 could not be written, so nothing was resumed and Step 9 cannot run. Fix the reason on the next line and run this step again, once. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `RESUME_RECORD_NOT_SAVED` | The files for Step 9 could not be written, so nothing was resumed and Step 9 cannot run. Fix the reason on the next line and run this step again, once. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `NO_UPDATE_TO_RESUME` | No update is `InstallationFailed`. Check the update state under **Updates**. |
-| `SOLUTION_UPDATE_NOT_RESUMED` | The update did not start again; the next line shows why. Wait five minutes and run this step once more. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `SOLUTION_UPDATE_NOT_RESUMED` | The update did not start again; the next line shows why. Another action plan, such as the readiness run that can follow the restarts, can hold it back. Wait 10 minutes and run this step again, up to six times. If it still prints this, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `WINDOWS_POWERSHELL_REQUIRED` | Run it in Windows PowerShell 5.1. |
 
 ### Step 9: Confirm the update passed the IgvmAgent step
 
-Run this on the machine where Step 8 ran, under the same account, after Step 8 printed `SOLUTION_UPDATE_RESUMED` or `ALREADY_IN_PROGRESS`. It changes nothing. It reads the update version that Step 8 saved, watches the last run of that update only for up to 60 minutes, and reports whether its IgvmAgent steps passed.
+Run this on the machine where Step 8 ran, under the same account, after Step 8 printed `SOLUTION_UPDATE_RESUMED` or `ALREADY_IN_PROGRESS`. It changes nothing. It reads the update version and resume time that Step 8 saved, watches only the runs of that update that started at or after that time, for up to 60 minutes, and reports whether its IgvmAgent steps passed. A resumed run first shows a copy of the failed run, so it counts an IgvmAgent step as failed only when that step ended after the resume time.
 
 ```powershell
 & {
-    $versionFile = Join-Path $env:LOCALAPPDATA 'IgvmAgentUpdateFix\ResumedUpdateVersion.txt'
+    $folder = Join-Path $env:LOCALAPPDATA 'IgvmAgentUpdateFix'
+    $versionFile = Join-Path $folder 'ResumedUpdateVersion.txt'
+    $timeFile = Join-Path $folder 'ResumeStartedUtc.txt'
     $target = $null
+    $since = $null
     if (Test-Path -LiteralPath $versionFile) { $target = "$(Get-Content -LiteralPath $versionFile -TotalCount 1)".Trim() }
-    if (-not $target) {
+    if (Test-Path -LiteralPath $timeFile) {
+        try { $since = [DateTime]::Parse("$(Get-Content -LiteralPath $timeFile -TotalCount 1)".Trim(), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) } catch { }
+    }
+    if (-not $target -or $null -eq $since) {
         Write-Output 'RESUMED_UPDATE_UNKNOWN'
-        Write-Output 'Step 8 has not saved the resumed update on this machine for this account. Run this step on the machine where Step 8 ran.'
+        Write-Output 'Step 8 has not saved the resumed update and its time on this machine for this account. Run this step on the machine where Step 8 ran.'
         return
     }
+    $toUtc = { param($t) if ($t.Kind -eq [DateTimeKind]::Local) { $t.ToUniversalTime() } else { [DateTime]::SpecifyKind($t, [DateTimeKind]::Utc) } }
     $result = 'IGVM_UPDATE_STEP_NOT_REACHED'
     $detail = 'The update has not reached the IgvmAgent steps yet.'
     foreach ($poll in 1..60) {
         $runs = @()
+        $states = @()
         try {
             $current = @(Get-SolutionUpdate -ErrorAction Stop 4>$null | Where-Object { "$($_.Version)" -eq $target })
-            foreach ($update in $current) { $runs += @($update | Get-SolutionUpdateRun -ErrorAction Stop 4>$null | Sort-Object -Property TimeStarted)[-1] }
+            foreach ($update in $current) {
+                $states += "$($update.State)"
+                $runs += @($update | Get-SolutionUpdateRun -ErrorAction Stop 4>$null | Where-Object { $_.TimeStarted -and (& $toUtc ([datetime]$_.TimeStarted)) -ge $since } | Sort-Object -Property TimeStarted)[-1]
+            }
         } catch { $detail = "Could not read the update: $($_.Exception.Message)" }
+        $runs = @($runs | Where-Object { $_ -and $_.PSObject.Properties['Progress'] })
         $igvmSteps = @()
-        foreach ($run in @($runs | Where-Object { $_ -and $_.PSObject.Properties['Progress'] })) {
+        foreach ($run in $runs) {
             $pending = New-Object System.Collections.Stack
             $pending.Push($run.Progress)
             while ($pending.Count -gt 0) {
@@ -716,8 +752,11 @@ Run this on the machine where Step 8 ran, under the same account, after Step 8 p
                 if ($props['Steps']) { foreach ($child in @($step.Steps)) { if ($null -ne $child) { $pending.Push($child) } } }
             }
         }
-        if (@($igvmSteps | Where-Object { 'Error', 'Failed' -contains "$($_.Status)" }).Count -gt 0) { $result = 'IGVM_UPDATE_STEP_FAILED_AGAIN'; $detail = 'An IgvmAgent step failed again.'; break }
+        $failedSteps = @($igvmSteps | Where-Object { ('Error', 'Failed' -contains "$($_.Status)") -and $_.PSObject.Properties['EndTimeUtc'] -and $_.EndTimeUtc -and ((& $toUtc ([datetime]$_.EndTimeUtc)) -gt $since) })
+        if ($failedSteps.Count -gt 0) { $result = 'IGVM_UPDATE_STEP_FAILED_AGAIN'; $detail = 'An IgvmAgent step failed again after the update was resumed.'; break }
         if ($igvmSteps.Count -gt 0 -and @($igvmSteps | Where-Object { "$($_.Status)" -ne 'Success' }).Count -eq 0) { $result = 'IGVM_UPDATE_STEP_PASSED'; $detail = "$($igvmSteps.Count) IgvmAgent steps passed."; break }
+        if ($states -contains 'InstallationFailed') { $result = 'SOLUTION_UPDATE_FAILED_AGAIN'; $detail = 'The update is InstallationFailed again.'; break }
+        if ($runs.Count -eq 0) { $detail = 'No run of the update has started since Step 8 resumed it.' }
         Start-Sleep -Seconds 60
     }
     Write-Output $result
@@ -730,6 +769,7 @@ Run this on the machine where Step 8 ran, under the same account, after Step 8 p
 | `IGVM_UPDATE_STEP_PASSED` | The problem is fixed. Follow the rest of the update under **Updates**. |
 | `IGVM_UPDATE_STEP_NOT_REACHED` | The update did not reach the IgvmAgent steps within 60 minutes. Run this step again, up to two more times. If the update is still running but never reaches them, follow it under **Updates**. |
 | `RESUMED_UPDATE_UNKNOWN` | Nothing was checked. Run this step on the machine where Step 8 ran, under the same account. |
+| `SOLUTION_UPDATE_FAILED_AGAIN` | The update failed again, and this check did not see which step failed. Run [Step 1](#step-1-check-the-failed-update-for-this-error) and follow its result. |
 | `IGVM_UPDATE_STEP_FAILED_AGAIN` | Run [Step 1](#step-1-check-the-failed-update-for-this-error). If it prints `IGVM_UPDATE_FAILED_MATCH` again after you followed Steps 5 to 8 twice, stop and [contact Microsoft support](#when-to-contact-microsoft-support). |
 
 ## Rollback
@@ -784,7 +824,7 @@ If it prints `NODE_NOT_RESUMED` or `NODE_STATE_UNKNOWN`, [contact Microsoft supp
 
 Open a support request if any of these is true:
 
-- Step 7 prints `IGVM_PLAN_FAILED_SAME_ERROR` a second time, after the named machine restarted again.
+- Step 7 prints `IGVM_PLAN_FAILED_SAME_ERROR` a second time, after the machine that Step 2 found restarted again.
 - Step 7 prints `IGVM_PLAN_FAILED`, or `IGVM_PLAN_STILL_RUNNING` twice.
 - Step 9 prints `IGVM_UPDATE_STEP_FAILED_AGAIN` after you followed Steps 5 to 8 twice.
 - [Verify the fix](#verify-the-fix) still lists the same leftover folder after that machine restarted again and Step 7 ran again.
