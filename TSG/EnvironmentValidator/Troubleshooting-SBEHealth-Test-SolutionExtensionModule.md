@@ -272,7 +272,8 @@ field the product keeps current; partner results have no other status field. The
 - `SBE_MODULE_STILL_FAILING`: the module still can't be validated in at least one SBE health run
   since the start time. Go back to step 1 with the new `Detail`.
 - `SBE_MODULE_NOT_CHECKED`: `Test-SBEPropertiesValid` or `Test-SBECredentialsValid` failed, so the
-  module check didn't run. Fix that check first (see **Related**), then repeat step 3.
+  module check didn't run. Fix that check first (see **Related**), then repeat steps 2 and 3, so the
+  start time is recorded again before the rerun.
 - `SBE_MORE_THAN_ONE_RUN`: more than one SBE health run, such as the scheduled daily health check,
   wrote results in the same window, and none of them failed the module, properties, or credentials
   check. A scheduled run checks the installed SBE, not the one you re-staged, so its results don't
