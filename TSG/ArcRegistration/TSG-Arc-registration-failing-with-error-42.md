@@ -55,13 +55,15 @@ This error alone does not establish an outage on existing nodes.
    section 1.
 3. Get a plain-text ARM token with
    [section 3](#3-arm-access-token-is-passed-incorrectly), option 1, steps 1 and
-   2, or use device code sign-in (option 2). With another machine's managed
-   identity, the subscription owner checks its role first and, if step 1 creates
-   an assignment, removes it after the retry.
+   2, or plan to use device code sign-in (option 2), which happens during the
+   retry in step 4. With another machine's managed identity, the subscription
+   owner checks its role first and, if step 1 creates an assignment, removes it
+   after the retry.
 4. Run the block under
    [Save a checkpoint before you retry](#save-a-checkpoint-before-you-retry),
-   retry the initialization with the token (section 3, step 3), then clear the
-   token and sign out (step 4).
+   then retry the initialization, either with the token (section 3, step 3),
+   then clear the token and sign out (step 4), or with device code, by rerunning
+   the initialization command as in option 2.
 5. Run the check at the end of section 3. You're done when it prints
    `ARC42_REGISTRATION_CONNECTED`.
 
@@ -1397,7 +1399,7 @@ with Microsoft support. Also include:
 
 | Date | Summary |
 | --- | --- |
-| 2026-12-08 | The section 1 command that reads the image's solution version now reads `VSRInfo.json` from the system drive instead of a fixed `C:` drive. Section 3's Resolution now has two sub-headings, **Save a checkpoint before you retry** and **Retry the initialization**, so the checkpoint block is its own step before the retry instead of a paragraph that was easy to skip. The most common case, the 429 and 5xx rows, the operator action before the check, and the retry in section 4 now link to that step, and section 4 ends its retry with the check at the end of section 3. |
+| 2026-12-08 | The section 1 command that reads the image's solution version now reads `VSRInfo.json` from the system drive instead of a fixed `C:` drive. Section 3's Resolution now has two sub-headings, **Save a checkpoint before you retry** and **Retry the initialization**, so the checkpoint block is its own step before the retry instead of a paragraph that was easy to skip. The most common case, the 429 and 5xx rows, the operator action before the check, and the retry in section 4 now link to that step, and section 4 ends its retry with the check at the end of section 3. In the most common case, step 3 now says that device code sign-in happens during the retry, and step 4 gives both retries, with the token or with device code, after the checkpoint. |
 | 2026-12-03 | A new read-only check under **Which section to follow** reads only the newest connection attempt in `azcmagent.log`, so an older error 42 that a later attempt fixed no longer reads as the current problem. Section 3 now ends with a read-only check after the retry, which prints `ARC42_REGISTRATION_CONNECTED` when the retry's connect attempt connected the machine; a checkpoint block saved right before the retry lets the check ignore every command already in the agent log, and the check reports a disconnect only when the agent logged that it succeeded. The checkpoint time is written in one fixed form whatever the regional format, and the checkpoint file is kept in `%LOCALAPPDATA%`, so it survives a Remote Desktop sign-out and a restart. "Where this failure appears" is now a table of the eight places an administrator might look, with the Windows event logs, cluster logs, and Failover Cluster Manager marked not evident and the two Windows Admin Center entries marked not characterized. |
 | 2026-11-25 | Every Azure PowerShell sign-in in section 3 now runs `Disable-AzContextAutosave -Scope Process` first. `-Scope Process` alone does not stop Azure PowerShell from saving a client secret in `keystore.cache` or device code tokens in the shared token cache, and `Disconnect-AzAccount -Scope Process` does not remove them; section 3 now says so, names those locations, notes that a device code sign-in sets `EnableLoginByWam` to `false` for the user, and step 4 explains what to do if a sign-in ran without the command. The `AZURE_CONFIG_DIR` line now uses the system temporary folder, so it also works in PowerShell 7 on Linux and macOS, where `$env:TEMP` is not set. |
 | 2026-11-24 | The section 1 module block and its rollback now install from the repository in `$Repository`, which defaults to the PowerShell Gallery and can name an approved internal repository. Before it changes anything, the module block confirms that the repository is registered and has 4.0.2, when it must be installed, and every version it would remove, so the rollback can restore them; otherwise it stops with `No changes were made`. The rollback confirms the exact version with `Find-Module` and stops with `Nothing was installed` if it is missing. Section 1 lists the PowerShell Gallery download hosts that must be reachable. Section 3 adds a client secret sign-in that prompts with `Get-Credential` instead of placing the secret in script text, and step 4 states what each sign-out removes, clears `$credential`, deletes a certificate file copied only for this procedure, and keeps Azure CLI telemetry from recreating the procedure's profile folder. |
