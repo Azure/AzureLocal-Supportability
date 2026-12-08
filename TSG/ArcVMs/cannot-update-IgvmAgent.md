@@ -129,7 +129,8 @@ Run this on one machine. It changes nothing. It reads the last run of each faile
         Write-Output 'Run this in Windows PowerShell 5.1 (powershell.exe), not in PowerShell 7.'
         return
     }
-    $pattern = 'Could not (update|install) IgvmAgent on physical node'
+    $prefix = 'Could not (update|install) IgvmAgent on physical node'
+    $pattern = '(?s)Could not (update|install) IgvmAgent on physical node.*(Unable to create a new version folder|Access to the path .* is denied)'
     $updates = $null
     $readError = $null
     foreach ($attempt in 1..3) {
@@ -160,7 +161,7 @@ Run this on one machine. It changes nothing. It reads the last run of each faile
                 foreach ($field in 'ErrorMessage', 'AggregatedErrorMessages') {
                     if ($props[$field] -and ($null -ne $step.$field)) {
                         $text = $step.$field | ConvertTo-Json -Depth 10 -Compress
-                        if ($text -match $pattern) {
+                        if ($text -match $prefix) {
                             $hits += [pscustomobject]@{ Update = "$($update.DisplayName)"; Version = "$($update.Version)"; State = "$($update.State)"; Step = "$($step.Name)"; Error = $text }
                         }
                     }
@@ -169,14 +170,19 @@ Run this on one machine. It changes nothing. It reads the last run of each faile
             if ($props['Steps']) { foreach ($child in @($step.Steps)) { if ($null -ne $child) { $pending.Push($child) } } }
         }
     }
-    if ($hits.Count -gt 0) {
+    $matched = @($hits | Where-Object { $_.Error -match $pattern })
+    if ($matched.Count -gt 0) {
         Write-Output 'IGVM_UPDATE_FAILED_MATCH'
-        $hit = $hits[0]
+        $hit = $matched[0]
         Write-Output "Update: $($hit.Update) $($hit.Version), state $($hit.State)"
         Write-Output "Failed step: $($hit.Step)"
         if ($hit.Error -match 'new version folder') { Write-Output 'Error form: the folder limit is reached.' }
-        elseif ($hit.Error -match 'is denied') { Write-Output 'Error form: a file is still in use.' }
-        else { Write-Output 'Error form: another IgvmAgent error. Read the error below.' }
+        else { Write-Output 'Error form: a file is still in use.' }
+        $hit.Error.Substring(0, [Math]::Min(600, $hit.Error.Length))
+    } elseif ($hits.Count -gt 0) {
+        Write-Output 'IGVM_UPDATE_FAILED_OTHER_IGVM_ERROR'
+        $hit = $hits[0]
+        Write-Output "Update: $($hit.Update) $($hit.Version), state $($hit.State)"
         $hit.Error.Substring(0, [Math]::Min(600, $hit.Error.Length))
     } elseif ($unread.Count -gt 0) {
         Write-Output 'UPDATE_STATE_UNKNOWN'
@@ -194,6 +200,7 @@ Run this on one machine. It changes nothing. It reads the last run of each faile
 | Result | Meaning | Next step |
 | --- | --- | --- |
 | `IGVM_UPDATE_FAILED_MATCH` | A failed update shows the error from this article. The lines after it name the update, the step, and the error form, and show the start of the error, including the machine and path it names. | Run [Step 2](#step-2-check-the-version-folders-on-each-machine) on every machine. |
+| `IGVM_UPDATE_FAILED_OTHER_IGVM_ERROR` | The IgvmAgent step failed, but with an error other than the two in [Symptoms](#symptoms). | Do not follow the steps in this article. [Contact Microsoft support](#when-to-contact-microsoft-support) with the error shown. |
 | `IGVM_UPDATE_FAILED_OTHER` | An update failed for another reason. | This article does not apply. See [Troubleshoot solution updates for Azure Local](https://learn.microsoft.com/azure/azure-local/update/update-troubleshooting-23h2). |
 | `IGVM_NO_FAILED_UPDATE` | No update has failed. | If you are here because Step 2 found leftover folders before an update, see [Prevention](#prevention). Otherwise this article does not apply. |
 | `UPDATE_STATE_UNKNOWN` | The solution update service did not answer, or the last run of a failed update could not be read. The line after it shows the reason. | Wait five minutes and run Step 1 again, once. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
@@ -453,7 +460,7 @@ Run this check on each machine after its restart. It changes nothing.
 
 Run this on any machine after Step 6 printed `RESTART_CONFIRMED` on every machine. It starts the action plan `DeployIgvmAgent` of the role `IgvmAgentDeployment` once for the whole cluster, from the machine that owns the cluster's core resources, and waits for it for up to 45 minutes. On the other machines it changes nothing and names the machine that runs it.
 
-It looks up the `DeployIgvmAgent` plans that the orchestrator knows about for the whole cluster, so it gives the same answer on any machine and account. If one is still running, it waits for that plan and never starts another. If one finished after this machine's last restart, it reports that plan's result instead of starting another, so running this step again is safe. It starts a new plan only when you change the line `$startNewPlan = $false` at the top of the block to `$startNewPlan = $true`, and even then only when no plan is running. Make that change only when a result below tells you to.
+It looks up the `DeployIgvmAgent` plans that the orchestrator knows about for the whole cluster, so it gives the same answer on any machine and account. If one is still running, it waits for that plan and never starts another. If one started after the failed update's last run, it reports that plan's result instead of starting another, so running this step again is safe. It starts a new plan only when you change the line `$startNewPlan = $false` at the top of the block to `$startNewPlan = $true`, and even then only when no plan is running. Make that change only when a result below tells you to.
 
 **Changes:** when it starts a plan: on every machine, installs the IgvmAgent into a version folder, configures it, and starts the `IGVmAgent` and `IGVmSystem` services, which stop briefly while it runs. When it only reports an earlier plan, nothing changes. It does not start or stop VMs, and it does not delete `C:\NugetStore` files.
 
@@ -464,7 +471,7 @@ It looks up the `DeployIgvmAgent` plans that the orchestrator knows about for th
     # Leave this at $false. Change it to $true only when a result in this article tells you to start a new plan.
     $startNewPlan = $false
     if ($PSVersionTable.PSEdition -ne 'Desktop') { Write-Output 'WINDOWS_POWERSHELL_REQUIRED'; return }
-    $pattern = 'Could not (update|install) IgvmAgent on physical node'
+    $pattern = '(?s)Could not (update|install) IgvmAgent on physical node.*(Unable to create a new version folder|Access to the path .* is denied)'
     $owner = $null
     try { $owner = "$((Get-ClusterGroup -Name 'Cluster Group' -ErrorAction Stop).OwnerNode.Name)" } catch { }
     if (-not $owner) { Write-Output 'IGVM_PLAN_NOT_STARTED'; Write-Output 'Could not read the owner of the cluster core resources.'; return }
@@ -473,20 +480,34 @@ It looks up the `DeployIgvmAgent` plans that the orchestrator knows about for th
     $finishedStates = 'Completed', 'Failed', 'Canceled', 'Cancelled'
     try {
         $client = Create-EceClusterServiceClient
-        $boot = (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime.ToUniversalTime()
+        $toUtc = { param($t) if ($t.Kind -eq [DateTimeKind]::Local) { $t.ToUniversalTime() } else { [DateTime]::SpecifyKind($t, [DateTimeKind]::Utc) } }
+        $failedAt = $null
+        try {
+            $failedUpdates = @(Get-SolutionUpdate -ErrorAction Stop 4>$null | Where-Object { "$($_.State)" -eq 'InstallationFailed' })
+            if ($failedUpdates.Count -eq 1) {
+                $failedRun = @($failedUpdates[0] | Get-SolutionUpdateRun -ErrorAction Stop 4>$null | Sort-Object -Property TimeStarted)[-1]
+                if ($failedRun -and $failedRun.TimeStarted) { $failedAt = & $toUtc ([datetime]$failedRun.TimeStarted) }
+            }
+        } catch { }
         $plans = @(Get-ActionPlanInstances -eceClient $client -ErrorAction Stop | Where-Object { "$($_.RolePath)" -match 'IgvmAgentDeployment' -and ("$($_.ActionTypeName)" -eq 'DeployIgvmAgent' -or "$($_.ActionPlanName)" -match 'DeployIgvmAgent') })
         $latest = @($plans | Sort-Object -Property StartDateTime)[-1]
         $id = $null
         if ($latest) {
-            $started = $latest.StartDateTime
-            if ($started.Kind -eq [DateTimeKind]::Local) { $started = $started.ToUniversalTime() } else { $started = [DateTime]::SpecifyKind($started, [DateTimeKind]::Utc) }
+            $started = & $toUtc ([datetime]$latest.StartDateTime)
             $latestFinished = $finishedStates -contains "$($latest.Status)"
             if (-not $latestFinished) {
                 $id = "$($latest.InstanceID)"
                 if ($startNewPlan) { Write-Output "Action plan $id is still $($latest.Status), so no new plan was started. This run reports it instead." }
-            } elseif (-not $startNewPlan -and $started -gt $boot) {
-                $id = "$($latest.InstanceID)"
-                Write-Output "Reporting action plan $id, which started after this machine's last restart. No new plan was started."
+            } elseif (-not $startNewPlan) {
+                if ($null -eq $failedAt) {
+                    Write-Output 'IGVM_PLAN_NOT_STARTED'
+                    Write-Output "Could not find exactly one failed update, so it is not known whether action plan $($latest.InstanceID) ($($latest.Status)) belongs to this fix. If you have not run this step before for this failure, change the line at the top of the block to `$startNewPlan = `$true and run it once more."
+                    return
+                }
+                if ($started -gt $failedAt) {
+                    $id = "$($latest.InstanceID)"
+                    Write-Output "Reporting action plan $id, which started after the update failed. No new plan was started."
+                }
             }
         }
         if (-not $id) {
@@ -595,7 +616,7 @@ Run this on any machine after [Verify the fix](#verify-the-fix) printed `IGVM_AG
 ```powershell
 & {
     if ($PSVersionTable.PSEdition -ne 'Desktop') { Write-Output 'WINDOWS_POWERSHELL_REQUIRED'; return }
-    $pattern = 'Could not (update|install) IgvmAgent on physical node'
+    $pattern = '(?s)Could not (update|install) IgvmAgent on physical node.*(Unable to create a new version folder|Access to the path .* is denied)'
     $owner = $null
     try { $owner = "$((Get-ClusterGroup -Name 'Cluster Group' -ErrorAction Stop).OwnerNode.Name)" } catch { }
     if (-not $owner) { Write-Output 'SOLUTION_UPDATE_NOT_RESUMED'; Write-Output 'Could not read the owner of the cluster core resources, so the update was not resumed.'; return }
