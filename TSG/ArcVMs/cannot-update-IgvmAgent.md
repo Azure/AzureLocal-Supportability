@@ -361,7 +361,7 @@ These steps follow the documented workaround for this error. Each step says how 
 
 Run this on every machine, just before you start the restarts in Step 6. It saves the current time so that Step 6 can confirm that each machine restarted afterwards.
 
-**Changes:** writes the current time (UTC) to `IgvmAgentUpdateFix\RestartStartedUtc.txt` under your local application data folder (`$env:LOCALAPPDATA`), replacing an earlier file. Nothing else changes.
+**Changes:** writes the current time (UTC) to `IgvmAgentUpdateFix\RestartStartedUtc.txt` under your local application data folder (`$env:LOCALAPPDATA`), replacing an earlier file, and removes the action plan ID and update version that Steps 7 and 8 saved in that folder during an earlier attempt, so they start fresh. Nothing else changes.
 
 ```powershell
 & {
@@ -371,6 +371,10 @@ Run this on every machine, just before you start the restarts in Step 6. It save
         $null = New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop
         $now = [DateTime]::UtcNow.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
         Set-Content -LiteralPath $file -Value $now -Encoding ASCII -ErrorAction Stop
+        foreach ($old in 'ActionPlanId.txt', 'ResumedUpdateVersion.txt') {
+            $oldFile = Join-Path $folder $old
+            if (Test-Path -LiteralPath $oldFile) { Remove-Item -LiteralPath $oldFile -ErrorAction Stop }
+        }
         Write-Output 'RESTART_START_RECORDED'
         Write-Output "Saved $now on $env:COMPUTERNAME."
     } catch {
@@ -447,7 +451,9 @@ Run this check on each machine after its restart. It changes nothing.
 
 ### Step 7: Run the IgvmAgent deployment action plan again
 
-Run this on any machine after Step 6 printed `RESTART_CONFIRMED` on every machine. It starts the action plan `DeployIgvmAgent` of the role `IgvmAgentDeployment` once for the whole cluster, from the machine that owns the cluster's core resources, and waits for it for up to 45 minutes. On the other machines it changes nothing and names the machine that runs it. If a run that this step started is still going, it waits for that run instead of starting another one.
+Run this on any machine after Step 6 printed `RESTART_CONFIRMED` on every machine. It starts the action plan `DeployIgvmAgent` of the role `IgvmAgentDeployment` once for the whole cluster, from the machine that owns the cluster's core resources, and waits for it for up to 45 minutes. On the other machines it changes nothing and names the machine that runs it.
+
+When you run this step again, it does not start another plan. It reports the result of the plan it started earlier, waiting for it if it is still running. It starts a new plan only when you change the line `$startNewPlan = $false` at the top of the block to `$startNewPlan = $true`, and only after the earlier plan has finished. Make that change only when a result below tells you to.
 
 **Changes:** on every machine, installs the IgvmAgent into a version folder, configures it, and starts the `IGVmAgent` and `IGVmSystem` services, which stop briefly while it runs. It saves the action plan ID to `IgvmAgentUpdateFix\ActionPlanId.txt` under `$env:LOCALAPPDATA`. It does not start or stop VMs, and it does not delete `C:\NugetStore` files.
 
@@ -455,24 +461,18 @@ Run this on any machine after Step 6 printed `RESTART_CONFIRMED` on every machin
 
 ```powershell
 & {
+    # Leave this at $false. Change it to $true only when a result in this article tells you to start a new plan.
+    $startNewPlan = $false
     if ($PSVersionTable.PSEdition -ne 'Desktop') { Write-Output 'WINDOWS_POWERSHELL_REQUIRED'; return }
     $pattern = 'Could not (update|install) IgvmAgent on physical node'
     $owner = $null
     try { $owner = "$((Get-ClusterGroup -Name 'Cluster Group' -ErrorAction Stop).OwnerNode.Name)" } catch { }
     if (-not $owner) { Write-Output 'IGVM_PLAN_NOT_STARTED'; Write-Output 'Could not read the owner of the cluster core resources.'; return }
     if ($owner -ne $env:COMPUTERNAME) { Write-Output 'IGVM_PLAN_RUN_ON_OTHER_MACHINE'; Write-Output "Run this step on $owner."; return }
-    $nodes = @()
-    try { $nodes = @(Get-ClusterNode -ErrorAction Stop) } catch { }
-    if ($nodes.Count -eq 0) { Write-Output 'IGVM_PLAN_NOT_STARTED'; Write-Output 'Could not read the machines of the cluster.'; return }
-    $notUp = @($nodes | Where-Object { "$($_.State)" -ne 'Up' })
-    if ($notUp.Count -gt 0) { Write-Output 'IGVM_PLAN_NOT_STARTED'; Write-Output "These machines are not Up: $(($notUp | ForEach-Object Name) -join ', ')"; return }
-    $installing = $null
-    try { $installing = @(Get-SolutionUpdate -ErrorAction Stop 4>$null | Where-Object { 'Installing', 'Preparing', 'Downloading', 'HealthChecking' -contains "$($_.State)" }) } catch { }
-    if ($null -eq $installing) { Write-Output 'IGVM_PLAN_NOT_STARTED'; Write-Output 'Could not read the solution updates, so it is not known whether an update is running.'; return }
-    if ($installing.Count -gt 0) { Write-Output 'IGVM_PLAN_NOT_STARTED'; Write-Output "An update is $($installing[0].State); wait until it stops."; return }
     if (-not (Get-Command -Name Create-EceClusterServiceClient -ErrorAction SilentlyContinue)) { Write-Output 'IGVM_PLAN_NOT_STARTED'; Write-Output 'The orchestrator commands are not available in this session.'; return }
     $folder = Join-Path $env:LOCALAPPDATA 'IgvmAgentUpdateFix'
     $idFile = Join-Path $folder 'ActionPlanId.txt'
+    $finishedStates = 'Completed', 'Failed', 'Canceled', 'Cancelled'
     try {
         $client = Create-EceClusterServiceClient
         $id = $null
@@ -486,9 +486,22 @@ Run this on any machine after Step 6 printed `RESTART_CONFIRMED` on every machin
                 Write-Output "Could not read action plan $saved that this step started earlier, so no new one was started."
                 return
             }
-            if ('Completed', 'Failed', 'Canceled', 'Cancelled' -notcontains "$($previous.Status)") { $id = $saved }
+            $previousFinished = $finishedStates -contains "$($previous.Status)"
+            if (-not $startNewPlan -or -not $previousFinished) {
+                $id = $saved
+                if ($startNewPlan) { Write-Output "Action plan $saved is still $($previous.Status), so no new plan was started. This run reports it instead." }
+            }
         }
         if (-not $id) {
+            $nodes = @()
+            try { $nodes = @(Get-ClusterNode -ErrorAction Stop) } catch { }
+            if ($nodes.Count -eq 0) { Write-Output 'IGVM_PLAN_NOT_STARTED'; Write-Output 'Could not read the machines of the cluster.'; return }
+            $notUp = @($nodes | Where-Object { "$($_.State)" -ne 'Up' })
+            if ($notUp.Count -gt 0) { Write-Output 'IGVM_PLAN_NOT_STARTED'; Write-Output "These machines are not Up: $(($notUp | ForEach-Object Name) -join ', ')"; return }
+            $installing = $null
+            try { $installing = @(Get-SolutionUpdate -ErrorAction Stop 4>$null | Where-Object { 'Installing', 'Preparing', 'Downloading', 'HealthChecking' -contains "$($_.State)" }) } catch { }
+            if ($null -eq $installing) { Write-Output 'IGVM_PLAN_NOT_STARTED'; Write-Output 'Could not read the solution updates, so it is not known whether an update is running.'; return }
+            if ($installing.Count -gt 0) { Write-Output 'IGVM_PLAN_NOT_STARTED'; Write-Output "An update is $($installing[0].State); wait until it stops."; return }
             try {
                 $null = New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop
                 Set-Content -LiteralPath $idFile -Value '' -Encoding ASCII -ErrorAction Stop
@@ -507,14 +520,14 @@ Run this on any machine after Step 6 printed `RESTART_CONFIRMED` on every machin
             try { $instance = Get-ActionPlanInstance -eceClient $client -actionPlanInstanceID $id; $readErrors = 0 }
             catch { $readErrors++ }
             if ($readErrors -ge 5) { break }
-            if ($instance -and 'Completed', 'Failed' -contains "$($instance.Status)") { break }
+            if ($instance -and $finishedStates -contains "$($instance.Status)") { break }
             Start-Sleep -Seconds 30
         }
         $status = "$($instance.Status)"
         if ($readErrors -ge 5) { Write-Output 'IGVM_PLAN_STATE_UNKNOWN' }
         elseif ($status -eq 'Completed') { Write-Output 'IGVM_PLAN_SUCCEEDED' }
         elseif ($status -eq 'Failed' -and "$($instance.ProgressAsXml)" -match $pattern) { Write-Output 'IGVM_PLAN_FAILED_SAME_ERROR' }
-        elseif ($status -eq 'Failed') { Write-Output 'IGVM_PLAN_FAILED' }
+        elseif ($finishedStates -contains $status) { Write-Output 'IGVM_PLAN_FAILED' }
         else { Write-Output 'IGVM_PLAN_STILL_RUNNING' }
         Write-Output "Action plan $id is $status."
         if ($status -eq 'Failed' -and "$($instance.ProgressAsXml)" -match '<Message>([^<]{0,600})') { Write-Output "Error: $($Matches[1])" }
@@ -530,8 +543,8 @@ Run this on any machine after Step 6 printed `RESTART_CONFIRMED` on every machin
 | `IGVM_PLAN_SUCCEEDED` | Go to [Verify the fix](#verify-the-fix). |
 | `IGVM_PLAN_RUN_ON_OTHER_MACHINE` | Nothing ran here. Run this step on the machine it names. |
 | `IGVM_PLAN_STILL_RUNNING` | The plan is still running after 45 minutes. Run this step again, once; it waits for the same plan. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
-| `IGVM_PLAN_FAILED_SAME_ERROR` | A file was still in use. Run [Step 2](#step-2-check-the-version-folders-on-each-machine) on the machine the error names, go back to Step 5 and Step 6 for that machine only, then run this step once more. If it prints this a second time, stop and [contact Microsoft support](#when-to-contact-microsoft-support). |
-| `IGVM_PLAN_FAILED` | The plan failed for another reason, shown in the `Error:` line. [Contact Microsoft support](#when-to-contact-microsoft-support). |
+| `IGVM_PLAN_FAILED_SAME_ERROR` | A file was still in use. Run [Step 2](#step-2-check-the-version-folders-on-each-machine) on the machine the error names, go back to Step 5 and Step 6 for that machine only, then change the line at the top of this block to `$startNewPlan = $true` and run it once more. If it prints this a second time, stop and [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `IGVM_PLAN_FAILED` | The plan failed or was canceled, shown in the `Action plan` and `Error:` lines. [Contact Microsoft support](#when-to-contact-microsoft-support). |
 | `IGVM_PLAN_STATE_UNKNOWN` | The state of the plan that this step started could not be read, so no new plan was started. Run this step once more; it reads the same plan instead of starting another. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `IGVM_PLAN_NOT_STARTED` | A precondition failed or the plan could not start; the next line shows why. After the restarts, Azure Local can run a "Check System Update readiness" run for about 30 minutes, and the action plan cannot start until it finishes. If the line says that an update or another action plan is running, wait 10 minutes and run this step again, up to six times. For any other reason, fix it and run this step again, once. |
 | `WINDOWS_POWERSHELL_REQUIRED` | Run it in Windows PowerShell 5.1. |
@@ -576,7 +589,7 @@ Run this on every machine. It changes nothing. It confirms that both services ru
 | Result | What to do |
 | --- | --- |
 | `IGVM_AGENT_HEALTHY` | This machine is fixed. When every machine prints this, go to [Resume the update](#resume-the-update). |
-| `IGVM_LEFTOVER_FOLDERS_REMAIN` | The services are healthy, but old version folders remain (the `Leftover folder:` lines). Do not resume the update yet. Run [Step 7](#step-7-run-the-igvmagent-deployment-action-plan-again) once more; a second run removes old folders that the first run left. If the same folder is still listed, run [Step 2](#step-2-check-the-version-folders-on-each-machine) on this machine, restart it as in Steps 5 and 6, and run Step 7 again. If it is still listed after that, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `IGVM_LEFTOVER_FOLDERS_REMAIN` | The services are healthy, but old version folders remain (the `Leftover folder:` lines). Do not resume the update yet. Run [Step 7](#step-7-run-the-igvmagent-deployment-action-plan-again) once more with the line at the top of its block changed to `$startNewPlan = $true`; a second plan removes old folders that the first one left. If the same folder is still listed, run [Step 2](#step-2-check-the-version-folders-on-each-machine) on this machine, restart it as in Steps 5 and 6, and run Step 7 again with `$startNewPlan = $true`. If it is still listed after that, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `IGVM_SERVICE_STOPPED` | The only problem is a stopped service, named in the `Problem:` lines. Run the block in [Rollback](#rollback) on this machine, then this check once more. |
 | `IGVM_AGENT_NOT_HEALTHY` | Read the `Problem:` lines and [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `IGVM_VERIFY_FAILED` | The version folders could not be listed, so the check is not complete. Run it once more. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
