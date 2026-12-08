@@ -60,7 +60,7 @@ To confirm this scenario, check for any of these:
             "Azure Stack HCI subscription: $subscription; connection status: $status; event 591 found: $([bool]$event591). Follow Mitigation Step 2."
         } elseif ($subscription -ne 'Active') {
             'SUBSCRIPTION_NOT_ACTIVE'
-            "Azure Stack HCI subscription: $subscription; connection status: $status. Follow Mitigation Step 1."
+            "Azure Stack HCI subscription: $subscription; connection status: $status. Follow Mitigation Step 1; if you already ran Step 1, follow Step 3."
         } else {
             'NOT_CONNECTED'
             "Azure Stack HCI subscription: $subscription; connection status: $status. Follow Mitigation Step 1."
@@ -91,7 +91,7 @@ Sync-AzureStackHCI
 Get-ClusterNode | ForEach-Object { Get-AzureStackHCISubscriptionStatus -ComputerName $_.Name }
 ```
 
-Then run the check in Step 4 on every machine, because the command above doesn't read the connection status. If every machine prints `SUBSCRIPTION_ACTIVE`, go to Step 5. If a machine prints `REPAIR_REGISTRATION_REQUIRED`, go to Step 2. If a machine prints `SUBSCRIPTION_NOT_ACTIVE`, go to Step 3. If a machine prints `NOT_CONNECTED`, wait a few minutes and run Step 1 again once; if it still prints `NOT_CONNECTED`, contact Microsoft Support. If a machine prints `CHECK_FAILED`, fix the error it prints and run the check again, as described in Step 4.
+Then run the check in Step 4 on every machine, because the command above doesn't read the connection status. If every machine prints `SUBSCRIPTION_ACTIVE`, go to Step 5. If a machine prints `REPAIR_REGISTRATION_REQUIRED`, go to Step 2; if it still prints it after Step 2 and Step 1, contact Microsoft Support. If a machine prints `SUBSCRIPTION_NOT_ACTIVE`, go to Step 3. If a machine prints `NOT_CONNECTED`, wait a few minutes and run Step 1 again once; if it still prints `NOT_CONNECTED`, contact Microsoft Support. If a machine prints `CHECK_FAILED`, fix the error it prints, for example by running PowerShell as an administrator, and run the check again.
 
 ## Step 2: Repair registration
 
@@ -115,7 +115,7 @@ If the subscription is enabled and the status still isn't `Active`, contact Micr
 
 ## Step 4: Verify the fix
 
-Run this on each machine. Each machine should print `SUBSCRIPTION_ACTIVE`. If a machine prints `CHECK_FAILED`, fix the error it prints and run it again. If it prints anything else, go back to the step that output names, once; if it still isn't `SUBSCRIPTION_ACTIVE`, contact Microsoft Support. This step changes nothing.
+Run this on each machine. Each machine should print `SUBSCRIPTION_ACTIVE`. If a machine prints anything else, follow the routing for that result at the end of Step 1. This step changes nothing.
 
 ```powershell
 & {
@@ -141,7 +141,7 @@ Run this on each machine. Each machine should print `SUBSCRIPTION_ACTIVE`. If a 
         "Azure Stack HCI subscription: $subscription; connection status: $status; event 591 found: $([bool]$event591). Follow Mitigation Step 2."
     } elseif ($subscription -ne 'Active') {
         'SUBSCRIPTION_NOT_ACTIVE'
-        "Azure Stack HCI subscription: $subscription; connection status: $status. Follow Mitigation Step 1."
+        "Azure Stack HCI subscription: $subscription; connection status: $status. Follow Mitigation Step 1; if you already ran Step 1, follow Step 3."
     } else {
         'NOT_CONNECTED'
         "Azure Stack HCI subscription: $subscription; connection status: $status. Follow Mitigation Step 1."

@@ -43,25 +43,42 @@ Sync-AzureStackHCI
 
 ### Step 3: Verify the extension is reinstalled
 
-Wait a few minutes, then run this on the node whose extension you deleted. It reads the extension state that the Arc agent keeps on the node. This step changes nothing.
+Wait a few minutes, then run this on the node whose extension you deleted. For each extension, it reads the state that the Arc agent keeps on the node and the status file that the extension writes for its latest enable operation, which is what the Azure portal shows. This step changes nothing.
 
 ```powershell
 & {
     $wanted = 'AzureEdgeRemoteSupport', 'AzureEdgeTelemetryAndDiagnostics', 'AzureEdgeDeviceManagement', 'AzureEdgeLifecycleManager'
     $found = @{}
-    foreach ($file in Get-ChildItem -Path 'C:\ProgramData\GuestConfig\extension_logs' -Filter 'state.json' -Recurse -ErrorAction Stop) {
-        $state = Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json
-        if ($wanted -contains $state.ExtensionName) { $found[$state.ExtensionName] = $state }
+    foreach ($folder in Get-ChildItem -LiteralPath 'C:\ProgramData\GuestConfig\extension_logs' -Directory -ErrorAction Stop) {
+        $stateFile = Join-Path $folder.FullName 'state.json'
+        if (-not (Test-Path -LiteralPath $stateFile)) { continue }
+        $state = Get-Content -LiteralPath $stateFile -Raw -ErrorAction Stop | ConvertFrom-Json
+        if ($wanted -contains $state.ExtensionName) { $found[$state.ExtensionName] = @{ State = $state; Folder = $folder.Name } }
     }
-    $notReady = @($wanted | Where-Object { -not $found.ContainsKey($_) -or $found[$_].ExtensionState -ne 'ENABLED' -or $found[$_].ErrorMsg -or $found[$_].SequenceNumberFinished -ne $found[$_].SequenceNumberStarted })
-    if ($notReady.Count -eq 0) { 'EXTENSIONS_ENABLED' } else { 'EXTENSIONS_NOT_READY' }
-    foreach ($name in $wanted) {
-        if ($found.ContainsKey($name)) { '{0}: {1} {2} {3}' -f $name, $found[$name].ExtensionState, $found[$name].ExtensionVersion, $found[$name].ErrorMsg } else { '{0}: not installed' -f $name }
+    $results = foreach ($name in $wanted) {
+        if (-not $found.ContainsKey($name)) {
+            [pscustomobject]@{ Result = 'NOT_READY'; Line = '{0}: not installed' -f $name }
+            continue
+        }
+        $state = $found[$name].State
+        $statusFile = 'C:\Packages\Plugins\{0}\{1}\status\{2}.status' -f $found[$name].Folder, $state.ExtensionVersion, $state.SequenceNumberStarted
+        if (Test-Path -LiteralPath $statusFile) {
+            try { $handler = "$((Get-Content -LiteralPath $statusFile -Raw -ErrorAction Stop | ConvertFrom-Json)[0].status.status)" } catch { $handler = 'unreadable' }
+            if (-not $handler) { $handler = 'unreadable' }
+        } else { $handler = 'missing' }
+        if ("$($state.ExtensionState)" -like 'FAILED*' -or $handler -eq 'error' -or $handler -eq 'failed') { $result = 'FAILED' }
+        elseif ("$($state.ExtensionState)" -eq 'ENABLED' -and -not $state.ErrorMsg -and $state.SequenceNumberFinished -eq $state.SequenceNumberStarted -and $handler -eq 'success') { $result = 'READY' }
+        else { $result = 'NOT_READY' }
+        [pscustomobject]@{ Result = $result; Line = ('{0}: {1} {2}, status file {3} {4}' -f $name, $state.ExtensionState, $state.ExtensionVersion, $handler, $state.ErrorMsg).TrimEnd() }
     }
+    if (@($results | Where-Object Result -eq 'FAILED').Count -gt 0) { 'EXTENSIONS_FAILED' }
+    elseif (@($results | Where-Object Result -ne 'READY').Count -gt 0) { 'EXTENSIONS_NOT_READY' }
+    else { 'EXTENSIONS_ENABLED' }
+    foreach ($row in $results) { $row.Line }
 }
 ```
 
-`EXTENSIONS_ENABLED` means all four extensions are installed and enabled on this node, with no error and no enable operation still running. If it prints `EXTENSIONS_NOT_READY`, wait a few more minutes and run it again, up to 30 minutes after Step 2. In the Azure portal, the extension should also show **Succeeded** on the node's **Extensions** page. Whatever the result, including an error from the check or a timeout, do Step 4 so the node gets its locks back.
+`EXTENSIONS_ENABLED` means all four extensions are installed and enabled on this node, and the status file of each one reports `success` for its latest enable operation. In the Azure portal, the extensions show **Succeeded** on the node's **Extensions** page. `EXTENSIONS_NOT_READY` means an extension is not installed yet, or its enable operation is still running (`transitioning`) or hasn't written its status file yet (`missing`), or its status file reports another value; wait a few more minutes and run it again, up to 30 minutes after Step 2. `EXTENSIONS_FAILED` means the reinstall of an extension failed: its status file reports `error` or `failed`, or the Arc agent reports a failed state; the line for that extension shows it, and the Azure portal shows the extension as **Failed**. If it prints `EXTENSIONS_FAILED`, or still prints `EXTENSIONS_NOT_READY` after 30 minutes, see the note at the end of this article. Whatever the result, including an error from the check or a timeout, do Step 4 so the node gets its locks back.
 
 ### Step 4: Recreate locks
 
