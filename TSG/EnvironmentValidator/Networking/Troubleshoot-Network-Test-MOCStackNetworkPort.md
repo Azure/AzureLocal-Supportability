@@ -251,7 +251,20 @@ Use the step that matches what you found in [Troubleshooting](#troubleshooting).
 
 **Changes:** Adds one outbound allow rule on your network firewall. Nothing changes on the nodes, and running workloads aren't affected.
 
-**Operator action.** The administrator of your network firewall appliance allowlists `internetbeacon.msedge.net` for outbound TCP 80 and TCP 443 from the Azure Local nodes or subnets that perform validation. Done when the tests in [After a firewall or DNS fix](#after-a-firewall-or-dns-fix) show `TcpTestSucceeded : True` for both ports on every node.
+**Operator action.** The administrator of your network firewall appliance allowlists `internetbeacon.msedge.net` for outbound TCP 80 and TCP 443 from the Azure Local nodes or subnets that perform validation. Done when the check below prints `MOCSTACK_PORTS_OPEN` on every node.
+
+```powershell
+# Read-only: test both ports to the endpoint the check uses and print one result line first
+& {
+    $r443 = Test-NetConnection -ComputerName internetbeacon.msedge.net -Port 443 -WarningAction SilentlyContinue
+    $r80 = Test-NetConnection -ComputerName internetbeacon.msedge.net -Port 80 -WarningAction SilentlyContinue
+    if ($r443.TcpTestSucceeded -and $r80.TcpTestSucceeded) {
+        'MOCSTACK_PORTS_OPEN: TCP 443 and TCP 80 to internetbeacon.msedge.net both connect from this node.'
+    } else {
+        "MOCSTACK_PORTS_BLOCKED: TCP 443 connected: $($r443.TcpTestSucceeded); TCP 80 connected: $($r80.TcpTestSucceeded)."
+    }
+}
+```
 
 **Guidance**
 
@@ -376,11 +389,19 @@ On a disconnected deployment, deployment and add-node validation skip this check
 From the node run
 
 ```powershell
-Test-NetConnection -ComputerName internetbeacon.msedge.net -Port 443
-Test-NetConnection -ComputerName internetbeacon.msedge.net -Port 80
+# Read-only: test both ports to the endpoint the check uses and print one result line first
+& {
+    $r443 = Test-NetConnection -ComputerName internetbeacon.msedge.net -Port 443 -WarningAction SilentlyContinue
+    $r80 = Test-NetConnection -ComputerName internetbeacon.msedge.net -Port 80 -WarningAction SilentlyContinue
+    if ($r443.TcpTestSucceeded -and $r80.TcpTestSucceeded) {
+        'MOCSTACK_PORTS_OPEN: TCP 443 and TCP 80 to internetbeacon.msedge.net both connect from this node.'
+    } else {
+        "MOCSTACK_PORTS_BLOCKED: TCP 443 connected: $($r443.TcpTestSucceeded); TCP 80 connected: $($r80.TcpTestSucceeded)."
+    }
+}
 ```
 
-Both should show `TcpTestSucceeded : True`. Then run the Environment Validator again, for example by retrying the deployment or add-node validation. The result for `AzStackHci_MOCStack_Network_Port` should change to `SUCCESS` for every node.
+It should print `MOCSTACK_PORTS_OPEN`. Then run the Environment Validator again, for example by retrying the deployment or add-node validation. The result for `AzStackHci_MOCStack_Network_Port` should change to `SUCCESS` for every node.
 
 To rerun only this check for the node you're signed in to, use this read-only block in an elevated PowerShell session (**Run as administrator**), because it opens a PowerShell remoting session to the node. It works only with Environment Checker 10.2509 and earlier; [When this check runs](#when-this-check-runs) shows how to see your version. Later versions skip this check and return no result. Versions 10.2510 through 10.2512 print nothing. Version 10.2601 and later print `No tests to run.`, and the rest of the block after that command doesn't run. In every version, the `finally` clause closes the remoting session.
 
@@ -396,11 +417,11 @@ finally {
 }
 ```
 
-Expected result: `Status` `SUCCESS` and an empty `Detail`. If both ports test `True` on every node but validation still reports this failure, collect the output of the tests above and the report files listed under [Where this failure appears](#where-this-failure-appears), and contact Microsoft Support.
+Expected result: `Status` `SUCCESS` and an empty `Detail`. If the test prints `MOCSTACK_PORTS_OPEN` on every node but validation still reports this failure, collect the output of the tests above and the report files listed under [Where this failure appears](#where-this-failure-appears), and contact Microsoft Support.
 
 #### After you configure a proxy server
 
-On a network that allows internet access only through a proxy server, the `Test-NetConnection` tests above still show `TcpTestSucceeded : False`, because `Test-NetConnection` connects directly and doesn't use the proxy. That result is expected, so don't open direct internet access to make it pass.
+On a network that allows internet access only through a proxy server, the `Test-NetConnection` tests above still fail (`TcpTestSucceeded : False`, or `MOCSTACK_PORTS_BLOCKED`), because `Test-NetConnection` connects directly and doesn't use the proxy. That result is expected, so don't open direct internet access to make it pass.
 
 Instead, on the node that runs the validation, confirm that the WinHTTP proxy is set. This command is read-only:
 
