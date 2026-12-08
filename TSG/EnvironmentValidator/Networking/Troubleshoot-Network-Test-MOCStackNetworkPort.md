@@ -262,7 +262,7 @@ Use the step that matches what you found in [Troubleshooting](#troubleshooting).
     $ok80 = ($null -ne $r80) -and ($r80.TcpTestSucceeded -eq $true)
     if ($ok443 -and $ok80) {
         'MOCSTACK_PORTS_OPEN: TCP 443 and TCP 80 to internetbeacon.msedge.net both connect from this node.'
-    } elseif (-not (Resolve-DnsName -Name internetbeacon.msedge.net -ErrorAction SilentlyContinue)) {
+    } elseif (@(Resolve-DnsName -Name internetbeacon.msedge.net -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress }).Count -eq 0) {
         'MOCSTACK_NAME_NOT_RESOLVED: this node cannot resolve internetbeacon.msedge.net, so neither port was tested.'
     } else {
         "MOCSTACK_PORTS_BLOCKED: TCP 443 connected: $ok443; TCP 80 connected: $ok80."
@@ -401,7 +401,7 @@ From the node run
     $ok80 = ($null -ne $r80) -and ($r80.TcpTestSucceeded -eq $true)
     if ($ok443 -and $ok80) {
         'MOCSTACK_PORTS_OPEN: TCP 443 and TCP 80 to internetbeacon.msedge.net both connect from this node.'
-    } elseif (-not (Resolve-DnsName -Name internetbeacon.msedge.net -ErrorAction SilentlyContinue)) {
+    } elseif (@(Resolve-DnsName -Name internetbeacon.msedge.net -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress }).Count -eq 0) {
         'MOCSTACK_NAME_NOT_RESOLVED: this node cannot resolve internetbeacon.msedge.net, so neither port was tested.'
     } else {
         "MOCSTACK_PORTS_BLOCKED: TCP 443 connected: $ok443; TCP 80 connected: $ok80."
