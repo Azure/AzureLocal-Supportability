@@ -148,29 +148,9 @@ Run the Event ID 17205 query above (or open the `HealthCheckResult.*.json`) and 
 - **"could not find the SBE Metadata directory"** for an installed SBE version: the SBE is
   registered as installed but its staged metadata is missing.
 
-### 2. Re-stage the correct partner SBE package
+### 2. Record the rerun start time
 
-Do not patch the staged files. Replace the **whole** SBE package with the exact one your solution
-expects from the hardware partner (OEM), staged through the same path the operation uses. Which
-path depends on the operation:
-
-- **During an update** (the SBE arrives as a solution update): re-add or re-download the SBE
-  update through the same channel you used to add it (the Azure Local update / Solution Builder
-  Extension flow), so the staged copy is replaced with the correct partner content. Then re-run
-  the readiness check with `Invoke-SolutionUpdatePrecheck`.
-- **During deployment** (the SBE comes from your deployment media / source): replace the SBE
-  content in that deployment source with the OEM-provided package, then re-run the deployment
-  validation step.
-
-In both cases, confirm the SBE version matches what the cluster expects and that the transfer
-completed (no partial extraction, no added files). If you did not stage this SBE yourself (most
-customers do not; the deployment or partner engineer, or the OEM, does), hand this off to them
-along with the `SBEContentIntegrityErrors_*.txt` report and the SBE version. For the exact
-per-solution steps, see the Solution Builder Extension guidance under **Related**.
-
-### 3. Re-run the check
-
-Right before you start the rerun, run this block on the node that will run the check, in the
+Before the package is re-staged, run this block on the node that will run the check, in the
 account you'll use for step 4. If you don't know which node will run it, run the block on every
 node. It records the start time for step 4 and prints it. The file stays in place if you sign out
 or the node restarts, so you can run step 4 from a new session.
@@ -194,6 +174,26 @@ If it prints `SBE_RERUN_START_NOT_RECORDED`, don't start the rerun yet: the file
 an older start time, and step 4 would read it. Fix the file as the message says and run the block
 again.
 
+### 3. Re-stage the correct partner SBE package and re-run the check
+
+Do not patch the staged files. Replace the **whole** SBE package with the exact one your solution
+expects from the hardware partner (OEM), staged through the same path the operation uses. Which
+path depends on the operation:
+
+- **During an update** (the SBE arrives as a solution update): re-add or re-download the SBE
+  update through the same channel you used to add it (the Azure Local update / Solution Builder
+  Extension flow), so the staged copy is replaced with the correct partner content. Then re-run
+  the readiness check with `Invoke-SolutionUpdatePrecheck`.
+- **During deployment** (the SBE comes from your deployment media / source): replace the SBE
+  content in that deployment source with the OEM-provided package, then re-run the deployment
+  validation step.
+
+In both cases, confirm the SBE version matches what the cluster expects and that the transfer
+completed (no partial extraction, no added files). If you did not stage this SBE yourself (most
+customers do not; the deployment or partner engineer, or the OEM, does), hand this off to them
+along with the `SBEContentIntegrityErrors_*.txt` report and the SBE version. For the exact
+per-solution steps, see the Solution Builder Extension guidance under **Related**.
+
 Then re-run SBE health validation and confirm the check now passes. During an update you can drive
 this with the update precheck; during deployment, re-run the deployment validation step (see
 the Azure Local deployment troubleshooting guidance under **Related**). Confirm that
@@ -203,8 +203,8 @@ of its own, and a benign skip writes **SUCCESS**.
 ### 4. Verify the fix
 
 After your step 3 rerun finishes, and before you start another one, run this read-only block on
-the node that ran the check, in the same account. If you ran the step 3 block on every node, run
-this block on every node too. It reads the start time that step 3 recorded and reads the built-in
+the node that ran the check, in the same account. If you ran the step 2 block on every node, run
+this block on every node too. It reads the start time that step 2 recorded and reads the built-in
 and partner SBE health results (Event ID 17205) written since then, so a result from an earlier
 run can't count. It lists the results that show whether the module check ran and passed, and prints
 one result line. If the start time wasn't recorded, it prints `SBE_NO_RERUN_START` and stops. If
@@ -220,7 +220,7 @@ catch {
     $rerunStart = $null
 }
 if (-not $rerunStart) {
-    "SBE_NO_RERUN_START: $startFile is missing or unreadable. Run the first block in step 3, re-run the check, and then run this block again."
+    "SBE_NO_RERUN_START: $startFile is missing or unreadable. Run the block in step 2, re-run the check, and then run this block again."
 } else {
     $xpath = "*[System[(EventID=17205) and TimeCreated[@SystemTime>='$($rerunStart.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture))']]]"
     try {
@@ -275,12 +275,12 @@ field the product keeps current; partner results have no other status field. The
 - `SBE_MORE_THAN_ONE_RUN`: more than one SBE health run, such as the scheduled daily health check,
   wrote results in the same window, and none of them failed the module, properties, or credentials
   check. A scheduled run checks the installed SBE, not the one you re-staged, so its results don't
-  show that your rerun passed. Run the step 3 block again right before your next rerun.
+  show that your rerun passed. Run the step 2 block again right before your next rerun.
 - `SBE_NO_RESULTS_YET` or `SBE_MODULE_RESULT_NOT_FOUND` while your rerun is still running: it hasn't
   written its results yet. Wait for it to finish and run the block again.
 - `SBE_NO_RESULTS_YET` after your rerun has finished: this node didn't run the check. Run this block
-  on the other nodes where you ran the step 3 block; if you ran that block only on this node, run it
-  on every node before the next rerun.
+  on the other nodes where you ran the step 2 block; if you ran the step 2 block only on this node,
+  run it on every node before the next rerun.
 - `SBE_MODULE_RESULT_NOT_FOUND` after your rerun has finished, or no node shows a result: see
   [When to escalate](#when-to-escalate).
 
