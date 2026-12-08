@@ -394,18 +394,28 @@ Run this check on each machine after its restart. It changes nothing.
         return
     }
     $started = (Get-Content -LiteralPath $file -TotalCount 1) -as [datetime]
-    $boot = (Get-CimInstance -ClassName Win32_OperatingSystem).LastBootUpTime
-    $node = Get-ClusterNode -Name $env:COMPUTERNAME -ErrorAction SilentlyContinue
+    $boot = $null
+    $node = $null
+    $repairs = $null
+    try {
+        $boot = (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
+        $node = Get-ClusterNode -Name $env:COMPUTERNAME -ErrorAction Stop
+        $repairs = @(Get-StorageJob -ErrorAction Stop | Where-Object { "$($_.JobState)" -eq 'Running' })
+    } catch {
+        Write-Output 'RESTART_STATE_UNKNOWN'
+        Write-Output "Could not read the restart, cluster, or storage state: $($_.Exception.Message)"
+        return
+    }
     if ($null -eq $started) {
         Write-Output 'RESTART_START_TIME_MISSING'
         Write-Output 'The saved time could not be read. Run Step 5 once more before the restarts.'
     } elseif ($boot -le $started) {
         Write-Output 'RESTART_NOT_DONE'
         Write-Output "$env:COMPUTERNAME has not restarted since Step 5."
-    } elseif ($node -and "$($node.State)" -ne 'Up') {
+    } elseif ($null -eq $node -or "$($node.State)" -ne 'Up') {
         Write-Output 'RESTART_DONE_NODE_NOT_UP'
         Write-Output "$env:COMPUTERNAME restarted but is $($node.State) in the cluster. Resume it with Resume-ClusterNode."
-    } elseif (@(Get-StorageJob -ErrorAction SilentlyContinue | Where-Object { "$($_.JobState)" -eq 'Running' }).Count -gt 0) {
+    } elseif ($repairs.Count -gt 0) {
         Write-Output 'STORAGE_REPAIR_RUNNING'
         Write-Output "$env:COMPUTERNAME restarted and is Up, but storage is still repairing. Wait before you restart the next machine."
     } else {
@@ -421,6 +431,7 @@ Run this check on each machine after its restart. It changes nothing.
 | `STORAGE_REPAIR_RUNNING` | Do not restart the next machine yet. Run this check every 10 minutes, up to 12 times. If storage is still repairing after two hours, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `RESTART_NOT_DONE` | This machine still needs the operator action above. |
 | `RESTART_DONE_NODE_NOT_UP` | Resume the machine, then run the check once more. If it prints this again, the machine did not rejoin the cluster; see [When to contact Microsoft support](#when-to-contact-microsoft-support). |
+| `RESTART_STATE_UNKNOWN` | The check could not read the cluster or storage state, so it cannot confirm that it is safe to continue. Do not restart the next machine. Run the check again in a few minutes, up to three times. If it still prints this, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `RESTART_START_TIME_MISSING` | Run Step 5 on this machine, then the operator action above for this machine, then this check, once. |
 
 ### Step 7: Run the IgvmAgent deployment action plan again
@@ -439,10 +450,14 @@ Run this on any machine after Step 6 printed `RESTART_CONFIRMED` on every machin
     try { $owner = "$((Get-ClusterGroup -Name 'Cluster Group' -ErrorAction Stop).OwnerNode.Name)" } catch { }
     if (-not $owner) { Write-Output 'IGVM_PLAN_NOT_STARTED'; Write-Output 'Could not read the owner of the cluster core resources.'; return }
     if ($owner -ne $env:COMPUTERNAME) { Write-Output 'IGVM_PLAN_RUN_ON_OTHER_MACHINE'; Write-Output "Run this step on $owner."; return }
-    $notUp = @(Get-ClusterNode -ErrorAction SilentlyContinue | Where-Object { "$($_.State)" -ne 'Up' })
+    $nodes = @()
+    try { $nodes = @(Get-ClusterNode -ErrorAction Stop) } catch { }
+    if ($nodes.Count -eq 0) { Write-Output 'IGVM_PLAN_NOT_STARTED'; Write-Output 'Could not read the machines of the cluster.'; return }
+    $notUp = @($nodes | Where-Object { "$($_.State)" -ne 'Up' })
     if ($notUp.Count -gt 0) { Write-Output 'IGVM_PLAN_NOT_STARTED'; Write-Output "These machines are not Up: $(($notUp | ForEach-Object Name) -join ', ')"; return }
-    $installing = @()
+    $installing = $null
     try { $installing = @(Get-SolutionUpdate -ErrorAction Stop 4>$null | Where-Object { 'Installing', 'Preparing', 'Downloading', 'HealthChecking' -contains "$($_.State)" }) } catch { }
+    if ($null -eq $installing) { Write-Output 'IGVM_PLAN_NOT_STARTED'; Write-Output 'Could not read the solution updates, so it is not known whether an update is running.'; return }
     if ($installing.Count -gt 0) { Write-Output 'IGVM_PLAN_NOT_STARTED'; Write-Output "An update is $($installing[0].State); wait until it stops."; return }
     if (-not (Get-Command -Name Create-EceClusterServiceClient -ErrorAction SilentlyContinue)) { Write-Output 'IGVM_PLAN_NOT_STARTED'; Write-Output 'The orchestrator commands are not available in this session.'; return }
     $folder = Join-Path $env:LOCALAPPDATA 'IgvmAgentUpdateFix'
@@ -454,7 +469,12 @@ Run this on any machine after Step 6 printed `RESTART_CONFIRMED` on every machin
             $saved = Get-Content -LiteralPath $idFile -TotalCount 1
             $previous = $null
             try { $previous = Get-ActionPlanInstance -eceClient $client -actionPlanInstanceID $saved } catch { }
-            if ($previous -and 'Completed', 'Failed', 'Canceled', 'Cancelled' -notcontains "$($previous.Status)") { $id = $saved }
+            if ($null -eq $previous) {
+                Write-Output 'IGVM_PLAN_STATE_UNKNOWN'
+                Write-Output "Could not read action plan $saved that this step started earlier, so no new one was started."
+                return
+            }
+            if ('Completed', 'Failed', 'Canceled', 'Cancelled' -notcontains "$($previous.Status)") { $id = $saved }
         }
         if (-not $id) {
             $id = Invoke-ActionPlanInstance -RolePath 'IgvmAgentDeployment' -ActionType 'DeployIgvmAgent' -EceClient $client
@@ -492,7 +512,7 @@ Run this on any machine after Step 6 printed `RESTART_CONFIRMED` on every machin
 | `IGVM_PLAN_STILL_RUNNING` | The plan is still running after 45 minutes. Run this step again, once; it waits for the same plan. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `IGVM_PLAN_FAILED_SAME_ERROR` | A file was still in use. Run [Step 2](#step-2-check-the-version-folders-on-each-machine) on the machine the error names, go back to Step 5 and Step 6 for that machine only, then run this step once more. If it prints this a second time, stop and [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `IGVM_PLAN_FAILED` | The plan failed for another reason, shown in the `Error:` line. [Contact Microsoft support](#when-to-contact-microsoft-support). |
-| `IGVM_PLAN_STATE_UNKNOWN` | The plan started, but its state could not be read five times in a row. Run this step once more; it reads the same plan instead of starting another. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `IGVM_PLAN_STATE_UNKNOWN` | The state of the plan that this step started could not be read, so no new plan was started. Run this step once more; it reads the same plan instead of starting another. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `IGVM_PLAN_NOT_STARTED` | A precondition failed or the plan could not start; the next line shows why. After the restarts, Azure Local can run a "Check System Update readiness" run for about 30 minutes, and the action plan cannot start until it finishes. If the line says that an update or another action plan is running, wait 10 minutes and run this step again, up to six times. For any other reason, fix it and run this step again, once. |
 | `WINDOWS_POWERSHELL_REQUIRED` | Run it in Windows PowerShell 5.1. |
 
@@ -518,7 +538,8 @@ Run this on every machine. It changes nothing. It confirms that both services ru
     $leftovers = @()
     if ($installPath) {
         $parent = Split-Path -Path $installPath.TrimEnd('\') -Parent
-        $leftovers = @(Get-ChildItem -LiteralPath $parent -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.FullName.TrimEnd('\') -ne $installPath.TrimEnd('\') })
+        try { $leftovers = @(Get-ChildItem -LiteralPath $parent -Directory -Force -ErrorAction Stop | Where-Object { $_.FullName.TrimEnd('\') -ne $installPath.TrimEnd('\') }) }
+        catch { Write-Output 'IGVM_VERIFY_FAILED'; Write-Output "Could not list the version folders in ${parent}: $($_.Exception.Message)"; return }
     }
     $stoppedOnly = $problems.Count -gt 0 -and @($problems | Where-Object { $_ -notmatch '^Service \S+ is Stopped\.$' }).Count -eq 0
     if ($problems.Count -eq 0 -and $leftovers.Count -eq 0) { Write-Output 'IGVM_AGENT_HEALTHY' }
@@ -538,6 +559,7 @@ Run this on every machine. It changes nothing. It confirms that both services ru
 | `IGVM_LEFTOVER_FOLDERS_REMAIN` | The services are healthy, but old version folders remain (the `Leftover folder:` lines). Do not resume the update yet. Run [Step 7](#step-7-run-the-igvmagent-deployment-action-plan-again) once more; a second run removes old folders that the first run left. If the same folder is still listed, run [Step 2](#step-2-check-the-version-folders-on-each-machine) on this machine, restart it as in Steps 5 and 6, and run Step 7 again. If it is still listed after that, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `IGVM_SERVICE_STOPPED` | The only problem is a stopped service, named in the `Problem:` lines. Run the block in [Rollback](#rollback) on this machine, then this check once more. |
 | `IGVM_AGENT_NOT_HEALTHY` | Read the `Problem:` lines and [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `IGVM_VERIFY_FAILED` | The version folders could not be listed, so the check is not complete. Run it once more. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `IGVM_NOT_PRESENT` | The IgvmAgent is not installed on this machine. [Contact Microsoft support](#when-to-contact-microsoft-support) if Step 2 found it earlier. |
 
 ## Resume the update
@@ -546,7 +568,7 @@ Run this on every machine. It changes nothing. It confirms that both services ru
 
 Run this on any machine after [Verify the fix](#verify-the-fix) printed `IGVM_AGENT_HEALTHY` on every machine. It resumes the update only from the machine that owns the cluster's core resources, only when exactly one update is `InstallationFailed` with the error from this article, and only when no update is running. In every other case it changes nothing.
 
-**Changes:** resumes the failed solution update from the step that failed. Nothing else changes.
+**Changes:** resumes the failed solution update from the step that failed, and saves its version to `IgvmAgentUpdateFix\ResumedUpdateVersion.txt` under `$env:LOCALAPPDATA` for Step 9. Nothing else changes.
 
 **Plan for:** the rest of the update installation, including any machine restarts that the update performs, as when you first started it.
 
@@ -556,7 +578,10 @@ Run this on any machine after [Verify the fix](#verify-the-fix) printed `IGVM_AG
     $pattern = 'Could not (update|install) IgvmAgent on physical node'
     $owner = $null
     try { $owner = "$((Get-ClusterGroup -Name 'Cluster Group' -ErrorAction Stop).OwnerNode.Name)" } catch { }
-    if ($owner -and $owner -ne $env:COMPUTERNAME) { Write-Output 'RESUME_RUN_ON_OTHER_MACHINE'; Write-Output "Run this step on $owner."; return }
+    if (-not $owner) { Write-Output 'SOLUTION_UPDATE_NOT_RESUMED'; Write-Output 'Could not read the owner of the cluster core resources, so the update was not resumed.'; return }
+    if ($owner -ne $env:COMPUTERNAME) { Write-Output 'RESUME_RUN_ON_OTHER_MACHINE'; Write-Output "Run this step on $owner."; return }
+    $folder = Join-Path $env:LOCALAPPDATA 'IgvmAgentUpdateFix'
+    $versionFile = Join-Path $folder 'ResumedUpdateVersion.txt'
     $updates = $null
     $readError = $null
     foreach ($attempt in 1..3) {
@@ -567,7 +592,12 @@ Run this on any machine after [Verify the fix](#verify-the-fix) printed `IGVM_AG
     }
     if ($null -eq $updates) { Write-Output 'UPDATE_CHECK_BUSY'; Write-Output "Could not read solution updates: $readError"; return }
     $active = @($updates | Where-Object { 'Installing', 'Preparing', 'HealthChecking', 'Downloading', 'ScanInProgress' -contains "$($_.State)" })
-    if ($active.Count -gt 0) { Write-Output 'ALREADY_IN_PROGRESS'; Write-Output "$($active[0].DisplayName) is $($active[0].State)."; return }
+    if ($active.Count -gt 0) {
+        try { $null = New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop; Set-Content -LiteralPath $versionFile -Value "$($active[0].Version)" -Encoding ASCII -ErrorAction Stop } catch { }
+        Write-Output 'ALREADY_IN_PROGRESS'
+        Write-Output "$($active[0].DisplayName) $($active[0].Version) is $($active[0].State)."
+        return
+    }
     $failed = @($updates | Where-Object { "$($_.State)" -eq 'InstallationFailed' })
     if ($failed.Count -eq 0) { Write-Output 'NO_UPDATE_TO_RESUME'; Write-Output 'No update is InstallationFailed.'; return }
     if ($failed.Count -gt 1) { Write-Output 'SOLUTION_UPDATE_NOT_RESUMED'; Write-Output 'More than one update is InstallationFailed, so none was resumed.'; return }
@@ -579,6 +609,7 @@ Run this on any machine after [Verify the fix](#verify-the-fix) printed `IGVM_AG
     if (-not $related) { Write-Output 'UPDATE_FAILED_FOR_OTHER_REASON'; Write-Output "$($failed[0].DisplayName) did not fail with the error in this article, so it was not resumed."; return }
     try {
         $run = $failed[0] | Start-SolutionUpdate -ErrorAction Stop 4>$null
+        try { $null = New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop; Set-Content -LiteralPath $versionFile -Value "$($failed[0].Version)" -Encoding ASCII -ErrorAction Stop } catch { }
         Write-Output 'SOLUTION_UPDATE_RESUMED'
         Write-Output "Resumed $($failed[0].DisplayName) $($failed[0].Version). Update run: $run"
     } catch {
@@ -601,20 +632,25 @@ Run this on any machine after [Verify the fix](#verify-the-fix) printed `IGVM_AG
 
 ### Step 9: Confirm the update passed the IgvmAgent step
 
-Run this on any machine after Step 8. It changes nothing. It watches the last run of the resumed update for up to 60 minutes and reports whether the IgvmAgent steps passed. It ignores updates that finished installing more than a day ago.
+Run this on the machine where Step 8 ran, under the same account, after Step 8 printed `SOLUTION_UPDATE_RESUMED` or `ALREADY_IN_PROGRESS`. It changes nothing. It reads the update version that Step 8 saved, watches the last run of that update only for up to 60 minutes, and reports whether its IgvmAgent steps passed.
 
 ```powershell
 & {
+    $versionFile = Join-Path $env:LOCALAPPDATA 'IgvmAgentUpdateFix\ResumedUpdateVersion.txt'
+    $target = $null
+    if (Test-Path -LiteralPath $versionFile) { $target = "$(Get-Content -LiteralPath $versionFile -TotalCount 1)".Trim() }
+    if (-not $target) {
+        Write-Output 'RESUMED_UPDATE_UNKNOWN'
+        Write-Output 'Step 8 has not saved the resumed update on this machine for this account. Run this step on the machine where Step 8 ran.'
+        return
+    }
     $result = 'IGVM_UPDATE_STEP_NOT_REACHED'
     $detail = 'The update has not reached the IgvmAgent steps yet.'
     foreach ($poll in 1..60) {
         $runs = @()
         try {
-            $current = @(Get-SolutionUpdate -ErrorAction Stop 4>$null | Where-Object { 'Installing', 'Installed', 'InstallationFailed' -contains "$($_.State)" })
-            foreach ($update in $current) {
-                $last = @($update | Get-SolutionUpdateRun -ErrorAction Stop 4>$null | Sort-Object -Property TimeStarted)[-1]
-                if ("$($update.State)" -ne 'Installed' -or ($last -and ($last.TimeStarted -as [datetime]) -gt (Get-Date).AddHours(-24))) { $runs += $last }
-            }
+            $current = @(Get-SolutionUpdate -ErrorAction Stop 4>$null | Where-Object { "$($_.Version)" -eq $target })
+            foreach ($update in $current) { $runs += @($update | Get-SolutionUpdateRun -ErrorAction Stop 4>$null | Sort-Object -Property TimeStarted)[-1] }
         } catch { $detail = "Could not read the update: $($_.Exception.Message)" }
         $igvmSteps = @()
         foreach ($run in @($runs | Where-Object { $_ -and $_.PSObject.Properties['Progress'] })) {
@@ -641,6 +677,7 @@ Run this on any machine after Step 8. It changes nothing. It watches the last ru
 | --- | --- |
 | `IGVM_UPDATE_STEP_PASSED` | The problem is fixed. Follow the rest of the update under **Updates**. |
 | `IGVM_UPDATE_STEP_NOT_REACHED` | The update did not reach the IgvmAgent steps within 60 minutes. Run this step again, up to two more times. If the update is still running but never reaches them, follow it under **Updates**. |
+| `RESUMED_UPDATE_UNKNOWN` | Nothing was checked. Run this step on the machine where Step 8 ran, under the same account. |
 | `IGVM_UPDATE_STEP_FAILED_AGAIN` | Run [Step 1](#step-1-check-the-failed-update-for-this-error). If it prints `IGVM_UPDATE_FAILED_MATCH` again after you followed Steps 5 to 8 twice, stop and [contact Microsoft support](#when-to-contact-microsoft-support). |
 
 ## Rollback
