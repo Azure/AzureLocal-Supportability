@@ -253,6 +253,11 @@ Run this on every machine. It changes nothing. It lists the version folders, fin
         Write-Output "Could not list the version folders on ${env:COMPUTERNAME}: $($_.Exception.Message)"
         return
     }
+    if ($folders.Count -eq 0) {
+        Write-Output 'IGVM_CHECK_FAILED'
+        Write-Output "No version folder was found to check on $env:COMPUTERNAME, although the IgvmAgent services or IgvmInstallationPath exist."
+        return
+    }
     $leftovers = @($folders | Where-Object { $active -notcontains $_.FullName.TrimEnd('\') })
     $numbered = @($folders | Where-Object { $_.Name -match '^_v([1-9]|10)$' })
     $processes = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath })
@@ -263,7 +268,14 @@ Run this on every machine. It changes nothing. It lists the version folders, fin
         foreach ($process in $processes) {
             if ($process.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { $locked += "$($process.ExecutablePath) is running (process ID $($process.ProcessId))." }
         }
-        foreach ($file in @(Get-ChildItem -LiteralPath $folder.FullName -File -Recurse -Force -ErrorAction SilentlyContinue)) {
+        $files = $null
+        try { $files = @(Get-ChildItem -LiteralPath $folder.FullName -File -Recurse -Force -ErrorAction Stop) }
+        catch {
+            Write-Output 'IGVM_CHECK_FAILED'
+            Write-Output "Could not list the files in $($folder.FullName): $($_.Exception.Message)"
+            return
+        }
+        foreach ($file in $files) {
             try {
                 $stream = [System.IO.FileStream]::new($file.FullName, [System.IO.FileMode]::Open, [System.Security.AccessControl.FileSystemRights]::Delete, [System.IO.FileShare]'ReadWrite, Delete', 4096, [System.IO.FileOptions]::None)
                 $stream.Dispose()
@@ -305,7 +317,7 @@ Run this on every machine. It changes nothing. It lists the version folders, fin
 | `IGVM_LEFTOVER_FOLDERS` | Leftover folders exist but nothing holds their files. | Continue with Step 3. If Step 1 printed `IGVM_UPDATE_FAILED_MATCH`, follow Steps 4 to 9. |
 | `IGVM_FOLDERS_CLEAN` | One active folder, no leftovers, and no file in use on this machine. | Run Step 2 on the other machines. The affected machine is the one that prints `IGVM_VERSION_FOLDERS_EXHAUSTED`, `IGVM_BINARY_LOCKED`, or a `Mismatch:` line. |
 | `IGVM_NOT_PRESENT` | The IgvmAgent is not installed on this machine. | This article does not apply to this machine. |
-| `IGVM_CHECK_FAILED` | The version folders could not be listed, so nothing was checked. The line after it shows why. | Run the check once more in an administrator console. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `IGVM_CHECK_FAILED` | The version folders or their files could not be listed, or no version folder was found, so the check is not complete. The line after it shows why. | Run the check once more in an administrator console. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `WINDOWS_POWERSHELL_REQUIRED` | The script ran in PowerShell 7 and did nothing. | Run it in Windows PowerShell 5.1. |
 
 A `Mismatch:` line marks the machine where the update failed with the access-denied error: the services were installed into a new folder, and `IgvmInstallationPath` still names the folder that could not be removed. After a failed update, the services are often `Stopped` or missing on every machine; the action plan in Step 7 installs and starts them again. `Not checked:` lines name files that the check could not open for another reason, such as permissions. They are not counted as in use, and the restart in Step 6 covers them too.
@@ -646,11 +658,12 @@ After it resumes the update, it reads the update again every 30 seconds for up t
     if ($null -eq $updates) { Write-Output 'UPDATE_CHECK_BUSY'; Write-Output "Could not read solution updates: $readError"; return }
     $active = @($updates | Where-Object { 'Installing', 'Preparing', 'HealthChecking', 'Downloading', 'ScanInProgress' -contains "$($_.State)" })
     if ($active.Count -gt 0) {
-        $since = [DateTime]::UtcNow
+        $since = $null
         try {
             $newest = @($active[0] | Get-SolutionUpdateRun -ErrorAction Stop 4>$null | Sort-Object -Property TimeStarted)[-1]
             if ($newest -and $newest.TimeStarted) { $since = & $toUtc ([datetime]$newest.TimeStarted) }
         } catch { }
+        if ($null -eq $since) { Write-Output 'UPDATE_CHECK_BUSY'; Write-Output "$($active[0].DisplayName) is $($active[0].State), but the start time of its run could not be read."; return }
         try {
             $null = New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop
             Set-Content -LiteralPath $versionFile -Value "$($active[0].Version)" -Encoding ASCII -ErrorAction Stop
@@ -699,7 +712,7 @@ After it resumes the update, it reads the update again every 30 seconds for up t
 | `SOLUTION_UPDATE_RESUMED` | Go to Step 9. |
 | `RESUME_RUN_ON_OTHER_MACHINE` | Nothing ran here. Run this step on the machine it names. |
 | `ALREADY_IN_PROGRESS` | An update is already running. Go to Step 9. |
-| `UPDATE_CHECK_BUSY` | The update service did not answer after three tries. Wait five minutes and run this step again, once. |
+| `UPDATE_CHECK_BUSY` | The update service did not answer, or the start time of the running update's run could not be read; the next line shows which. Wait five minutes and run this step again, once. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `UPDATE_FAILED_FOR_OTHER_REASON` | The failed update does not show this error any more. Read its error under **Updates** and see [Troubleshoot solution updates for Azure Local](https://learn.microsoft.com/azure/azure-local/update/update-troubleshooting-23h2). |
 | `RESUME_RECORD_NOT_SAVED` | The files for Step 9 could not be written, so nothing was resumed and Step 9 cannot run. Fix the reason on the next line and run this step again, once. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `NO_UPDATE_TO_RESUME` | No update is `InstallationFailed`. Check the update state under **Updates**. |
@@ -843,7 +856,7 @@ Collect logs as described in [Collect diagnostic logs for Azure Local](https://l
 ## Prevention
 
 - Before you update from release 2411, 2503, 2504, or 2505, check whether release 2506 or later is offered under **Updates**, and update to it directly when your update path allows it. This avoids the access-denied error; the folder-limit error can still occur, so also run the check in the next item.
-- Before you start such an update, run [Step 2](#step-2-check-the-version-folders-on-each-machine) on every machine. If it prints `IGVM_BINARY_LOCKED` or `IGVM_VERSION_FOLDERS_EXHAUSTED`, restart that machine first, as in Step 6.
+- Before you start such an update, run [Step 2](#step-2-check-the-version-folders-on-each-machine) on every machine. If it prints `IGVM_BINARY_LOCKED` or `IGVM_VERSION_FOLDERS_EXHAUSTED`, restart that machine first, as in Steps 5 and 6.
 
 ## Related documentation
 
