@@ -78,7 +78,7 @@ manifest), not with the cluster hardware itself.
   package, never to patch files inside it.
 - **This is safe to investigate read-only.** Reading the validator result, the event log, and
   the integrity error report changes nothing. The remediation (re-staging the SBE and
-  re-running the precheck) is a normal deployment/update action.
+  re-running the readiness check) is a normal deployment/update action.
 - **It does not restart nodes or bounce running workloads.** This is a deployment/update
   validation gate, not a runtime operation. Reading the check and re-staging the SBE content do
   not restart cluster nodes or move running VMs. On an already-deployed cluster a failure blocks
@@ -148,34 +148,7 @@ Run the Event ID 17205 query above (or open the `HealthCheckResult.*.json`) and 
 - **"could not find the SBE Metadata directory"** for an installed SBE version: the SBE is
   registered as installed but its staged metadata is missing.
 
-### 2. Record the rerun start time
-
-Before the package is re-staged, run this block on the node that will run the check, in the
-account you'll use for step 4. If the package is already re-staged and you're only running the
-check again, run it right before that rerun. If you don't know which node will run it, run the block on every
-node. It records the start time for step 4 and prints it. The file stays in place if you sign out
-or the node restarts, so you can run step 4 from a new session.
-
-**Changes:** writes one small file, `sbe-rerun-start.txt`, in your local application data folder
-(`$env:LOCALAPPDATA`). Nothing else changes.
-
-```powershell
-$startFile = Join-Path $env:LOCALAPPDATA 'sbe-rerun-start.txt'
-$rerunStart = (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
-try {
-    Set-Content -LiteralPath $startFile -Value $rerunStart -Encoding ASCII -ErrorAction Stop
-    "SBE rerun start recorded (UTC): $rerunStart"
-}
-catch {
-    "SBE_RERUN_START_NOT_RECORDED: couldn't write $startFile ($($_.Exception.Message)). Make the file writable or delete it, then run this block again before you re-stage the package or start the rerun."
-}
-```
-
-If it prints `SBE_RERUN_START_NOT_RECORDED`, don't re-stage the package or start the rerun yet: the file may still hold
-an older start time, and step 4 would read it. Fix the file as the message says and run the block
-again.
-
-### 3. Re-stage the correct partner SBE package and re-run the check
+### 2. Re-stage the correct partner SBE package
 
 Do not patch the staged files. Replace the **whole** SBE package with the exact one your solution
 expects from the hardware partner (OEM), staged through the same path the operation uses. Which
@@ -193,18 +166,60 @@ customers do not; the deployment or partner engineer, or the OEM, does), hand th
 along with the `SBEContentIntegrityErrors_*.txt` report and the SBE version. For the exact
 per-solution steps, see the Solution Builder Extension guidance under **Related**.
 
-Then re-run SBE health validation once. During an update, re-run the readiness check with
-`Invoke-SolutionUpdatePrecheck`; during deployment, re-run the deployment validation step (see
-the Azure Local deployment troubleshooting guidance under **Related**). Start only one rerun, so
-step 4 can tie the results to it. Confirm that
-`Test-SolutionExtensionModule` no longer reports **FAILURE**. A validated module writes no result
-of its own, and a benign skip writes **SUCCESS**.
+If the re-stage starts the update's preparation again (for example, a re-download), preparation
+runs the readiness checks, so that run is your rerun. In that case, run the step 3 block right
+before you start the re-stage, and don't start another rerun in step 3.
+
+### 3. Record the rerun start time and re-run the check
+
+When the re-stage is complete (if someone else did it, once they confirm it's done), run this block
+right before you start the rerun, on the node that will run the check, in the account you'll use
+for step 4. If you don't know which node will run it, run the block on every node. It records the
+start time for step 4 and prints it. The file stays in place if you sign out or the node restarts,
+so you can run step 4 from a new session.
+
+**Changes:** writes one small file, `sbe-rerun-start.txt`, in your local application data folder
+(`$env:LOCALAPPDATA`). Nothing else changes.
+
+```powershell
+$startFile = Join-Path $env:LOCALAPPDATA 'sbe-rerun-start.txt'
+$rerunStart = (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+try {
+    Set-Content -LiteralPath $startFile -Value $rerunStart -Encoding ASCII -ErrorAction Stop
+    "SBE rerun start recorded (UTC): $rerunStart"
+}
+catch {
+    "SBE_RERUN_START_NOT_RECORDED: couldn't write $startFile ($($_.Exception.Message)). Make the file writable or delete it, then run this block again before you start the rerun."
+}
+```
+
+If it prints `SBE_RERUN_START_NOT_RECORDED`, don't start the rerun yet: the file may still hold an
+older start time, and step 4 would read it. Fix the file as the message says and run the block
+again.
+
+Then re-run SBE health validation once. Start only one rerun, so step 4 can tie the results to it.
+
+- **During an update:** re-run the update's readiness check with
+  `Get-SolutionUpdate -Id <ResourceId> | Start-SolutionUpdate -PrepareOnly`, then wait until
+  `Get-SolutionUpdate -Id <ResourceId>` no longer shows `State` `HealthChecking`. `ReadyToInstall`
+  means the checks passed, and `HealthCheckFailed` means they failed. Keep `-PrepareOnly`: without
+  it, the update installs once the checks pass. After a `-PrepareOnly` run, start the update
+  install from PowerShell, not the Azure portal (see **Update via PowerShell** under **Related**).
+  In the portal, **Try again** retries the readiness checks and then resumes the update, so it
+  isn't a check-only rerun. If the re-stage started the update's preparation again, or you use
+  **Try again**, that run is the rerun: run the block above right before you start it, and don't
+  start another.
+- **During deployment:** re-run the deployment validation step (see the Azure Local deployment
+  troubleshooting guidance under **Related**).
+
+Confirm that `Test-SolutionExtensionModule` no longer reports **FAILURE**. A validated module
+writes no result of its own, and a benign skip writes **SUCCESS**.
 
 ### 4. Verify the fix
 
 After your step 3 rerun finishes, and before you start another one, run this read-only block on
-the node that ran the check, in the same account. If you ran the step 2 block on every node, run
-this block on every node too. It reads the start time that step 2 recorded and reads the built-in
+the node that ran the check, in the same account. If you ran the step 3 block on every node, run
+this block on every node too. It reads the start time that step 3 recorded and reads the built-in
 and partner SBE health results (Event ID 17205) written since then, so a result from an earlier
 run can't count. It lists the results that show whether the module check ran and passed, and prints
 one result line. If the start time wasn't recorded, it prints `SBE_NO_RERUN_START` and stops. If
@@ -220,7 +235,7 @@ catch {
     $rerunStart = $null
 }
 if (-not $rerunStart) {
-    "SBE_NO_RERUN_START: $startFile is missing or unreadable. Run the block in step 2, re-run the check, and then run this block again."
+    "SBE_NO_RERUN_START: $startFile is missing or unreadable. Run the block in step 3, re-run the check, and then run this block again."
 } else {
     $xpath = "*[System[(EventID=17205) and TimeCreated[@SystemTime>='$($rerunStart.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture))']]]"
     try {
@@ -271,16 +286,17 @@ field the product keeps current; partner results have no other status field. The
 - `SBE_MODULE_STILL_FAILING`: the module still can't be validated in at least one SBE health run
   since the start time. Go back to step 1 with the new `Detail`.
 - `SBE_MODULE_NOT_CHECKED`: `Test-SBEPropertiesValid` or `Test-SBECredentialsValid` failed, so the
-  module check didn't run. Fix that check first (see **Related**), then repeat steps 2 and 3, so the
-  start time is recorded again before the rerun.
+  module check didn't run. Fix that check first (see **Related**), then repeat step 3: run its block
+  again right before you re-run the check, and re-run it once. You don't need to re-stage the
+  package.
 - `SBE_MORE_THAN_ONE_RUN`: more than one SBE health run, such as the scheduled daily health check,
   wrote results in the same window, and none of them failed the module, properties, or credentials
   check. A scheduled run checks the installed SBE, not the one you re-staged, so its results don't
-  show that your rerun passed. Run the step 2 block again right before your next rerun.
+  show that your rerun passed. Run the step 3 block again right before your next rerun.
 - `SBE_NO_RESULTS_YET` or `SBE_MODULE_RESULT_NOT_FOUND` while your rerun is still running: it hasn't
   written its results yet. Wait for it to finish and run the block again.
 - `SBE_NO_RESULTS_YET` after your rerun has finished: this node didn't run the check. Run this block
-  on the other nodes where you ran the step 2 block; if you ran the step 2 block only on this node,
+  on the other nodes where you ran the step 3 block; if you ran the step 3 block only on this node,
   run it on every node before the next rerun.
 - `SBE_MODULE_RESULT_NOT_FOUND` after your rerun has finished, or no node shows a result: see
   [When to escalate](#when-to-escalate).
@@ -303,7 +319,7 @@ portal, the SBE health check clears from red on the next validation pass.
 - The sibling SBE health checks also fail (see **Related**), which can indicate a broader SBE
   configuration or credential problem rather than a content-integrity one.
 - A rerun finishes, but the verify block in step 4 prints `SBE_NO_RESULTS_YET` on every node, or
-  `SBE_MODULE_RESULT_NOT_FOUND`. Include the rerun's own result (the update precheck or the
+  `SBE_MODULE_RESULT_NOT_FOUND`. Include the rerun's own result (the update readiness check or the
   deployment validation step) and the output of the step 4 block from each node.
 
 ## Related
@@ -314,5 +330,8 @@ portal, the SBE health check clears from red on the next validation pass.
   `Test-SBEPropertiesValid` (partner property values match the SBE manifest; remediated with
   `Set-SolutionExtensionProperty`) and `Test-SBECredentialsValid` (SBE credentials in the secret
   store match the SBE manifest).
+- **Update via PowerShell** (re-running the update readiness check with `-PrepareOnly`, and
+  starting the install afterward):
+  https://learn.microsoft.com/azure/azure-local/update/update-via-powershell-23h2#step-4-recommended-predownload-and-check-update-readiness
 - **Solution Builder Extension** overview and partner content:
   https://learn.microsoft.com/azure/azure-local/update/solution-builder-extension
