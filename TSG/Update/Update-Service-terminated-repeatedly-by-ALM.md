@@ -319,33 +319,73 @@ Invoke-Command -ComputerName $nodes -ScriptBlock {
 
 # Verify the fix
 
-After a mitigation, start preparation again for the update you were preparing, with preparation only, so nothing is installed. The block prints the time it starts preparation, in UTC; note it. To find the update's `ResourceId`, run `Get-SolutionUpdate | Format-Table ResourceId, DisplayName, State`.
+## Step 1: Record the preparation start time
 
-**Changes:** starts preparation (download and pre-update health checks) for that one update. It doesn't install the update, and running VMs aren't affected. After preparing with `-PrepareOnly`, install this update with PowerShell, not the Azure portal: starting it from the portal after a PowerShell preparation isn't supported.
+Run this block on every machine in the cluster right before preparation starts again, in the account you'll use for step 3. It records the start time that step 3 reads, so a termination from before this preparation can't count. The file stays in place if you sign out or the machine restarts.
 
-```powershell
-"Preparation started (UTC): $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture))"
-Get-SolutionUpdate -Id '<ResourceId of the update you were preparing>' | Start-SolutionUpdate -PrepareOnly
-```
-
-While preparation runs, and again after it finishes, run this read-only block on every machine that owned the `Azure Stack HCI Update Service Cluster Group` during preparation. If you don't know which machines owned it, run the block on every machine in the cluster. A termination is logged only on the machine where the update service was running, so a machine that never ran it shows nothing.
+**Changes:** writes one small file, `usm-prep-start.txt`, in the local application data folder (`$env:LOCALAPPDATA`) of the account that runs it. Nothing else changes.
 
 ```powershell
+$startFile = Join-Path $env:LOCALAPPDATA 'usm-prep-start.txt'
+$prepStart = (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
 try {
-    $last = Get-WinEvent -LogName Application -ErrorAction Stop |
-        Where-Object { $_.ProviderName -in @("AzureStack Agent Lifecycle Agent", "ResourceGovernorAgent") -and $_.Message -match "Azure Stack HCI Update Service: Memory Error Limit Reached" } |
-        Select-Object -First 1
-    if ($last) { "Newest update service termination on $($env:COMPUTERNAME) (UTC): $($last.TimeCreated.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture))" } else { "No update service termination events found on $($env:COMPUTERNAME)." }
+    Set-Content -LiteralPath $startFile -Value $prepStart -Encoding ASCII -ErrorAction Stop
+    "USM_PREP_START_RECORDED: $prepStart (UTC)"
 }
 catch {
-    if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { "No update service termination events found on $($env:COMPUTERNAME)." } else { "EVENT_LOG_NOT_READ on $($env:COMPUTERNAME): the Application log couldn't be read, so this result says nothing about terminations. Error: $($_.Exception.Message)" }
+    "USM_PREP_START_NOT_RECORDED: couldn't write $startFile ($($_.Exception.Message)). Make the file writable or delete it, then run this block again before preparation starts."
 }
-Get-ClusterGroup "Azure Stack HCI Update Service Cluster Group" | Format-Table Name, OwnerNode, State
-Get-SolutionUpdate | Format-Table DisplayName, State
 ```
 
-Expected result: on every machine you checked, no termination events, or a newest termination that is older than the start time the preparation block printed (both times are UTC); the cluster group `Online`; and, once preparation finishes, the update's `State` is `ReadyToInstall`.
+If it prints `USM_PREP_START_NOT_RECORDED`, don't start preparation yet: the file may still hold an older start time.
 
-If any machine prints `EVENT_LOG_NOT_READ`, that machine wasn't checked: fix the cause in the error (for example, run PowerShell as an administrator) and run the block there once more. If it prints `EVENT_LOG_NOT_READ` again, contact Microsoft Support. If the newest termination on any machine is later than the start time the preparation block printed, the update service was terminated again. Try the next mitigation in order. If terminations continue after the last-resort step, contact Microsoft Support, and include the output of this block from each machine and of the detection command in [Issue Validation](#issue-validation).
+## Step 2: Prepare the update again, with preparation only
 
-If every machine was read and none shows a termination later than the start time, but once preparation ends the update's `State` isn't `ReadyToInstall`, the update service wasn't terminated during this preparation. Don't apply another mitigation from this article: for `HealthCheckFailed`, find and fix the failed health checks with the PowerShell steps in [Troubleshoot health check failures](https://learn.microsoft.com/azure/azure-local/manage/troubleshoot-health-check-failures?pivots=management-tool-powershell#viewing-health-check-or-readiness-results), not **Try again** in the Azure portal, because this update was prepared with PowerShell; for another failed state, such as `DownloadFailed` or `PreparationFailed`, find and fix the cause with [Troubleshoot solution updates](https://learn.microsoft.com/azure/azure-local/update/update-troubleshooting-23h2), but don't use its **Resume an update** steps: `Start-SolutionUpdate` without `-PrepareOnly` continues into installation, and **Try again** in the Azure portal isn't supported after a PowerShell preparation. Then prepare again with the preparation block above.
+**Stop here and confirm.** The cluster administrator confirms which update was being prepared and starts preparation again for only that update, with preparation only so nothing is installed: `Get-SolutionUpdate -Id '<ResourceId of the update you were preparing>' | Start-SolutionUpdate -PrepareOnly`. To find its `ResourceId`, run `Get-SolutionUpdate | Format-Table ResourceId, DisplayName, State`. After preparing with `-PrepareOnly`, install this update with PowerShell, not the Azure portal. Done when preparation has finished. Step 3 checks this and prints `USM_RAN_CLEAN_SINCE_START` when the update service ran through this preparation cleanly.
+
+**Changes:** starts preparation (download and pre-update health checks) for that one update. It doesn't install the update, and running VMs aren't affected.
+
+## Step 3: Verify that the update service wasn't terminated again
+
+Run this read-only block on every machine where step 1 ran, in the same account, while preparation runs and again after it finishes. A termination is logged only on the machine where the update service was running, so a machine that never ran it shows nothing. It prints one result line first.
+
+```powershell
+$startFile = Join-Path $env:LOCALAPPDATA 'usm-prep-start.txt'
+$prepStart = $null
+try {
+    $prepStart = [datetime]::Parse((Get-Content -LiteralPath $startFile -ErrorAction Stop | Select-Object -First 1), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
+}
+catch {
+    $prepStart = $null
+}
+if (-not $prepStart) {
+    "USM_NO_PREP_START: $startFile is missing or unreadable. Run the block in step 1 before preparation starts, then run this block again."
+} else {
+    $startUtc = $prepStart.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture)
+    $events = $null
+    $readError = $null
+    try {
+        $events = @(Get-WinEvent -LogName Application -FilterXPath "*[System[Provider[@Name='AzureStack Agent Lifecycle Agent' or @Name='ResourceGovernorAgent'] and TimeCreated[@SystemTime>='$startUtc']]]" -ErrorAction Stop |
+            Where-Object { $_.Message -match 'Azure Stack HCI Update Service: Memory Error Limit Reached' })
+    }
+    catch {
+        if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $events = @() } else { $readError = $_.Exception.Message }
+    }
+    if ($readError) {
+        "EVENT_LOG_NOT_READ on $($env:COMPUTERNAME): the Application log couldn't be read, so this result says nothing about terminations. Error: $readError"
+    } elseif ($events.Count -gt 0) {
+        "USM_TERMINATED_AGAIN: $($events.Count) update service termination event(s) on $($env:COMPUTERNAME) since $startUtc (UTC)."
+    } else {
+        "USM_RAN_CLEAN_SINCE_START: the update service ran cleanly on $($env:COMPUTERNAME) since $startUtc (UTC): no termination event."
+    }
+    Get-ClusterGroup "Azure Stack HCI Update Service Cluster Group" | Format-Table Name, OwnerNode, State
+    Get-SolutionUpdate | Format-Table DisplayName, State
+}
+```
+
+- `USM_RAN_CLEAN_SINCE_START` on every machine: the update service ran through this preparation cleanly. The `Azure Stack HCI Update Service Cluster Group` should be `Online`, and once preparation ends, the update's `State` should be `ReadyToInstall`.
+- `USM_TERMINATED_AGAIN` on any machine: the update service was terminated again. Try the next mitigation in order. If terminations continue after the last-resort step, contact Microsoft Support with this output from each machine and the detection command in [Issue Validation](#issue-validation).
+- `EVENT_LOG_NOT_READ`: that machine wasn't checked. Fix the cause in the error (for example, run PowerShell as an administrator) and run the block there once more. If it prints `EVENT_LOG_NOT_READ` again, contact Microsoft Support.
+- `USM_NO_PREP_START`: run step 1 before the next preparation.
+
+If every machine prints `USM_RAN_CLEAN_SINCE_START`, but once preparation ends the update's `State` isn't `ReadyToInstall`, the update service wasn't terminated during this preparation. Don't apply another mitigation from this article: for `HealthCheckFailed`, find and fix the failed health checks with the PowerShell steps in [Troubleshoot health check failures](https://learn.microsoft.com/azure/azure-local/manage/troubleshoot-health-check-failures?pivots=management-tool-powershell#viewing-health-check-or-readiness-results), not **Try again** in the Azure portal, because this update was prepared with PowerShell; for another failed state, such as `DownloadFailed` or `PreparationFailed`, find and fix the cause with [Troubleshoot solution updates](https://learn.microsoft.com/azure/azure-local/update/update-troubleshooting-23h2), but don't use its **Resume an update** steps: `Start-SolutionUpdate` without `-PrepareOnly` continues into installation, and **Try again** in the Azure portal isn't supported after a PowerShell preparation. Then run step 1 and step 2 again.
