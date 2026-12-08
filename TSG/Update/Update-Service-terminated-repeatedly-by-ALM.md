@@ -340,20 +340,18 @@ List the updates and note the `ResourceId` of the update whose preparation was f
 Get-SolutionUpdate | Format-Table ResourceId, DisplayName, State
 ```
 
-## Step 2: Record the start time and prepare the update again, with preparation only
+## Step 2: Prepare the update again, with preparation only, and note the start time
 
-**Changes:** writes one small file, `usm-prep-start.txt`, in the local application data folder (`$env:LOCALAPPDATA`) of the account that runs the block, then starts preparation (download and pre-update health checks) for that one update. It doesn't install the update, and running VMs aren't affected.
+**Changes:** starts preparation (download and pre-update health checks) for that one update. It doesn't install the update, and running VMs aren't affected.
 
-**Stop here and confirm.** The cluster administrator confirms which update was being prepared and puts its `ResourceId` from step 1 on the first line of the block below. The block records the start time and starts preparation right after it, so step 3 counts only terminations from this preparation. It uses `-PrepareOnly`, so nothing is installed; after it, install this update with PowerShell, not the Azure portal. Run the block on one machine in the cluster, in the account you'll use for step 3. Done when the administrator has put the update's `ResourceId` in the block.
+**Stop here and confirm.** The cluster administrator confirms which update was being prepared and puts its `ResourceId` from step 1 on the first line of the block below. The block takes the start time in UTC and starts preparation right after it, so step 3 counts only terminations from this preparation. It uses `-PrepareOnly`, so nothing is installed; after it, install this update with PowerShell, not the Azure portal. Run the block on one machine in the cluster. Done when the administrator has put the update's `ResourceId` in the block.
 
 ```powershell
 $updateId = '<ResourceId of the update you were preparing>'
-$startFile = Join-Path $env:LOCALAPPDATA 'usm-prep-start.txt'
 try {
     $update = @(Get-SolutionUpdate -Id $updateId -ErrorAction Stop)
     if ($update.Count -ne 1) { throw "No single update has the ResourceId $updateId. Check it against step 1." }
     $prepStart = (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
-    Set-Content -LiteralPath $startFile -Value $prepStart -Encoding ASCII -ErrorAction Stop
     $update[0] | Start-SolutionUpdate -PrepareOnly -ErrorAction Stop | Out-Null
     "USM_PREP_STARTED: preparation of $updateId started at $prepStart (UTC)."
 }
@@ -362,72 +360,54 @@ catch {
 }
 ```
 
-- `USM_PREP_STARTED`: preparation started. Wait until the update's `State` in `Get-SolutionUpdate` shows that preparation has ended: `ReadyToInstall`, or a failed state such as `HealthCheckFailed`. Then go to step 3.
+- `USM_PREP_STARTED`: preparation started. Copy the start time from this line (the text after `started at`, for example `2026-12-08T16:30:12.1234567Z`); step 3 needs it on every machine. Wait until the update's `State` in `Get-SolutionUpdate` shows that preparation has ended: `ReadyToInstall`, or a failed state such as `HealthCheckFailed`. Then go to step 3.
 - `USM_PREP_NOT_STARTED`: preparation didn't start, so don't run step 3 yet. Fix the cause in the error (for example, a `ResourceId` that doesn't match step 1) and run the block once more. If it prints `USM_PREP_NOT_STARTED` again, contact Microsoft Support.
 
-## Step 3: Verify that the update service wasn't terminated again
+## Step 3: Verify that the update service wasn't terminated again, on every machine
 
-Run this read-only block on the machine where step 2 ran, in the same account, after preparation ends. It reads the start time that step 2 recorded and checks the Application log on every machine in the cluster for terminations since then, and that each log still goes back that far, because a termination is logged only on the machine where the update service was running. You can also run it while preparation runs to see the result so far, but only a run after preparation ends covers the whole preparation. It prints one result line first, then a row for each machine, a line for the update service cluster group, and the update states. Check that the start time in the result line is the one step 2 printed.
+A termination is logged only in the Application log of the machine where the update service was running, so check every machine in the cluster. This read-only block checks only the machine it runs on: it reads that machine's Application log for terminations since the start time from step 2, and checks that the log still goes back that far. It doesn't connect to other machines, so it works in a remote session opened to the machine itself (for example, `Enter-PSSession -ComputerName <machine name>` from your management computer), at the machine's console, or over Remote Desktop. Open the session to each machine directly; don't open it from inside a remote session on another machine, because that session can't pass your credentials on to a second machine.
+
+Put the start time that step 2 printed on the first line, then run the block on each machine after preparation ends. You can also run it while preparation runs to see the result so far, but only a run after preparation ends covers the whole preparation. It prints one result line for the machine first, then the names of all machines in the cluster (so you can tell which ones are left to check), a line for the update service cluster group, and the update states.
 
 ```powershell
-$startFile = Join-Path $env:LOCALAPPDATA 'usm-prep-start.txt'
+$prepStartText = '<start time that step 2 printed, for example 2026-12-08T16:30:12.1234567Z>'
 $prepStart = $null
 try {
-    $prepStart = [datetime]::Parse((Get-Content -LiteralPath $startFile -ErrorAction Stop | Select-Object -First 1), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
+    $prepStart = [datetime]::Parse($prepStartText.Trim(), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
 }
 catch {
     $prepStart = $null
 }
-if (-not $prepStart) {
-    "USM_NO_PREP_START: $startFile is missing or unreadable. Run this block on the machine and in the account that ran step 2."
+if (-not $prepStart -or $prepStart.Kind -ne [DateTimeKind]::Utc) {
+    "USM_NO_PREP_START on $($env:COMPUTERNAME): '$prepStartText' isn't the UTC start time from step 2, so nothing was checked."
 } else {
-    $startUtc = $prepStart.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture)
-    $nodes = @()
-    $nodeError = $null
+    $startUtc = $prepStart.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture)
+    $found = $null
+    $readError = $null
     try {
-        $nodes = @(Get-ClusterNode -ErrorAction Stop | ForEach-Object { $_.Name })
+        $found = @(Get-WinEvent -LogName Application -FilterXPath "*[System[Provider[@Name='AzureStack Agent Lifecycle Agent' or @Name='ResourceGovernorAgent'] and TimeCreated[@SystemTime>='$startUtc']]]" -ErrorAction Stop |
+            Where-Object { $_.Message -match 'Azure Stack HCI Update Service: Memory Error Limit Reached' }).Count
     }
     catch {
-        $nodeError = $_.Exception.Message
+        if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $found = 0 } else { $readError = $_.Exception.Message }
     }
-    $results = @(foreach ($node in $nodes) {
-        try {
-            $check = Invoke-Command -ComputerName $node -ArgumentList $startUtc, $prepStart.ToUniversalTime().Ticks -ErrorAction Stop -ScriptBlock {
-                param($startUtc, $startTicks)
-                $start = [datetime]::new([long]$startTicks, [DateTimeKind]::Utc)
-                try {
-                    $found = @(Get-WinEvent -LogName Application -FilterXPath "*[System[Provider[@Name='AzureStack Agent Lifecycle Agent' or @Name='ResourceGovernorAgent'] and TimeCreated[@SystemTime>='$startUtc']]]" -ErrorAction Stop |
-                        Where-Object { $_.Message -match 'Azure Stack HCI Update Service: Memory Error Limit Reached' }).Count
-                }
-                catch {
-                    if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $found = 0 } else { throw }
-                }
-                $oldest = $null
-                try { $oldest = Get-WinEvent -LogName Application -Oldest -MaxEvents 1 -ErrorAction Stop } catch { $oldest = $null }
-                [pscustomobject]@{ Terminations = $found; LogCovered = [bool]($oldest -and $oldest.TimeCreated.ToUniversalTime() -le $start) }
-            }
-            if ($null -eq $check -or $null -eq $check.Terminations) { throw 'The machine returned no result.' }
-            [pscustomobject]@{ Machine = $node; Terminations = [int]$check.Terminations; LogCovered = [bool]$check.LogCovered; Error = $null }
-        }
-        catch {
-            [pscustomobject]@{ Machine = $node; Terminations = $null; LogCovered = $null; Error = $_.Exception.Message }
-        }
-    })
-    $terminated = @($results | Where-Object { $_.Terminations -gt 0 })
-    $unread = @($results | Where-Object { $_.Error })
-    $uncovered = @($results | Where-Object { -not $_.Error -and -not $_.LogCovered })
-    if ($nodes.Count -eq 0) {
-        "EVENT_LOG_NOT_READ: couldn't list the machines in the cluster, so no machine was checked. Error: $nodeError"
-    } elseif ($terminated.Count -gt 0) {
-        "USM_TERMINATED_AGAIN: the update service was terminated since $startUtc (UTC) on $(($terminated | ForEach-Object { $_.Machine }) -join ', ')."
-    } elseif ($unread.Count -gt 0) {
-        "EVENT_LOG_NOT_READ: the Application log couldn't be read on $(($unread | ForEach-Object { $_.Machine }) -join ', '), so this result says nothing about terminations there."
-    } elseif ($uncovered.Count -gt 0) {
-        "USM_LOG_NOT_COVERED: the Application log on $(($uncovered | ForEach-Object { $_.Machine }) -join ', ') doesn't go back to $startUtc (UTC). It was cleared or has rolled over, so terminations there may have been lost."
+    $oldest = $null
+    try { $oldest = Get-WinEvent -LogName Application -Oldest -MaxEvents 1 -ErrorAction Stop } catch { $oldest = $null }
+    if ($readError) {
+        "EVENT_LOG_NOT_READ on $($env:COMPUTERNAME): the Application log couldn't be read, so this result says nothing about terminations on this machine. Error: $readError"
+    } elseif ($found -gt 0) {
+        "USM_TERMINATED_AGAIN on $($env:COMPUTERNAME): $found update service termination event(s) since $startUtc (UTC)."
+    } elseif (-not ($oldest -and $oldest.TimeCreated.ToUniversalTime() -le $prepStart)) {
+        "USM_LOG_NOT_COVERED on $($env:COMPUTERNAME): the Application log doesn't go back to $startUtc (UTC). It was cleared or has rolled over, so terminations on this machine may have been lost."
     } else {
-        "USM_RAN_CLEAN_SINCE_START: no update service termination on any of the $($nodes.Count) machines since $startUtc (UTC)."
+        "USM_RAN_CLEAN_SINCE_START on $($env:COMPUTERNAME): no update service termination since $startUtc (UTC)."
     }
-    $results | Format-Table Machine, Terminations, LogCovered, Error -AutoSize -Wrap
+    try {
+        "Machines in the cluster: $((@(Get-ClusterNode -ErrorAction Stop | ForEach-Object { $_.Name })) -join ', ')"
+    }
+    catch {
+        "Machines in the cluster: couldn't be listed ($($_.Exception.Message)). Use the machine list from Failover Cluster Manager or the Azure portal."
+    }
     try {
         $group = Get-ClusterGroup -Name 'Azure Stack HCI Update Service Cluster Group' -ErrorAction Stop
         if ([string]$group.State -eq 'Online') {
@@ -443,10 +423,12 @@ if (-not $prepStart) {
 }
 ```
 
-- `USM_RAN_CLEAN_SINCE_START`, from a run after preparation ended: the update service ran through this preparation cleanly on every machine. The group line should be `USM_GROUP_ONLINE`, and the update's `State` should be `ReadyToInstall`. If the group line is `USM_GROUP_NOT_ONLINE`, run the block once more after 5 minutes; if it still isn't `USM_GROUP_ONLINE`, contact Microsoft Support with this output. `USM_GROUP_STATE_UNKNOWN` means the block couldn't read the cluster group: fix the cause in the error and run the block once more, and if it prints `USM_GROUP_STATE_UNKNOWN` again, contact Microsoft Support.
-- `USM_TERMINATED_AGAIN`: the update service was terminated again on the machines the line names. Try the next mitigation in order. If terminations continue after the last-resort step, contact Microsoft Support with this output and the output of the detection command in [Issue Validation](#issue-validation) from each machine the line names.
-- `EVENT_LOG_NOT_READ`: the machines the line names weren't checked, and the `Error` column says why. Fix the cause (for example, run PowerShell as an administrator, or bring back a machine that is down or doesn't accept remote PowerShell) and run the block once more. If it prints `EVENT_LOG_NOT_READ` again, contact Microsoft Support.
-- `USM_LOG_NOT_COVERED`: no termination was found, but the Application log on the machines the line names no longer goes back to the start time, so those machines can't be confirmed clean. Run step 2 and step 3 again, once, and run step 3 as soon as preparation ends. If it prints `USM_LOG_NOT_COVERED` again, contact Microsoft Support with this output.
-- `USM_NO_PREP_START`: no start time was found, so nothing was checked. Run the block on the machine and in the account that ran step 2; if step 2 hasn't printed `USM_PREP_STARTED`, run step 2 first.
+Check the result line on every machine the `Machines in the cluster` line names. Each run checks only its own machine, so a clean result on one machine says nothing about another:
 
-If the check prints `USM_RAN_CLEAN_SINCE_START`, but once preparation ends the update's `State` isn't `ReadyToInstall`, the update service wasn't terminated during this preparation. Don't apply another mitigation from this article: for `HealthCheckFailed`, find and fix the failed health checks with the PowerShell steps in [Troubleshoot health check failures](https://learn.microsoft.com/azure/azure-local/manage/troubleshoot-health-check-failures?pivots=management-tool-powershell#viewing-health-check-or-readiness-results), not **Try again** in the Azure portal, because this update was prepared with PowerShell; for another failed state, such as `DownloadFailed` or `PreparationFailed`, find and fix the cause with [Troubleshoot solution updates](https://learn.microsoft.com/azure/azure-local/update/update-troubleshooting-23h2), but don't use its **Resume an update** steps: `Start-SolutionUpdate` without `-PrepareOnly` continues into installation, and **Try again** in the Azure portal isn't supported after a PowerShell preparation. Then run step 2 and step 3 again, once. If the update still doesn't reach `ReadyToInstall`, contact Microsoft Support.
+- `USM_RAN_CLEAN_SINCE_START` on every machine, from runs after preparation ended: the update service ran through this preparation cleanly. The group line should be `USM_GROUP_ONLINE`, and the update's `State` should be `ReadyToInstall`. If the group line is `USM_GROUP_NOT_ONLINE`, run the block once more after 5 minutes; if it still isn't `USM_GROUP_ONLINE`, contact Microsoft Support with this output. `USM_GROUP_STATE_UNKNOWN` means the block couldn't read the cluster group: fix the cause in the error and run the block once more, and if it prints `USM_GROUP_STATE_UNKNOWN` again, contact Microsoft Support.
+- `USM_TERMINATED_AGAIN` on any machine: the update service was terminated again on that machine. Try the next mitigation in order. If terminations continue after the last-resort step, contact Microsoft Support with this output and the output of the detection command in [Issue Validation](#issue-validation) from each machine that printed it.
+- `EVENT_LOG_NOT_READ`: this machine's Application log couldn't be read, and the line says why. Fix the cause (for example, run PowerShell as an administrator) and run the block once more on that machine. If the error is `Access is denied` and you ran the block through a session opened from another remote session, open the session to this machine directly instead. If it prints `EVENT_LOG_NOT_READ` again, contact Microsoft Support.
+- `USM_LOG_NOT_COVERED`: no termination was found, but this machine's Application log no longer goes back to the start time, so this machine can't be confirmed clean. Run step 2 and step 3 again, once, and run step 3 on every machine as soon as preparation ends. If it prints `USM_LOG_NOT_COVERED` again, contact Microsoft Support with this output.
+- `USM_NO_PREP_START`: the first line doesn't hold the start time from step 2, so nothing was checked. Put the time from the `USM_PREP_STARTED` line on the first line, ending in `Z`, and run the block once more; if step 2 hasn't printed `USM_PREP_STARTED`, run step 2 first.
+
+If the check prints `USM_RAN_CLEAN_SINCE_START` on every machine, but once preparation ends the update's `State` isn't `ReadyToInstall`, the update service wasn't terminated during this preparation. Don't apply another mitigation from this article: for `HealthCheckFailed`, find and fix the failed health checks with the PowerShell steps in [Troubleshoot health check failures](https://learn.microsoft.com/azure/azure-local/manage/troubleshoot-health-check-failures?pivots=management-tool-powershell#viewing-health-check-or-readiness-results), not **Try again** in the Azure portal, because this update was prepared with PowerShell; for another failed state, such as `DownloadFailed` or `PreparationFailed`, find and fix the cause with [Troubleshoot solution updates](https://learn.microsoft.com/azure/azure-local/update/update-troubleshooting-23h2), but don't use its **Resume an update** steps: `Start-SolutionUpdate` without `-PrepareOnly` continues into installation, and **Try again** in the Azure portal isn't supported after a PowerShell preparation. Then run step 2 and step 3 again, once. If the update still doesn't reach `ReadyToInstall`, contact Microsoft Support.
