@@ -130,7 +130,7 @@ Run this on one machine. It changes nothing. It reads the last run of each faile
         return
     }
     $prefix = 'Could not (update|install) IgvmAgent on physical node'
-    $pattern = '(?s)Could not (update|install) IgvmAgent on physical node.*(Unable to create a new version folder|Access to the path .* is denied)'
+    $pattern = 'Could not (update|install) IgvmAgent on physical node\s+Exception:\s*(Unable to create a new version folder|Cannot remove item [^"<]*?Access to the path [^"<]*? is denied)'
     $updates = $null
     $readError = $null
     foreach ($attempt in 1..3) {
@@ -471,7 +471,7 @@ It looks up the `DeployIgvmAgent` plans that the orchestrator knows about for th
     # Leave this at $false. Change it to $true only when a result in this article tells you to start a new plan.
     $startNewPlan = $false
     if ($PSVersionTable.PSEdition -ne 'Desktop') { Write-Output 'WINDOWS_POWERSHELL_REQUIRED'; return }
-    $pattern = '(?s)Could not (update|install) IgvmAgent on physical node.*(Unable to create a new version folder|Access to the path .* is denied)'
+    $pattern = 'Could not (update|install) IgvmAgent on physical node\s+Exception:\s*(Unable to create a new version folder|Cannot remove item [^"<]*?Access to the path [^"<]*? is denied)'
     $owner = $null
     try { $owner = "$((Get-ClusterGroup -Name 'Cluster Group' -ErrorAction Stop).OwnerNode.Name)" } catch { }
     if (-not $owner) { Write-Output 'IGVM_PLAN_NOT_STARTED'; Write-Output 'Could not read the owner of the cluster core resources.'; return }
@@ -573,8 +573,10 @@ Run this on every machine. It changes nothing. It confirms that both services ru
     foreach ($name in 'IGVmAgent', 'IGVmSystem') {
         $service = @($services | Where-Object { $_.Name -eq $name })
         if ($service.Count -eq 0) { $problems += "Service $name is missing." }
-        elseif ("$($service[0].State)" -ne 'Running') { $problems += "Service $name is $($service[0].State)." }
-        elseif ($installPath -and "$($service[0].PathName)".IndexOf($installPath.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) -lt 0) { $problems += "Service $name runs $($service[0].PathName), outside $installPath." }
+        else {
+            if ("$($service[0].State)" -ne 'Running') { $problems += "Service $name is $($service[0].State)." }
+            if ($installPath -and "$($service[0].PathName)".IndexOf($installPath.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) -lt 0) { $problems += "Service $name runs $($service[0].PathName), outside $installPath." }
+        }
     }
     $leftovers = @()
     if ($installPath) {
@@ -616,7 +618,7 @@ Run this on any machine after [Verify the fix](#verify-the-fix) printed `IGVM_AG
 ```powershell
 & {
     if ($PSVersionTable.PSEdition -ne 'Desktop') { Write-Output 'WINDOWS_POWERSHELL_REQUIRED'; return }
-    $pattern = '(?s)Could not (update|install) IgvmAgent on physical node.*(Unable to create a new version folder|Access to the path .* is denied)'
+    $pattern = 'Could not (update|install) IgvmAgent on physical node\s+Exception:\s*(Unable to create a new version folder|Cannot remove item [^"<]*?Access to the path [^"<]*? is denied)'
     $owner = $null
     try { $owner = "$((Get-ClusterGroup -Name 'Cluster Group' -ErrorAction Stop).OwnerNode.Name)" } catch { }
     if (-not $owner) { Write-Output 'SOLUTION_UPDATE_NOT_RESUMED'; Write-Output 'Could not read the owner of the cluster core resources, so the update was not resumed.'; return }
