@@ -79,67 +79,69 @@ There is a bug found in 2509 which is a memory leak in a serializer used by the 
 ## Remove health check result files for installed updates
 Health check result files are stored in the `C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\Updates\HealthCheck` directory on the infrastructure volume. Within that directory, there will be a subdirectory named `System` and additional subdirectories containing the names of installed updates like (for example) `Solution11.2508.1001.51` or `SBE4.1.2508.1`. Directories that correspond to updates that are already installed can be cleaned up.
 
-The following command can be used to clean up all the directories. Save this script on one of the cluster nodes and run.
+The following command can be used to clean up all the directories. Save this script on one of the cluster nodes and run it, or paste the whole block into a PowerShell session at once: it runs as one unit and stops at the first error.
 
 The script uses the default infrastructure volume path. Before you run it, check that `Test-Path "C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\Updates\HealthCheck"` returns `True`. If it returns `False`, don't edit the path; contact Microsoft Support.
 
 ```powershell
-$ErrorActionPreference = "Stop"
+& {
+    $ErrorActionPreference = "Stop"
 
-Write-Host "Checking for installed updates."
-$installedUpdates = Get-SolutionUpdate | where State -eq Installed
-$resourceIds = @( $installedUpdates | % { $_.ResourceId.Split('/')[-1] } )
-Write-Host "Found $($installedUpdates.Count) installed updates: $($resourceIds -join ", ")"
+    Write-Host "Checking for installed updates."
+    $installedUpdates = Get-SolutionUpdate | where State -eq Installed
+    $resourceIds = @( $installedUpdates | % { $_.ResourceId.Split('/')[-1] } )
+    Write-Host "Found $($installedUpdates.Count) installed updates: $($resourceIds -join ", ")"
 
-$removedHC = $false
+    $removedHC = $false
 
-if ($resourceIds.Count -gt 0)
-{
-    foreach ($resourceId in $resourceIds)
+    if ($resourceIds.Count -gt 0)
     {
-        $healthCheckPath = Join-Path "C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\Updates\HealthCheck" $resourceId
-        if (Test-Path $healthCheckPath)
+        foreach ($resourceId in $resourceIds)
         {
-            Write-Host "Removing health check directory for $resourceId"
+            $healthCheckPath = Join-Path "C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\Updates\HealthCheck" $resourceId
+            if (Test-Path $healthCheckPath)
+            {
+                Write-Host "Removing health check directory for $resourceId"
+                $removedHC = $true
+                Remove-Item -Path $healthCheckPath -Recurse -Force -Verbose
+            }
+            else
+            {
+                Write-Host "No health check found for $resourceId at $healthCheckPath"
+            }
+        }
+    }
+
+    $systemHealthPath = Join-Path "C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\Updates\HealthCheck" "System"
+    if (Test-Path $systemHealthPath)
+    {
+        $oldSystemChecks = Get-ChildItem $systemHealthPath | sort LastWriteTime | select -SkipLast 10
+        if ($oldSystemChecks)
+        {
+            Write-Host "Removing $($oldSystemChecks.Count) old system health check results."
             $removedHC = $true
-            Remove-Item -Path $healthCheckPath -Recurse -Force -Verbose
+            $oldSystemChecks | Remove-Item -Force -Verbose
         }
         else
         {
-            Write-Host "No health check found for $resourceId at $healthCheckPath"
+            Write-Host "No stale health checks found at $systemHealthPath"
         }
     }
-}
 
-$systemHealthPath = Join-Path "C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\Updates\HealthCheck" "System"
-if (Test-Path $systemHealthPath)
-{
-    $oldSystemChecks = Get-ChildItem $systemHealthPath | sort LastWriteTime | select -SkipLast 10
-    if ($oldSystemChecks)
+    if ($removedHC)
     {
-        Write-Host "Removing $($oldSystemChecks.Count) old system health check results."
-        $removedHC = $true
-        $oldSystemChecks | Remove-Item -Force -Verbose
-    }
-    else
-    {
-        Write-Host "No stale health checks found at $systemHealthPath"
-    }
-}
-
-if ($removedHC)
-{
-    Write-Host "Some health checks were removed, so clearing update service cache."
-    $clientCert = ls Cert:\LocalMachine\My\ | ? Subject -match "URP" | sort NotAfter | select -last 1
-    $updateEndpoint = "https://$(Get-ClusterGroup "Azure Stack HCI Update Service Cluster Group" | % OwnerNode | % Name).$($env:USERDNSDOMAIN):4900"
-    $clearCacheResult = Invoke-WebRequest -Certificate $clientCert -UseBasicParsing -Uri "$updateEndpoint/caches/Update" -Method "Delete"
-    if ([int]::TryParse($clearCacheResult.Content, [ref]$null))
-    {
-        Write-Host "Removed $($clearCacheResult.Content) updates from the cache."
-    }
-    else
-    {
-        Write-Host "Result from clearing the cache: $($clearCacheResult | Out-String)"
+        Write-Host "Some health checks were removed, so clearing update service cache."
+        $clientCert = ls Cert:\LocalMachine\My\ | ? Subject -match "URP" | sort NotAfter | select -last 1
+        $updateEndpoint = "https://$(Get-ClusterGroup "Azure Stack HCI Update Service Cluster Group" | % OwnerNode | % Name).$($env:USERDNSDOMAIN):4900"
+        $clearCacheResult = Invoke-WebRequest -Certificate $clientCert -UseBasicParsing -Uri "$updateEndpoint/caches/Update" -Method "Delete"
+        if ([int]::TryParse($clearCacheResult.Content, [ref]$null))
+        {
+            Write-Host "Removed $($clearCacheResult.Content) updates from the cache."
+        }
+        else
+        {
+            Write-Host "Result from clearing the cache: $($clearCacheResult | Out-String)"
+        }
     }
 }
 ```
