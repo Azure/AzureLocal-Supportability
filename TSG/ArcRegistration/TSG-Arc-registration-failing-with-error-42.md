@@ -58,9 +58,10 @@ This error alone does not establish an outage on existing nodes.
    2, or use device code sign-in (option 2). With another machine's managed
    identity, the subscription owner checks its role first and, if step 1 creates
    an assignment, removes it after the retry.
-4. Run the checkpoint block at the start of section 3's resolution, retry the
-   initialization with the token (section 3, step 3), then clear the token and
-   sign out (step 4).
+4. Run the block under
+   [Save a checkpoint before you retry](#save-a-checkpoint-before-you-retry),
+   retry the initialization with the token (section 3, step 3), then clear the
+   token and sign out (step 4).
 5. Run the check at the end of section 3. You're done when it prints
    `ARC42_REGISTRATION_CONNECTED`.
 
@@ -199,8 +200,8 @@ Then follow the row for the status that the newest attempt shows:
 | --- | --- | --- |
 | `status code 401` | [Section 1](#1-azaccounts-version-on-the-system-is-incorrect) (module check), then [sections 2 and 3](#3-arm-access-token-is-passed-incorrectly): mint a new plain-text token and retry | The node administrator, with a token from an identity that holds the required roles |
 | `httpStatusCode:403`, the code `RequestDisallowedByPolicy`, or a quota error code such as `QuotaExceeded` | [Section 4](#4-permissions-policy-or-quota-http-403-or-a-policy-or-quota-error). The fix is the permission, policy, or quota; do not change modules or the token's source or format to work around it. After the fix, the retry still needs a valid token: if it was cleared or has 10 minutes or less left, repeat the sign-in and token steps in section 3 first | The subscription owner makes any role, provider, or policy change |
-| `429` (too many requests) | Azure Resource Manager throttled the request ([throttling](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/request-limits-and-throttling)). Wait for the `Retry-After` interval if the log shows one, otherwise a few minutes, then retry the initialization. Do not change modules, roles, or policies to fix the throttling. A retry with a token (section 3, option 1) is a new attempt: repeat [option 1](#3-arm-access-token-is-passed-incorrectly), steps 1 to 3, before it to get a fresh token and, if that option needs it, the temporary role assignment again, and clean up again afterward as in step 4. A device code retry (option 2) needs only a new sign-in. | The node administrator |
-| A 5xx status, such as 500, 502, 503, or 504 | A transient service failure. Retry the initialization later and check [Azure Service Health](https://learn.microsoft.com/en-us/azure/service-health/overview) for the region. Do not change modules, roles, or policies to fix the service failure. A retry with a token (section 3, option 1) is a new attempt: repeat [option 1](#3-arm-access-token-is-passed-incorrectly), steps 1 to 3, before it to get a fresh token and, if that option needs it, the temporary role assignment again, and clean up again afterward as in step 4. A device code retry (option 2) needs only a new sign-in. If it persists, [contact Microsoft support](#when-to-contact-microsoft-support) | The node administrator; Microsoft support if it persists |
+| `429` (too many requests) | Azure Resource Manager throttled the request ([throttling](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/request-limits-and-throttling)). Wait for the `Retry-After` interval if the log shows one, otherwise a few minutes, then save a checkpoint as in [Save a checkpoint before you retry](#save-a-checkpoint-before-you-retry) and retry the initialization. Do not change modules, roles, or policies to fix the throttling. A retry with a token (section 3, option 1) is a new attempt: repeat [option 1](#3-arm-access-token-is-passed-incorrectly), steps 1 to 3, before it to get a fresh token and, if that option needs it, the temporary role assignment again, and clean up again afterward as in step 4. A device code retry (option 2) needs only a new sign-in. | The node administrator |
+| A 5xx status, such as 500, 502, 503, or 504 | A transient service failure. Retry the initialization later, after saving a checkpoint as in [Save a checkpoint before you retry](#save-a-checkpoint-before-you-retry), and check [Azure Service Health](https://learn.microsoft.com/en-us/azure/service-health/overview) for the region. Do not change modules, roles, or policies to fix the service failure. A retry with a token (section 3, option 1) is a new attempt: repeat [option 1](#3-arm-access-token-is-passed-incorrectly), steps 1 to 3, before it to get a fresh token and, if that option needs it, the temporary role assignment again, and clean up again afterward as in step 4. A device code retry (option 2) needs only a new sign-in. If it persists, [contact Microsoft support](#when-to-contact-microsoft-support) | The node administrator; Microsoft support if it persists |
 | Another 4xx status | Read the error code on the same line. If it does not name an authorization, policy, or quota error, [contact Microsoft support](#when-to-contact-microsoft-support) | Microsoft support |
 | The section 1 block prints `UNKNOWN-STOP` | [Contact Microsoft support](#when-to-contact-microsoft-support) | Microsoft support |
 | A different exit code, such as 26 (network error) | Not this article. Use the [agent exit codes](https://learn.microsoft.com/en-us/azure/azure-arc/servers/troubleshoot-agent-onboard#agent-exit-codes) and [network requirements](https://learn.microsoft.com/en-us/azure/azure-arc/servers/network-requirements), which list the outbound HTTPS endpoints that the agent needs | Depends on the code; for 26, the network administrator |
@@ -1149,7 +1150,8 @@ node's registration configuration, and, when an update is required, install it
 and restart the node.
 
 **Operator action.** The node administrator retries the initialization with
-option 1 or option 2 above, after saving the checkpoint; for option 2, the
+option 1 or option 2 above, after saving the checkpoint as in
+[Save a checkpoint before you retry](#save-a-checkpoint-before-you-retry); for option 2, the
 administrator completes the device code sign-in in a browser, for example on a
 separate workstation. Then run the check below in an elevated Windows PowerShell
 5.1 session on the node being registered, as the account that saved the
@@ -1344,13 +1346,16 @@ shared by several assignments. If the message is not available, review each
 assignment whose enforcement is `Default` for a deny on
 `Microsoft.HybridCompute/machines` or on the resource group's location.
 
-After the subscription owner fixes the cause, retry your original initialization
-command. With a token (section 3, option 1), the retry needs a valid one: if
+After the subscription owner fixes the cause, save a checkpoint as in
+[Save a checkpoint before you retry](#save-a-checkpoint-before-you-retry), then
+retry your original initialization command. With a token (section 3, option 1), the retry needs a valid one: if
 step 4 already cleared the earlier token, or it has 10 minutes or less left,
 repeat section 3, steps 1 and 2 in a new session to sign in and mint a fresh
 token, pass it as in step 3, and clean up again with step 4 after the retry. Mint
 it from the identity whose access was checked and fixed above. With device code (option 2),
-the retry prompts for the sign-in again.
+the retry prompts for the sign-in again. After the retry, run the check at the
+end of section 3; it prints `ARC42_REGISTRATION_CONNECTED` when the retry
+connected the machine.
 
 **Changes:** Retrying initialization can create Azure resources, change the
 node's registration configuration, and, when an update is required, install it
@@ -1391,6 +1396,7 @@ with Microsoft support. Also include:
 
 | Date | Summary |
 | --- | --- |
+| 2026-12-08 | Section 3's Resolution now has two sub-headings, **Save a checkpoint before you retry** and **Retry the initialization**, so the checkpoint block is its own step before the retry instead of a paragraph that was easy to skip. The most common case, the 429 and 5xx rows, the operator action before the check, and the retry in section 4 now link to that step, and section 4 ends its retry with the check at the end of section 3. |
 | 2026-12-03 | A new read-only check under **Which section to follow** reads only the newest connection attempt in `azcmagent.log`, so an older error 42 that a later attempt fixed no longer reads as the current problem. Section 3 now ends with a read-only check after the retry, which prints `ARC42_REGISTRATION_CONNECTED` when the retry's connect attempt connected the machine; a checkpoint block saved right before the retry lets the check ignore every command already in the agent log, and the check reports a disconnect only when the agent logged that it succeeded. The checkpoint time is written in one fixed form whatever the regional format, and the checkpoint file is kept in `%LOCALAPPDATA%`, so it survives a Remote Desktop sign-out and a restart. "Where this failure appears" is now a table of the eight places an administrator might look, with the Windows event logs, cluster logs, and Failover Cluster Manager marked not evident and the two Windows Admin Center entries marked not characterized. |
 | 2026-11-25 | Every Azure PowerShell sign-in in section 3 now runs `Disable-AzContextAutosave -Scope Process` first. `-Scope Process` alone does not stop Azure PowerShell from saving a client secret in `keystore.cache` or device code tokens in the shared token cache, and `Disconnect-AzAccount -Scope Process` does not remove them; section 3 now says so, names those locations, notes that a device code sign-in sets `EnableLoginByWam` to `false` for the user, and step 4 explains what to do if a sign-in ran without the command. The `AZURE_CONFIG_DIR` line now uses the system temporary folder, so it also works in PowerShell 7 on Linux and macOS, where `$env:TEMP` is not set. |
 | 2026-11-24 | The section 1 module block and its rollback now install from the repository in `$Repository`, which defaults to the PowerShell Gallery and can name an approved internal repository. Before it changes anything, the module block confirms that the repository is registered and has 4.0.2, when it must be installed, and every version it would remove, so the rollback can restore them; otherwise it stops with `No changes were made`. The rollback confirms the exact version with `Find-Module` and stops with `Nothing was installed` if it is missing. Section 1 lists the PowerShell Gallery download hosts that must be reachable. Section 3 adds a client secret sign-in that prompts with `Get-Credential` instead of placing the secret in script text, and step 4 states what each sign-out removes, clears `$credential`, deletes a certificate file copied only for this procedure, and keeps Azure CLI telemetry from recreating the procedure's profile folder. |
