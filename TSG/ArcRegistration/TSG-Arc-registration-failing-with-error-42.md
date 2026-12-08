@@ -525,6 +525,8 @@ The initialization command accepts that sign-in in one of two ways
 With either option, retrying initialization can install an update on the node and
 restart it.
 
+#### Save a checkpoint before you retry
+
 **Before you retry, save a checkpoint.** The check after the retry (at the end
 of this section) must tell the retry's attempt apart from older attempts in the
 agent log. Right before you retry with either option, run this block in an
@@ -559,6 +561,8 @@ replaces an earlier one. It changes nothing else. The file stays through the
 cleanup in step 4, a Remote Desktop sign-out, and a restart, so the check can
 still read it when that account signs in again; delete it after the check if you
 want to.
+
+#### Retry the initialization
 
 **Automation boundary.** A script or an on-box assistant can classify the failed attempt from `azcmagent.log`
 (401 here, 403 or a policy or quota error in [cause 4](#4-permissions-policy-or-quota-http-403-or-a-policy-or-quota-error), 429 or 5xx to retry later),
