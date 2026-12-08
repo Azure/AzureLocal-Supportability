@@ -107,7 +107,7 @@ Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath '*[System[(Event
     ForEach-Object { $_.Message | ConvertFrom-Json } |
     Where-Object { $_.Name -like '*Test-SolutionExtensionModule*' } |
     Select-Object -First 1 Name,
-        @{n='Status';e={switch ("$($_.Status)") { '0' { 'SUCCESS' } '1' { 'FAILURE' } '2' { 'ERROR' } default { "$($_.AdditionalData.Status)" } }}},
+        @{n='Status';e={$r = $_; switch ("$($r.Status)") { '0' { 'SUCCESS' } '1' { 'FAILURE' } '2' { 'ERROR' } default { if ($r.AdditionalData.Status) { "$($r.AdditionalData.Status)" } else { "$($r.Status)" } } }}},
         @{n='Detail';e={$_.AdditionalData.Detail}}
 ```
 
@@ -183,11 +183,9 @@ path depends on the operation:
 
 - **During an update** (the SBE arrives as a solution update): re-add or re-download the SBE
   update through the same channel you used to add it (the Azure Local update / Solution Builder
-  Extension flow), so the staged copy is replaced with the correct partner content. Then re-run
-  the readiness check with `Invoke-SolutionUpdatePrecheck`.
+  Extension flow), so the staged copy is replaced with the correct partner content.
 - **During deployment** (the SBE comes from your deployment media / source): replace the SBE
-  content in that deployment source with the OEM-provided package, then re-run the deployment
-  validation step.
+  content in that deployment source with the OEM-provided package.
 
 In both cases, confirm the SBE version matches what the cluster expects and that the transfer
 completed (no partial extraction, no added files). If you did not stage this SBE yourself (most
@@ -195,9 +193,10 @@ customers do not; the deployment or partner engineer, or the OEM, does), hand th
 along with the `SBEContentIntegrityErrors_*.txt` report and the SBE version. For the exact
 per-solution steps, see the Solution Builder Extension guidance under **Related**.
 
-Then re-run SBE health validation and confirm the check now passes. During an update you can drive
-this with the update precheck; during deployment, re-run the deployment validation step (see
-the Azure Local deployment troubleshooting guidance under **Related**). Confirm that
+Then re-run SBE health validation once. During an update, re-run the readiness check with
+`Invoke-SolutionUpdatePrecheck`; during deployment, re-run the deployment validation step (see
+the Azure Local deployment troubleshooting guidance under **Related**). Start only one rerun, so
+step 4 can tie the results to it. Confirm that
 `Test-SolutionExtensionModule` no longer reports **FAILURE**. A validated module writes no result
 of its own, and a benign skip writes **SUCCESS**.
 
