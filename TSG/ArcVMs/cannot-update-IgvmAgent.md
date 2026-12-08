@@ -197,15 +197,26 @@ Run this on one machine. It changes nothing. It reads the last run of each faile
 
 ### Step 2: Check the version folders on each machine
 
-Run this on every machine. It changes nothing. It lists the version folders, finds the active one, and reports the leftover folders and whether a process still holds their files. To test whether a file is in use, it opens each program file in a leftover folder for reading without sharing and closes it at once.
+Run this on every machine. It changes nothing. It lists the version folders, finds the active one (the folder the services are set to run from), and reports the leftover folders and whether a process still holds their files. For each file in a folder that no running IgvmAgent service uses, it asks Windows only for permission to delete the file, without deleting it, and closes the request at once. That request fails only when another process holds the file open without allowing deletion. It also lists programs that run from those folders. Do not run it while an IgvmAgent update or the action plan in Step 7 is running.
 
 ```powershell
 & {
+    if ($PSVersionTable.PSEdition -ne 'Desktop') {
+        Write-Output 'WINDOWS_POWERSHELL_REQUIRED'
+        Write-Output 'Run this in Windows PowerShell 5.1 (powershell.exe), not in PowerShell 7.'
+        return
+    }
     $recoveryKey = 'HKLM:\SOFTWARE\Microsoft\AszIGVmAgentRecovery'
     $installPath = $null
-    try { $installPath = [string](Get-ItemProperty -Path $recoveryKey -ErrorAction Stop).IgvmInstallationPath } catch { }
+    $parentPath = $null
+    try {
+        $record = Get-ItemProperty -Path $recoveryKey -ErrorAction Stop
+        $installPath = [string]$record.IgvmInstallationPath
+        $parentPath = [string]$record.IgvmParentPath
+    } catch { }
     $services = @(Get-CimInstance -ClassName Win32_Service -Filter "Name = 'IGVmAgent' OR Name = 'IGVmSystem'" -ErrorAction SilentlyContinue)
     $roots = @()
+    if ($parentPath) { $roots += $parentPath }
     if ($installPath) { $roots += (Split-Path -Path $installPath -Parent) }
     if ($env:LocalRootFolderPath) { $roots += (Join-Path $env:LocalRootFolderPath 'IgvmAgent') }
     $roots += 'C:\CloudContent\IgvmAgent', 'D:\CloudContent\IgvmAgent'
@@ -215,31 +226,36 @@ Run this on every machine. It changes nothing. It lists the version folders, fin
         Write-Output "The IgvmAgent is not installed on $env:COMPUTERNAME."
         return
     }
-    $active = @()
-    if ($installPath) { $active += $installPath.TrimEnd('\') }
+    $serviceFolders = @()
+    $runningFolders = @()
     foreach ($service in $services) {
-        if ("$($service.PathName)" -match '^"?([^"]+)\\[^\\"]+\.exe') { $active += $Matches[1] }
+        if ("$($service.PathName)" -match '^"?([^"]+)\\[^\\"]+\.exe') {
+            $serviceFolders += $Matches[1].TrimEnd('\')
+            if ("$($service.State)" -eq 'Running') { $runningFolders += $Matches[1].TrimEnd('\') }
+        }
     }
-    $active = @($active | Sort-Object -Unique)
+    $active = @($serviceFolders | Sort-Object -Unique)
+    if ($active.Count -eq 0 -and $installPath) { $active = @($installPath.TrimEnd('\')) }
     $folders = @(foreach ($root in $roots) { Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue })
     $leftovers = @($folders | Where-Object { $active -notcontains $_.FullName.TrimEnd('\') })
     $numbered = @($folders | Where-Object { $_.Name -match '^_v([1-9]|10)$' })
     $processes = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath })
     $locked = @()
-    foreach ($folder in $leftovers) {
+    $unchecked = @()
+    foreach ($folder in @($folders | Where-Object { $runningFolders -notcontains $_.FullName.TrimEnd('\') })) {
         $prefix = $folder.FullName.TrimEnd('\') + '\'
         foreach ($process in $processes) {
             if ($process.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { $locked += "$($process.ExecutablePath) is running (process ID $($process.ProcessId))." }
         }
-        foreach ($service in $services) {
-            if ("$($service.PathName)".IndexOf($prefix, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $locked += "Service $($service.Name) is set to run from $($folder.FullName)." }
-        }
-        foreach ($file in @(Get-ChildItem -LiteralPath $folder.FullName -Filter '*.exe' -File -Force -ErrorAction SilentlyContinue)) {
+        foreach ($file in @(Get-ChildItem -LiteralPath $folder.FullName -File -Recurse -Force -ErrorAction SilentlyContinue)) {
             try {
-                $stream = [System.IO.File]::Open($file.FullName, 'Open', 'Read', 'None')
+                $stream = New-Object -TypeName System.IO.FileStream -ArgumentList $file.FullName, ([System.IO.FileMode]::Open), ([System.Security.AccessControl.FileSystemRights]::Delete), ([System.IO.FileShare]'ReadWrite, Delete'), 4096, ([System.IO.FileOptions]::None)
                 $stream.Dispose()
             } catch {
-                $locked += "$($file.FullName) cannot be opened: $($_.Exception.InnerException.Message)$($_.Exception.Message)"
+                $ioError = $_.Exception
+                while ($ioError -and -not ($ioError -is [System.IO.IOException])) { $ioError = $ioError.InnerException }
+                if ($ioError -and $ioError.HResult -eq -2147024864) { $locked += "$($file.FullName) is held open by another process." }
+                else { $unchecked += "$($file.FullName): $($_.Exception.Message)" }
             }
         }
     }
@@ -248,7 +264,7 @@ Run this on every machine. It changes nothing. It lists the version folders, fin
     elseif ($leftovers.Count -gt 0) { Write-Output 'IGVM_LEFTOVER_FOLDERS' }
     else { Write-Output 'IGVM_FOLDERS_CLEAN' }
     Write-Output "Machine: $env:COMPUTERNAME"
-    Write-Output "Active folder (IgvmInstallationPath): $installPath"
+    Write-Output "IgvmInstallationPath: $installPath"
     foreach ($service in $services) { Write-Output "Service $($service.Name): $($service.State), runs $($service.PathName)" }
     foreach ($folder in $folders) {
         $exe = Join-Path $folder.FullName 'AszIgvmAgent.exe'
@@ -258,17 +274,24 @@ Run this on every machine. It changes nothing. It lists the version folders, fin
         if ($active -contains $folder.FullName.TrimEnd('\')) { $role = 'active' }
         Write-Output "Version folder: $($folder.FullName) ($role) AszIgvmAgent.exe $version"
     }
+    if ($installPath -and $serviceFolders.Count -gt 0 -and $serviceFolders -notcontains $installPath.TrimEnd('\')) {
+        Write-Output "Mismatch: the services are set to run from $($serviceFolders[0]), but IgvmInstallationPath names $installPath. A failed IgvmAgent update leaves this on the machine where it failed."
+    }
     $locked | Sort-Object -Unique | ForEach-Object { "In use: $_" }
+    $unchecked | ForEach-Object { "Not checked: $_" }
 }
 ```
 
 | Result | Meaning | Next step |
 | --- | --- | --- |
 | `IGVM_VERSION_FOLDERS_EXHAUSTED` | All ten numbered folders (`_v1` to `_v10`) exist on this machine, so the update has no free version folder left. This matches the folder-limit error. | Continue with [Step 3](#step-3-check-the-installed-release). The restart and the action plan in Steps 5 to 7 are the fix. |
-| `IGVM_BINARY_LOCKED` | A leftover folder is still in use on this machine. The `In use:` lines name the process, service, or file. | Continue with Step 3. The restart in Step 6 releases the files. |
+| `IGVM_BINARY_LOCKED` | A file in a version folder is still in use on this machine. The `In use:` lines name the process or file. | Continue with Step 3. The restart in Step 6 releases the files. |
 | `IGVM_LEFTOVER_FOLDERS` | Leftover folders exist but nothing holds their files. | Continue with Step 3. If Step 1 printed `IGVM_UPDATE_FAILED_MATCH`, follow Steps 4 to 9. |
-| `IGVM_FOLDERS_CLEAN` | One active folder and no leftovers on this machine. | Run Step 2 on the other machines. The machine named in the error from Step 1 is usually the affected one. |
+| `IGVM_FOLDERS_CLEAN` | One active folder, no leftovers, and no file in use on this machine. | Run Step 2 on the other machines. The machine named in the error from Step 1 is usually the affected one. |
 | `IGVM_NOT_PRESENT` | The IgvmAgent is not installed on this machine. | This article does not apply to this machine. |
+| `WINDOWS_POWERSHELL_REQUIRED` | The script ran in PowerShell 7 and did nothing. | Run it in Windows PowerShell 5.1. |
+
+A `Mismatch:` line marks the machine where the update failed with the access-denied error: the services were installed into a new folder, and `IgvmInstallationPath` still names the folder that could not be removed. After a failed update, the services are often `Stopped` or missing on every machine; the action plan in Step 7 installs and starts them again. `Not checked:` lines name files that the check could not open for another reason, such as permissions. They are not counted as in use, and the restart in Step 6 covers them too.
 
 On a healthy machine, the `Microsoft-Windows-IGVmAgent/Operational` event log can hold Error events with Event ID 256 ("A Failure has occurred: HResult = The request is not supported") that report a processor feature check at service start. They are not part of this problem.
 
@@ -351,14 +374,14 @@ If it prints `RESTART_START_NOT_RECORDED`, fix the reason it shows and run it ag
 
 ### Step 6: Restart each machine, one at a time
 
-**Operator action.** A person restarts every machine of the cluster, one at a time, from the machine's console or a remote session. For each machine: pause and drain it (`Suspend-ClusterNode -Name <machine name> -Drain`), wait until its VMs have moved, restart it, wait until it is back and shows `Up` or `Paused` in `Get-ClusterNode`, resume it (`Resume-ClusterNode -Name <machine name> -Failback Immediate`), and only then move to the next machine. Restart every machine, not only the one named in the error, because the update step runs on all of them. Done when the check below prints `RESTART_CONFIRMED` on every machine.
+**Operator action.** A person restarts every machine of the cluster, one at a time, from the machine's console or a remote session. For each machine: pause and drain it (`Suspend-ClusterNode -Name <machine name> -Drain`), wait until its VMs have moved, restart it, wait until it is back and shows `Up` or `Paused` in `Get-ClusterNode`, resume it (`Resume-ClusterNode -Name <machine name> -Failback Immediate`), and only then move to the next machine. Restart every machine, not only the one named in the error, because the update step runs on all of them. If the drain fails or a VM cannot move, stop: do not restart that machine until you know why its VMs could not move. On a single-machine system, skip the pause and drain: in a maintenance window, shut down its VMs gracefully, restart the machine, and start the VMs again when it is back. Done when the check below prints `RESTART_CONFIRMED` on every machine.
 
 **Changes:** restarts each machine once. Its VMs move to the other machines while it restarts and can move back when you resume it. On a single-machine system there is no other machine to move to, so the restart stops all its VMs.
 
 **Plan for:** a window in which each machine can be drained and restarted. On a single-machine system, a maintenance window for its VMs.
 
 > [!WARNING]
-> Do not restart a machine while another machine is drained, restarting, or down, or while storage is repairing. The check below prints `STORAGE_REPAIR_RUNNING` until storage has finished repairing after a restart.
+> Do not restart a machine while another machine is drained, restarting, or down, or while storage is repairing. The check below prints `STORAGE_REPAIR_RUNNING` until storage has finished repairing after a restart. On a single-machine system, every VM is unavailable until the machine is back up and the VMs are started again.
 
 Run this check on each machine after its restart. It changes nothing.
 
@@ -470,12 +493,12 @@ Run this on any machine after Step 6 printed `RESTART_CONFIRMED` on every machin
 | `IGVM_PLAN_FAILED_SAME_ERROR` | A file was still in use. Run [Step 2](#step-2-check-the-version-folders-on-each-machine) on the machine the error names, go back to Step 5 and Step 6 for that machine only, then run this step once more. If it prints this a second time, stop and [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `IGVM_PLAN_FAILED` | The plan failed for another reason, shown in the `Error:` line. [Contact Microsoft support](#when-to-contact-microsoft-support). |
 | `IGVM_PLAN_STATE_UNKNOWN` | The plan started, but its state could not be read five times in a row. Run this step once more; it reads the same plan instead of starting another. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
-| `IGVM_PLAN_NOT_STARTED` | A precondition failed or the plan could not start; the next line shows why. Fix it and run this step again, once. |
+| `IGVM_PLAN_NOT_STARTED` | A precondition failed or the plan could not start; the next line shows why. After the restarts, Azure Local can run a "Check System Update readiness" run for about 30 minutes, and the action plan cannot start until it finishes. If the line says that an update or another action plan is running, wait 10 minutes and run this step again, up to six times. For any other reason, fix it and run this step again, once. |
 | `WINDOWS_POWERSHELL_REQUIRED` | Run it in Windows PowerShell 5.1. |
 
 ## Verify the fix
 
-Run this on every machine. It changes nothing. It confirms that both services run from the active folder and that no leftover folder is still in use.
+Run this on every machine. It changes nothing. It confirms that both services run from the active folder and that no leftover version folder remains.
 
 ```powershell
 & {
@@ -492,19 +515,27 @@ Run this on every machine. It changes nothing. It confirms that both services ru
         elseif ("$($service[0].State)" -ne 'Running') { $problems += "Service $name is $($service[0].State)." }
         elseif ($installPath -and "$($service[0].PathName)".IndexOf($installPath.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) -lt 0) { $problems += "Service $name runs $($service[0].PathName), outside $installPath." }
     }
+    $leftovers = @()
+    if ($installPath) {
+        $parent = Split-Path -Path $installPath.TrimEnd('\') -Parent
+        $leftovers = @(Get-ChildItem -LiteralPath $parent -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.FullName.TrimEnd('\') -ne $installPath.TrimEnd('\') })
+    }
     $stoppedOnly = $problems.Count -gt 0 -and @($problems | Where-Object { $_ -notmatch '^Service \S+ is Stopped\.$' }).Count -eq 0
-    if ($problems.Count -eq 0) { Write-Output 'IGVM_AGENT_HEALTHY' }
+    if ($problems.Count -eq 0 -and $leftovers.Count -eq 0) { Write-Output 'IGVM_AGENT_HEALTHY' }
+    elseif ($problems.Count -eq 0) { Write-Output 'IGVM_LEFTOVER_FOLDERS_REMAIN' }
     elseif ($stoppedOnly) { Write-Output 'IGVM_SERVICE_STOPPED' }
     else { Write-Output 'IGVM_AGENT_NOT_HEALTHY' }
     Write-Output "Machine: $env:COMPUTERNAME"
     Write-Output "Active folder: $installPath"
     $problems | ForEach-Object { "Problem: $_" }
+    $leftovers | ForEach-Object { "Leftover folder: $($_.FullName)" }
 }
 ```
 
 | Result | What to do |
 | --- | --- |
-| `IGVM_AGENT_HEALTHY` | This machine is fixed. When every machine prints this, go to [Resume the update](#resume-the-update). Leftover folders that Step 2 lists as not in use can stay: the update removes the old folders it can. If Step 2 prints `IGVM_VERSION_FOLDERS_EXHAUSTED` on a machine, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `IGVM_AGENT_HEALTHY` | This machine is fixed. When every machine prints this, go to [Resume the update](#resume-the-update). |
+| `IGVM_LEFTOVER_FOLDERS_REMAIN` | The services are healthy, but old version folders remain (the `Leftover folder:` lines). Do not resume the update yet. Run [Step 7](#step-7-run-the-igvmagent-deployment-action-plan-again) once more; a second run removes old folders that the first run left. If the same folder is still listed, run [Step 2](#step-2-check-the-version-folders-on-each-machine) on this machine, restart it as in Steps 5 and 6, and run Step 7 again. If it is still listed after that, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `IGVM_SERVICE_STOPPED` | The only problem is a stopped service, named in the `Problem:` lines. Run the block in [Rollback](#rollback) on this machine, then this check once more. |
 | `IGVM_AGENT_NOT_HEALTHY` | Read the `Problem:` lines and [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `IGVM_NOT_PRESENT` | The IgvmAgent is not installed on this machine. [Contact Microsoft support](#when-to-contact-microsoft-support) if Step 2 found it earlier. |
@@ -664,6 +695,7 @@ Open a support request if any of these is true:
 - Step 7 prints `IGVM_PLAN_FAILED_SAME_ERROR` a second time, after the named machine restarted again.
 - Step 7 prints `IGVM_PLAN_FAILED`, or `IGVM_PLAN_STILL_RUNNING` twice.
 - Step 9 prints `IGVM_UPDATE_STEP_FAILED_AGAIN` after you followed Steps 5 to 8 twice.
+- [Verify the fix](#verify-the-fix) still lists the same leftover folder after that machine restarted again and Step 7 ran again.
 - Step 3 prints `VERSION_AFTER_FIX` and Step 1 prints `IGVM_UPDATE_FAILED_MATCH` with the error form "a file is still in use".
 - The error says `Cannot find path '...\IgvmAgent\...' because it does not exist`, `IgvmSystem failed to remove`, or `GetCloudDefinition failed`. These happen after folders, services, or package files were removed by hand and need guided recovery.
 
