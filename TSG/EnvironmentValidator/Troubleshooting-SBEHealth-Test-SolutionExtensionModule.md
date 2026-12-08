@@ -107,15 +107,15 @@ Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath '*[System[(Event
     ForEach-Object { $_.Message | ConvertFrom-Json } |
     Where-Object { $_.Name -like '*Test-SolutionExtensionModule*' } |
     Select-Object -First 1 Name,
-        @{n='Status';e={$_.AdditionalData.Status}},
+        @{n='Status';e={switch ("$($_.Status)") { '0' { 'SUCCESS' } '1' { 'FAILURE' } '2' { 'ERROR' } default { "$($_.AdditionalData.Status)" } }}},
         @{n='Detail';e={$_.AdditionalData.Detail}}
 ```
 
-In this JSON the human-readable status and message live under `AdditionalData` (the top-level
-`Status` and `Severity` are numeric enums, and the top-level `Description` is a generic check
-description), so the query projects `AdditionalData.Status` and `AdditionalData.Detail`. When the
-module cannot be validated, `AdditionalData.Status` is `FAILURE` and `AdditionalData.Detail` reads
-*"The SolutionExtension module could not be validated ..."*.
+In this JSON the top-level `Status` and `Severity` are numeric enums, and the top-level
+`Description` is a generic check description. The query turns the numeric `Status` into its name
+(`0` is `SUCCESS`, `1` is `FAILURE`), because that is the field the product keeps current, and
+reads the message from `AdditionalData.Detail`. When the module cannot be validated, `Status` is
+`FAILURE` and `Detail` reads *"The SolutionExtension module could not be validated ..."*.
 
 When the failure is an **integrity** mismatch, the check also writes a detailed report next to
 the SBE metadata, named `SBEContentIntegrityErrors_<NODE>_<timestamp>.txt`. The failure detail
@@ -151,7 +151,8 @@ Run the Event ID 17205 query above (or open the `HealthCheckResult.*.json`) and 
 ### 2. Record the rerun start time
 
 Before the package is re-staged, run this block on the node that will run the check, in the
-account you'll use for step 4. If you don't know which node will run it, run the block on every
+account you'll use for step 4. If the package is already re-staged and you're only running the
+check again, run it right before that rerun. If you don't know which node will run it, run the block on every
 node. It records the start time for step 4 and prints it. The file stays in place if you sign out
 or the node restarts, so you can run step 4 from a new session.
 
@@ -166,11 +167,11 @@ try {
     "SBE rerun start recorded (UTC): $rerunStart"
 }
 catch {
-    "SBE_RERUN_START_NOT_RECORDED: couldn't write $startFile ($($_.Exception.Message)). Make the file writable or delete it, then run this block again before you start the rerun."
+    "SBE_RERUN_START_NOT_RECORDED: couldn't write $startFile ($($_.Exception.Message)). Make the file writable or delete it, then run this block again before you re-stage the package or start the rerun."
 }
 ```
 
-If it prints `SBE_RERUN_START_NOT_RECORDED`, don't start the rerun yet: the file may still hold
+If it prints `SBE_RERUN_START_NOT_RECORDED`, don't re-stage the package or start the rerun yet: the file may still hold
 an older start time, and step 4 would read it. Fix the file as the message says and run the block
 again.
 
@@ -255,7 +256,7 @@ if (-not $rerunStart) {
     } else {
         'SBE_MODULE_RESULT_NOT_FOUND: no result from Test-SolutionExtensionModule or from a check that runs after it.'
     }
-    "SBE health results since $($rerunStart.ToLocalTime()): $($sbeResults.Count)"
+    "SBE health results since $($rerunStart.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)) UTC: $($sbeResults.Count)"
     @($before + $module + $after + $otherFailed) | Format-List Name, Status, Detail
 }
 ```
