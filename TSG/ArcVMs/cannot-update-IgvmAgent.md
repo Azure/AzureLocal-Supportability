@@ -601,7 +601,7 @@ Run this on any machine after [Verify the fix](#verify-the-fix) printed `IGVM_AG
 
 ### Step 9: Confirm the update passed the IgvmAgent step
 
-Run this on any machine after Step 8. It changes nothing. It watches the last run of the running update for up to 60 minutes and reports whether the IgvmAgent steps passed.
+Run this on any machine after Step 8. It changes nothing. It watches the last run of the resumed update for up to 60 minutes and reports whether the IgvmAgent steps passed. It ignores updates that finished installing more than a day ago.
 
 ```powershell
 & {
@@ -611,7 +611,10 @@ Run this on any machine after Step 8. It changes nothing. It watches the last ru
         $runs = @()
         try {
             $current = @(Get-SolutionUpdate -ErrorAction Stop 4>$null | Where-Object { 'Installing', 'Installed', 'InstallationFailed' -contains "$($_.State)" })
-            foreach ($update in $current) { $runs += @($update | Get-SolutionUpdateRun -ErrorAction Stop 4>$null | Sort-Object -Property TimeStarted)[-1] }
+            foreach ($update in $current) {
+                $last = @($update | Get-SolutionUpdateRun -ErrorAction Stop 4>$null | Sort-Object -Property TimeStarted)[-1]
+                if ("$($update.State)" -ne 'Installed' -or ($last -and ($last.TimeStarted -as [datetime]) -gt (Get-Date).AddHours(-24))) { $runs += $last }
+            }
         } catch { $detail = "Could not read the update: $($_.Exception.Message)" }
         $igvmSteps = @()
         foreach ($run in @($runs | Where-Object { $_ -and $_.PSObject.Properties['Progress'] })) {
