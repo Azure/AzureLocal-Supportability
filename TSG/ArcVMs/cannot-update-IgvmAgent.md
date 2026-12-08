@@ -145,10 +145,11 @@ Run this on one machine. It changes nothing. It reads the last run of each faile
     }
     $failedUpdates = @($updates | Where-Object { "$($_.State)" -like '*Failed' })
     $hits = @()
+    $unread = @()
     foreach ($update in $failedUpdates) {
         $lastRun = $null
         try { $lastRun = @($update | Get-SolutionUpdateRun -ErrorAction Stop 4>$null | Sort-Object -Property TimeStarted)[-1] } catch { }
-        if ($null -eq $lastRun -or -not $lastRun.PSObject.Properties['Progress']) { continue }
+        if ($null -eq $lastRun -or -not $lastRun.PSObject.Properties['Progress']) { $unread += "$($update.DisplayName) $($update.Version)"; continue }
         $pending = New-Object System.Collections.Stack
         $pending.Push($lastRun.Progress)
         while ($pending.Count -gt 0) {
@@ -177,6 +178,9 @@ Run this on one machine. It changes nothing. It reads the last run of each faile
         elseif ($hit.Error -match 'is denied') { Write-Output 'Error form: a file is still in use.' }
         else { Write-Output 'Error form: another IgvmAgent error. Read the error below.' }
         $hit.Error.Substring(0, [Math]::Min(600, $hit.Error.Length))
+    } elseif ($unread.Count -gt 0) {
+        Write-Output 'UPDATE_STATE_UNKNOWN'
+        Write-Output "Could not read the last run of: $($unread -join ', ')"
     } elseif ($failedUpdates.Count -gt 0) {
         Write-Output 'IGVM_UPDATE_FAILED_OTHER'
         $failedUpdates | ForEach-Object { "$($_.DisplayName) $($_.Version) is $($_.State), but its last run does not show this error." }
@@ -192,7 +196,7 @@ Run this on one machine. It changes nothing. It reads the last run of each faile
 | `IGVM_UPDATE_FAILED_MATCH` | A failed update shows the error from this article. The lines after it name the update, the step, and the error form, and show the start of the error, including the machine and path it names. | Run [Step 2](#step-2-check-the-version-folders-on-each-machine) on every machine. |
 | `IGVM_UPDATE_FAILED_OTHER` | An update failed for another reason. | This article does not apply. See [Troubleshoot solution updates for Azure Local](https://learn.microsoft.com/azure/azure-local/update/update-troubleshooting-23h2). |
 | `IGVM_NO_FAILED_UPDATE` | No update has failed. | If you are here because Step 2 found leftover folders before an update, see [Prevention](#prevention). Otherwise this article does not apply. |
-| `UPDATE_STATE_UNKNOWN` | The solution update service did not answer. The line after it shows the reason. | Wait five minutes and run Step 1 again, once. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `UPDATE_STATE_UNKNOWN` | The solution update service did not answer, or the last run of a failed update could not be read. The line after it shows the reason. | Wait five minutes and run Step 1 again, once. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `WINDOWS_POWERSHELL_REQUIRED` | The script ran in PowerShell 7 and did nothing. | Run it in Windows PowerShell 5.1. |
 
 ### Step 2: Check the version folders on each machine
@@ -236,7 +240,12 @@ Run this on every machine. It changes nothing. It lists the version folders, fin
     }
     $active = @($serviceFolders | Sort-Object -Unique)
     if ($active.Count -eq 0 -and $installPath) { $active = @($installPath.TrimEnd('\')) }
-    $folders = @(foreach ($root in $roots) { Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue })
+    try { $folders = @(foreach ($root in $roots) { Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction Stop }) }
+    catch {
+        Write-Output 'IGVM_CHECK_FAILED'
+        Write-Output "Could not list the version folders on ${env:COMPUTERNAME}: $($_.Exception.Message)"
+        return
+    }
     $leftovers = @($folders | Where-Object { $active -notcontains $_.FullName.TrimEnd('\') })
     $numbered = @($folders | Where-Object { $_.Name -match '^_v([1-9]|10)$' })
     $processes = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath })
@@ -249,7 +258,7 @@ Run this on every machine. It changes nothing. It lists the version folders, fin
         }
         foreach ($file in @(Get-ChildItem -LiteralPath $folder.FullName -File -Recurse -Force -ErrorAction SilentlyContinue)) {
             try {
-                $stream = New-Object -TypeName System.IO.FileStream -ArgumentList $file.FullName, ([System.IO.FileMode]::Open), ([System.Security.AccessControl.FileSystemRights]::Delete), ([System.IO.FileShare]'ReadWrite, Delete'), 4096, ([System.IO.FileOptions]::None)
+                $stream = [System.IO.FileStream]::new($file.FullName, [System.IO.FileMode]::Open, [System.Security.AccessControl.FileSystemRights]::Delete, [System.IO.FileShare]'ReadWrite, Delete', 4096, [System.IO.FileOptions]::None)
                 $stream.Dispose()
             } catch {
                 $ioError = $_.Exception
@@ -289,6 +298,7 @@ Run this on every machine. It changes nothing. It lists the version folders, fin
 | `IGVM_LEFTOVER_FOLDERS` | Leftover folders exist but nothing holds their files. | Continue with Step 3. If Step 1 printed `IGVM_UPDATE_FAILED_MATCH`, follow Steps 4 to 9. |
 | `IGVM_FOLDERS_CLEAN` | One active folder, no leftovers, and no file in use on this machine. | Run Step 2 on the other machines. The machine named in the error from Step 1 is usually the affected one. |
 | `IGVM_NOT_PRESENT` | The IgvmAgent is not installed on this machine. | This article does not apply to this machine. |
+| `IGVM_CHECK_FAILED` | The version folders could not be listed, so nothing was checked. The line after it shows why. | Run the check once more in an administrator console. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `WINDOWS_POWERSHELL_REQUIRED` | The script ran in PowerShell 7 and did nothing. | Run it in Windows PowerShell 5.1. |
 
 A `Mismatch:` line marks the machine where the update failed with the access-denied error: the services were installed into a new folder, and `IgvmInstallationPath` still names the folder that could not be removed. After a failed update, the services are often `Stopped` or missing on every machine; the action plan in Step 7 installs and starts them again. `Not checked:` lines name files that the check could not open for another reason, such as permissions. They are not counted as in use, and the restart in Step 6 covers them too.
@@ -400,7 +410,8 @@ Run this check on each machine after its restart. It changes nothing.
     try {
         $boot = (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
         $node = Get-ClusterNode -Name $env:COMPUTERNAME -ErrorAction Stop
-        $repairs = @(Get-StorageJob -ErrorAction Stop | Where-Object { "$($_.JobState)" -eq 'Running' })
+        $repairs = @(Get-StorageJob -ErrorAction Stop | Where-Object { "$($_.Name)" -match 'Repair|Regeneration' -and 'Completed', 'Failed' -notcontains "$($_.JobState)" })
+        $repairs += @(Get-VirtualDisk -ErrorAction Stop | Where-Object { "$($_.HealthStatus)" -ne 'Healthy' -or "$($_.OperationalStatus)" -ne 'OK' })
     } catch {
         Write-Output 'RESTART_STATE_UNKNOWN'
         Write-Output "Could not read the restart, cluster, or storage state: $($_.Exception.Message)"
@@ -417,7 +428,7 @@ Run this check on each machine after its restart. It changes nothing.
         Write-Output "$env:COMPUTERNAME restarted but is $($node.State) in the cluster. Resume it with Resume-ClusterNode."
     } elseif ($repairs.Count -gt 0) {
         Write-Output 'STORAGE_REPAIR_RUNNING'
-        Write-Output "$env:COMPUTERNAME restarted and is Up, but storage is still repairing. Wait before you restart the next machine."
+        Write-Output "$env:COMPUTERNAME restarted and is Up, but a storage repair job is unfinished or a volume is not Healthy and OK. Wait before you restart the next machine."
     } else {
         Write-Output 'RESTART_CONFIRMED'
         Write-Output "$env:COMPUTERNAME restarted after Step 5 and is Up."
@@ -427,7 +438,7 @@ Run this check on each machine after its restart. It changes nothing.
 
 | Result | What to do |
 | --- | --- |
-| `RESTART_CONFIRMED` | This machine is done and storage is not repairing. Continue with the next machine. When every machine prints this, go to Step 7. |
+| `RESTART_CONFIRMED` | This machine is done, no storage repair job is unfinished, and every volume is `Healthy` and `OK`. Continue with the next machine. When every machine prints this, go to Step 7. |
 | `STORAGE_REPAIR_RUNNING` | Do not restart the next machine yet. Run this check every 10 minutes, up to 12 times. If storage is still repairing after two hours, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `RESTART_NOT_DONE` | This machine still needs the operator action above. |
 | `RESTART_DONE_NODE_NOT_UP` | Resume the machine, then run the check once more. If it prints this again, the machine did not rejoin the cluster; see [When to contact Microsoft support](#when-to-contact-microsoft-support). |
@@ -465,8 +476,9 @@ Run this on any machine after Step 6 printed `RESTART_CONFIRMED` on every machin
     try {
         $client = Create-EceClusterServiceClient
         $id = $null
-        if (Test-Path -LiteralPath $idFile) {
-            $saved = Get-Content -LiteralPath $idFile -TotalCount 1
+        $saved = $null
+        if (Test-Path -LiteralPath $idFile) { $saved = "$(Get-Content -LiteralPath $idFile -TotalCount 1)".Trim() }
+        if ($saved) {
             $previous = $null
             try { $previous = Get-ActionPlanInstance -eceClient $client -actionPlanInstanceID $saved } catch { }
             if ($null -eq $previous) {
@@ -477,9 +489,17 @@ Run this on any machine after Step 6 printed `RESTART_CONFIRMED` on every machin
             if ('Completed', 'Failed', 'Canceled', 'Cancelled' -notcontains "$($previous.Status)") { $id = $saved }
         }
         if (-not $id) {
+            try {
+                $null = New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop
+                Set-Content -LiteralPath $idFile -Value '' -Encoding ASCII -ErrorAction Stop
+            } catch {
+                Write-Output 'IGVM_PLAN_NOT_STARTED'
+                Write-Output "Could not write $idFile, so the plan was not started: $($_.Exception.Message)"
+                return
+            }
             $id = Invoke-ActionPlanInstance -RolePath 'IgvmAgentDeployment' -ActionType 'DeployIgvmAgent' -EceClient $client
-            $null = New-Item -ItemType Directory -Path $folder -Force
-            Set-Content -LiteralPath $idFile -Value "$id" -Encoding ASCII
+            try { Set-Content -LiteralPath $idFile -Value "$id" -Encoding ASCII -ErrorAction Stop }
+            catch { Write-Output "Warning: action plan $id started, but its ID could not be saved. Do not run this step again; contact Microsoft support with this ID if the plan does not complete." }
         }
         $instance = $null
         $readErrors = 0
@@ -593,7 +613,8 @@ Run this on any machine after [Verify the fix](#verify-the-fix) printed `IGVM_AG
     if ($null -eq $updates) { Write-Output 'UPDATE_CHECK_BUSY'; Write-Output "Could not read solution updates: $readError"; return }
     $active = @($updates | Where-Object { 'Installing', 'Preparing', 'HealthChecking', 'Downloading', 'ScanInProgress' -contains "$($_.State)" })
     if ($active.Count -gt 0) {
-        try { $null = New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop; Set-Content -LiteralPath $versionFile -Value "$($active[0].Version)" -Encoding ASCII -ErrorAction Stop } catch { }
+        try { $null = New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop; Set-Content -LiteralPath $versionFile -Value "$($active[0].Version)" -Encoding ASCII -ErrorAction Stop }
+        catch { Write-Output 'RESUME_RECORD_NOT_SAVED'; Write-Output "$($active[0].DisplayName) is $($active[0].State), but $versionFile could not be written: $($_.Exception.Message)"; return }
         Write-Output 'ALREADY_IN_PROGRESS'
         Write-Output "$($active[0].DisplayName) $($active[0].Version) is $($active[0].State)."
         return
@@ -607,9 +628,10 @@ Run this on any machine after [Verify the fix](#verify-the-fix) printed `IGVM_AG
         $related = ($lastRun.Progress | ConvertTo-Json -Depth 30 -Compress) -match $pattern
     } catch { }
     if (-not $related) { Write-Output 'UPDATE_FAILED_FOR_OTHER_REASON'; Write-Output "$($failed[0].DisplayName) did not fail with the error in this article, so it was not resumed."; return }
+    try { $null = New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop; Set-Content -LiteralPath $versionFile -Value "$($failed[0].Version)" -Encoding ASCII -ErrorAction Stop }
+    catch { Write-Output 'RESUME_RECORD_NOT_SAVED'; Write-Output "$versionFile could not be written, so the update was not resumed: $($_.Exception.Message)"; return }
     try {
         $run = $failed[0] | Start-SolutionUpdate -ErrorAction Stop 4>$null
-        try { $null = New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop; Set-Content -LiteralPath $versionFile -Value "$($failed[0].Version)" -Encoding ASCII -ErrorAction Stop } catch { }
         Write-Output 'SOLUTION_UPDATE_RESUMED'
         Write-Output "Resumed $($failed[0].DisplayName) $($failed[0].Version). Update run: $run"
     } catch {
@@ -626,6 +648,7 @@ Run this on any machine after [Verify the fix](#verify-the-fix) printed `IGVM_AG
 | `ALREADY_IN_PROGRESS` | An update is already running. Go to Step 9. |
 | `UPDATE_CHECK_BUSY` | The update service did not answer after three tries. Wait five minutes and run this step again, once. |
 | `UPDATE_FAILED_FOR_OTHER_REASON` | The failed update does not show this error any more. Read its error under **Updates** and see [Troubleshoot solution updates for Azure Local](https://learn.microsoft.com/azure/azure-local/update/update-troubleshooting-23h2). |
+| `RESUME_RECORD_NOT_SAVED` | The version file for Step 9 could not be written, so nothing was resumed and Step 9 cannot run. Fix the reason on the next line and run this step again, once. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `NO_UPDATE_TO_RESUME` | No update is `InstallationFailed`. Check the update state under **Updates**. |
 | `SOLUTION_UPDATE_NOT_RESUMED` | The update did not start again; the next line shows why. Wait five minutes and run this step once more. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `WINDOWS_POWERSHELL_REQUIRED` | Run it in Windows PowerShell 5.1. |
