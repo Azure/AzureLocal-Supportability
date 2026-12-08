@@ -460,7 +460,13 @@ Run this check on each machine after its restart. It changes nothing.
 
 Run this on any machine after Step 6 printed `RESTART_CONFIRMED` on every machine. It starts the action plan `DeployIgvmAgent` of the role `IgvmAgentDeployment` once for the whole cluster, from the machine that owns the cluster's core resources, and waits for it for up to 45 minutes. On the other machines it changes nothing and names the machine that runs it.
 
-It looks up the `DeployIgvmAgent` plans that the orchestrator knows about for the whole cluster, so it gives the same answer on any machine and account. If one is still running, it waits for that plan and never starts another. If one started after the failed update's last run, it reports that plan's result instead of starting another, so running this step again is safe. It starts a new plan only when you change the line `$startNewPlan = $false` at the top of the block to `$startNewPlan = $true`, and even then only when no plan is running. Make that change only when a result below tells you to.
+It looks up the `DeployIgvmAgent` plans that the orchestrator knows about for the whole cluster, so it gives the same answer on any machine and account:
+
+- If a plan is running, it waits for that plan and never starts another.
+- If a plan started after the failed update's last run, it reports that plan's result and starts nothing, so running this step again is safe.
+- Otherwise no plan has run for this failure yet, and it starts one.
+
+To start another plan after one has already run for this failure, change the line `$startNewPlan = $false` at the top of the block to `$startNewPlan = $true`. Make that change only when a result below tells you to.
 
 **Changes:** when it starts a plan: on every machine, installs the IgvmAgent into a version folder, configures it, and starts the `IGVmAgent` and `IGVmSystem` services, which stop briefly while it runs. When it only reports an earlier plan, nothing changes. It does not start or stop VMs, and it does not delete `C:\NugetStore` files.
 
@@ -468,7 +474,7 @@ It looks up the `DeployIgvmAgent` plans that the orchestrator knows about for th
 
 ```powershell
 & {
-    # Leave this at $false. Change it to $true only when a result in this article tells you to start a new plan.
+    # Leave this at $false. Change it to $true only when a result in this article tells you to start another plan.
     $startNewPlan = $false
     if ($PSVersionTable.PSEdition -ne 'Desktop') { Write-Output 'WINDOWS_POWERSHELL_REQUIRED'; return }
     $pattern = 'Could not (update|install) IgvmAgent on physical node\s+Exception:\s*(Unable to create a new version folder|Cannot remove item [^"<]*?Access to the path [^"<]*? is denied)'
