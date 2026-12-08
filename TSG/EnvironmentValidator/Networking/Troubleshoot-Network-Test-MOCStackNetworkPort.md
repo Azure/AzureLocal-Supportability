@@ -251,17 +251,21 @@ Use the step that matches what you found in [Troubleshooting](#troubleshooting).
 
 **Changes:** Adds one outbound allow rule on your network firewall. Nothing changes on the nodes, and running workloads aren't affected.
 
-**Operator action.** The administrator of your network firewall appliance allowlists `internetbeacon.msedge.net` for outbound TCP 80 and TCP 443 from the Azure Local nodes or subnets that perform validation. Done when the check below prints `MOCSTACK_PORTS_OPEN` on every node.
+**Operator action.** The administrator of your network firewall appliance allowlists `internetbeacon.msedge.net` for outbound TCP 80 and TCP 443 from the Azure Local nodes or subnets that perform validation. Done when the check below prints `MOCSTACK_PORTS_OPEN` on every node. `MOCSTACK_PORTS_BLOCKED` means the firewall still blocks a port, and `MOCSTACK_NAME_NOT_RESOLVED` means the node needs a DNS fix first; see [If the node can't resolve the name](#if-the-node-cant-resolve-the-name).
 
 ```powershell
-# Read-only: test both ports to the endpoint the check uses and print one result line first
+# Read-only: test both ports to the endpoint the check uses and print one result line
 & {
     $r443 = Test-NetConnection -ComputerName internetbeacon.msedge.net -Port 443 -WarningAction SilentlyContinue
     $r80 = Test-NetConnection -ComputerName internetbeacon.msedge.net -Port 80 -WarningAction SilentlyContinue
-    if ($r443.TcpTestSucceeded -and $r80.TcpTestSucceeded) {
+    $ok443 = ($null -ne $r443) -and ($r443.TcpTestSucceeded -eq $true)
+    $ok80 = ($null -ne $r80) -and ($r80.TcpTestSucceeded -eq $true)
+    if ($ok443 -and $ok80) {
         'MOCSTACK_PORTS_OPEN: TCP 443 and TCP 80 to internetbeacon.msedge.net both connect from this node.'
+    } elseif (-not (Resolve-DnsName -Name internetbeacon.msedge.net -ErrorAction SilentlyContinue)) {
+        'MOCSTACK_NAME_NOT_RESOLVED: this node cannot resolve internetbeacon.msedge.net, so neither port was tested.'
     } else {
-        "MOCSTACK_PORTS_BLOCKED: TCP 443 connected: $($r443.TcpTestSucceeded); TCP 80 connected: $($r80.TcpTestSucceeded)."
+        "MOCSTACK_PORTS_BLOCKED: TCP 443 connected: $ok443; TCP 80 connected: $ok80."
     }
 }
 ```
@@ -389,19 +393,25 @@ On a disconnected deployment, deployment and add-node validation skip this check
 From the node run
 
 ```powershell
-# Read-only: test both ports to the endpoint the check uses and print one result line first
+# Read-only: test both ports to the endpoint the check uses and print one result line
 & {
     $r443 = Test-NetConnection -ComputerName internetbeacon.msedge.net -Port 443 -WarningAction SilentlyContinue
     $r80 = Test-NetConnection -ComputerName internetbeacon.msedge.net -Port 80 -WarningAction SilentlyContinue
-    if ($r443.TcpTestSucceeded -and $r80.TcpTestSucceeded) {
+    $ok443 = ($null -ne $r443) -and ($r443.TcpTestSucceeded -eq $true)
+    $ok80 = ($null -ne $r80) -and ($r80.TcpTestSucceeded -eq $true)
+    if ($ok443 -and $ok80) {
         'MOCSTACK_PORTS_OPEN: TCP 443 and TCP 80 to internetbeacon.msedge.net both connect from this node.'
+    } elseif (-not (Resolve-DnsName -Name internetbeacon.msedge.net -ErrorAction SilentlyContinue)) {
+        'MOCSTACK_NAME_NOT_RESOLVED: this node cannot resolve internetbeacon.msedge.net, so neither port was tested.'
     } else {
-        "MOCSTACK_PORTS_BLOCKED: TCP 443 connected: $($r443.TcpTestSucceeded); TCP 80 connected: $($r80.TcpTestSucceeded)."
+        "MOCSTACK_PORTS_BLOCKED: TCP 443 connected: $ok443; TCP 80 connected: $ok80."
     }
 }
 ```
 
-It should print `MOCSTACK_PORTS_OPEN`. Then run the Environment Validator again, for example by retrying the deployment or add-node validation. The result for `AzStackHci_MOCStack_Network_Port` should change to `SUCCESS` for every node.
+It should print `MOCSTACK_PORTS_OPEN`. If it prints `MOCSTACK_PORTS_BLOCKED` or `MOCSTACK_NAME_NOT_RESOLVED`, the fix hasn't taken effect on this node, so don't rerun validation yet; go back to [Troubleshooting](#troubleshooting).
+
+When every node prints `MOCSTACK_PORTS_OPEN`, run the Environment Validator again, for example by retrying the deployment or add-node validation. The result for `AzStackHci_MOCStack_Network_Port` should change to `SUCCESS` for every node.
 
 To rerun only this check for the node you're signed in to, use this read-only block in an elevated PowerShell session (**Run as administrator**), because it opens a PowerShell remoting session to the node. It works only with Environment Checker 10.2509 and earlier; [When this check runs](#when-this-check-runs) shows how to see your version. Later versions skip this check and return no result. Versions 10.2510 through 10.2512 print nothing. Version 10.2601 and later print `No tests to run.`, and the rest of the block after that command doesn't run. In every version, the `finally` clause closes the remoting session.
 
