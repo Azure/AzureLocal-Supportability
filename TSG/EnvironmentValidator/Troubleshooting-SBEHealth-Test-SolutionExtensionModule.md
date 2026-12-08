@@ -150,6 +150,11 @@ Run the Event ID 17205 query above (or open the `HealthCheckResult.*.json`) and 
 
 ### 2. Re-stage the correct partner SBE package
 
+If the re-stage starts the update's preparation again (for example, a re-download), preparation
+runs the readiness checks, so that run is your rerun. In that case, run the step 3 block right
+before you start the re-stage, and then skip the rest of step 3: don't run its block again and
+don't start another rerun.
+
 Do not patch the staged files. Replace the **whole** SBE package with the exact one your solution
 expects from the hardware partner (OEM), staged through the same path the operation uses. Which
 path depends on the operation:
@@ -166,17 +171,17 @@ customers do not; the deployment or partner engineer, or the OEM, does), hand th
 along with the `SBEContentIntegrityErrors_*.txt` report and the SBE version. For the exact
 per-solution steps, see the Solution Builder Extension guidance under **Related**.
 
-If the re-stage starts the update's preparation again (for example, a re-download), preparation
-runs the readiness checks, so that run is your rerun. In that case, run the step 3 block right
-before you start the re-stage, and don't start another rerun in step 3.
-
 ### 3. Record the rerun start time and re-run the check
 
-When the re-stage is complete (if someone else did it, once they confirm it's done), run this block
-right before you start the rerun, on the node that will run the check, in the account you'll use
-for step 4. If you don't know which node will run it, run the block on every node. It records the
-start time for step 4 and prints it. The file stays in place if you sign out or the node restarts,
-so you can run step 4 from a new session.
+If the re-stage started the update's preparation again and you ran this block before it, don't run
+the block again, because that would move the start time past the rerun. Wait for preparation to
+finish as the update bullet below describes, then go to step 4.
+
+Otherwise, when the re-stage is complete (if someone else did it, once they confirm it's done), run
+this block right before you start the rerun, on the node that will run the check, in the account
+you'll use for step 4. If you don't know which node will run it, run the block on every node. It
+records the start time for step 4 and prints it. The file stays in place if you sign out or the
+node restarts, so you can run step 4 from a new session.
 
 **Changes:** writes one small file, `sbe-rerun-start.txt`, in your local application data folder
 (`$env:LOCALAPPDATA`). Nothing else changes.
@@ -201,9 +206,12 @@ Then re-run SBE health validation once. Start only one rerun, so step 4 can tie 
 
 - **During an update:** re-run the update's readiness check with
   `Get-SolutionUpdate -Id <ResourceId> | Start-SolutionUpdate -PrepareOnly`, then wait until
-  `Get-SolutionUpdate -Id <ResourceId>` no longer shows `State` `HealthChecking`. `ReadyToInstall`
-  means the checks passed, and `HealthCheckFailed` means they failed. Keep `-PrepareOnly`: without
-  it, the update installs once the checks pass. After a `-PrepareOnly` run, start the update
+  `Get-SolutionUpdate -Id <ResourceId>` shows `State` `ReadyToInstall` (the checks passed) or
+  `HealthCheckFailed` (the checks failed). `Downloading`, `Preparing`, and `HealthChecking` mean
+  preparation is still running. `DownloadFailed` or `PreparationFailed` means preparation stopped
+  before the readiness checks ran, so this rerun didn't check the module: resolve that failure
+  first (see **Update via PowerShell** under **Related**), then repeat this step. Keep
+  `-PrepareOnly`: without it, the update installs once the checks pass. After a `-PrepareOnly` run, start the update
   install from PowerShell, not the Azure portal (see **Update via PowerShell** under **Related**).
   In the portal, **Try again** retries the readiness checks and then resumes the update, so it
   isn't a check-only rerun. If the re-stage started the update's preparation again, or you use
