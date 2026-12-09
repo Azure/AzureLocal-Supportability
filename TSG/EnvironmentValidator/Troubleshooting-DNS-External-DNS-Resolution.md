@@ -164,8 +164,19 @@ Run this check on the affected machine first. This step changes nothing:
 
 ```powershell
 & {
-    $clusterService = Get-Service -Name ClusSvc -ErrorAction SilentlyContinue
-    if (-not $clusterService -or "$($clusterService.StartType)" -eq 'Disabled') {
+    try {
+        $clusterService = Get-Service -Name ClusSvc -ErrorAction Stop
+    }
+    catch {
+        if ($_.FullyQualifiedErrorId -like 'NoServiceFoundForGivenName*') {
+            'NODE_NOT_CLUSTER_MEMBER'
+        } else {
+            "CLUSTER_STATE_UNKNOWN: the cluster service couldn't be read: $($_.Exception.Message)"
+        }
+        return
+    }
+    $clusterDatabase = Test-Path -LiteralPath (Join-Path $env:SystemRoot 'Cluster\CLUSDB')
+    if ("$($clusterService.StartType)" -eq 'Disabled' -and -not $clusterDatabase) {
         'NODE_NOT_CLUSTER_MEMBER'
         return
     }
@@ -173,7 +184,7 @@ Run this check on the affected machine first. This step changes nothing:
         $nodeNames = @(Get-ClusterNode -ErrorAction Stop | ForEach-Object { "$($_.Name)" })
     }
     catch {
-        "CLUSTER_STATE_UNKNOWN: $($_.Exception.Message)"
+        "CLUSTER_STATE_UNKNOWN: the cluster's node list couldn't be read (cluster service $($clusterService.StartType), $($clusterService.Status)): $($_.Exception.Message)"
         return
     }
     if ($nodeNames -contains $env:COMPUTERNAME) { 'NODE_IS_CLUSTER_MEMBER' } else { 'NODE_NOT_CLUSTER_MEMBER' }
@@ -182,9 +193,9 @@ Run this check on the affected machine first. This step changes nothing:
 
 | Result | Meaning | Next |
 | --- | --- | --- |
-| `NODE_NOT_CLUSTER_MEMBER` | The machine is being deployed or added and isn't a cluster member yet. | You may set its management adapter's DNS servers to the ones you'll enter in the deployment configuration: run the [Fast read-only check](#fast-read-only-check), then follow [Remediation](#remediation) step 3, the case for a cluster that isn't deployed yet. Step 3 records the current servers first, so that you can undo the change. |
+| `NODE_NOT_CLUSTER_MEMBER` | The machine is being deployed or added and isn't a cluster member yet: the cluster service isn't installed, or it is disabled and the machine has no cluster database (`%SystemRoot%\Cluster\CLUSDB`), or the cluster's node list doesn't include it. | You may set its management adapter's DNS servers to the ones you'll enter in the deployment configuration: run the [Fast read-only check](#fast-read-only-check), then follow [Remediation](#remediation) step 3, the case for a cluster that isn't deployed yet. Step 3 records the current servers first, so that you can undo the change. |
 | `NODE_IS_CLUSTER_MEMBER` | The machine is a member of a deployed cluster. | Don't change its DNS servers to different ones: Azure Local doesn't support changing DNS server settings after deployment ([management-adapter readiness guidance](./Networking/Troubleshoot-Network-Test-ManagementAdapterReadiness.md)). Run the [Fast read-only check](#fast-read-only-check), then follow [Remediation](#remediation): step 3 sets a node back to the servers entered at deployment, and step 4 fixes a DNS server the node already uses correctly. |
-| `CLUSTER_STATE_UNKNOWN` | The cluster service is installed and enabled, but the node list couldn't be read, so the machine's state is unknown. | Change nothing. Run the check on a node where `Get-Service ClusSvc` shows `Running`. If it prints `CLUSTER_STATE_UNKNOWN` there too, contact Microsoft support. |
+| `CLUSTER_STATE_UNKNOWN` | The cluster service couldn't be read, or the cluster's node list couldn't be read: for example the service is stopped, or it is disabled on a machine that still has a cluster database. A machine in this state can still be a cluster member. | Change nothing. On another node of the cluster, run `Get-ClusterNode`: if it lists this machine, follow the `NODE_IS_CLUSTER_MEMBER` row. If it doesn't, or there is no other node, contact Microsoft support with this output before you change this machine's DNS servers. |
 
 > **Do not guess DNS server IP addresses.** If you do not have the deployment's intended
 > DNS servers, stop and involve the network or DNS owner. Changing the management adapter
@@ -710,7 +721,7 @@ The first lines are the result. Both `SERVER_ANSWERS_WITHOUT_NAME` and
 | --- | --- | --- |
 | `ALL_SERVERS_RESOLVE` | Every server returned A records, whatever `Tcp53Reachability` shows. | This node passes; continue with [Verify the fix](#verify-the-fix) (before deployment, with the deployment validation). |
 | `SERVER_ANSWERS_WITHOUT_NAME` | The listed servers answered but returned no A record (`No A records`) or said the name doesn't exist (`Name does not exist`). | Step 3 decides whether the node uses the deployment's servers; if it does, fix the server's forwarders, conditional forwarders, or split-horizon zones (step 4). |
-| `SERVER_QUERY_FAILED` | The query to the listed servers failed. This points first to routing, firewall, service availability, or a timeout on the path to that server; it is not evidence that the server answered and returned zero A records. | Have the owner of the path to that server check it (step 4, `SERVER_QUERY_FAILED`), then run this step once more. If it still prints `SERVER_QUERY_FAILED` for that server, contact Microsoft support with this output. |
+| `SERVER_QUERY_FAILED` | The query to the listed servers failed. This points first to routing, firewall, service availability, or a timeout on the path to that server; it is not evidence that the server answered and returned zero A records. | Go to step 3 first: a stale or wrong DNS server address on the node also times out. If step 3 confirms the node should use that server, have the owner of the path to it check it (step 4, `SERVER_QUERY_FAILED`), then run this step once more. If it still prints `SERVER_QUERY_FAILED` for that server, contact Microsoft support with this output. |
 | `NO_DNS_SERVER_CONFIGURED` | No up adapter has a DNS server. | Step 3. |
 | `DNS_SERVERS_UNREAD` | The adapters or their DNS servers couldn't be read, so nothing was tested. | Run the step again in an elevated Windows PowerShell session; if it prints `DNS_SERVERS_UNREAD` again, contact Microsoft support. |
 | `EXTERNAL_NAME_UNKNOWN` | The agent didn't report a registration cloud this check maps to, so nothing was tested. | See the same row in the [Fast read-only check](#fast-read-only-check) results. |
@@ -905,6 +916,10 @@ line is the result, and one line per adapter follows. This step changes nothing:
             Alias = $r.InterfaceAlias
         }
     })
+    if ($lines.Count -eq 0) {
+        'RECORD_EMPTY: the record lists no adapter, so nothing was compared.'
+        return
+    }
     $changed = @($lines | Where-Object { $_.State -eq 'CHANGED' })
     $other = @($lines | Where-Object { $_.State -in 'MISSING', 'UNKNOWN' })
     if ($other.Count -eq 0 -and $changed.Count -eq 0) {
@@ -923,6 +938,7 @@ line is the result, and one line per adapter follows. This step changes nothing:
 | `ONE_ADAPTER_CHANGED` | Only the named adapter differs from the record. | If it is the adapter you changed, with the new servers, confirm the fix with step 2 and [Verify the fix](#verify-the-fix) (before deployment, with step 2 and the deployment validation). If domain or cluster name lookups start to fail, undo the change as below. |
 | `NO_ADAPTER_CHANGED` | Every adapter matches the record. | Before a change, this is expected. After a change, the change didn't apply: read the error from the change block. After an undo, the node is back to the record. |
 | `ADAPTERS_DIFFER` | More than one adapter changed, or an adapter is missing (`MISSING`) or its source can't be read (`UNKNOWN`). | Stop and undo the change as below. |
+| `RECORD_EMPTY` | The record file was read but lists no adapter, so nothing was compared. This doesn't confirm a change or an undo. | Don't make another change. If you already changed an adapter, set it by hand to the servers the record block printed before the change, and contact Microsoft support. |
 | `RECORD_UNREAD` | The record file couldn't be read, so nothing was compared. | Don't make another change. The block reads `dns-servers-before-change.json` in the profile folder of the account that saved it, so run the block once more as that account. If it prints `RECORD_UNREAD` again, contact Microsoft support. |
 
 To undo the change, put back the recorded servers. An adapter recorded as `static`
@@ -953,7 +969,12 @@ immediately, with no reboot.
         "RECORD_UNREAD: $($_.Exception.Message)"
         return
     }
-    foreach ($r in @($record | ForEach-Object { $_ })) {
+    $recorded = @($record | ForEach-Object { $_ })
+    if ($recorded.Count -eq 0) {
+        'RECORD_EMPTY: the record lists no adapter, so nothing was restored.'
+        return
+    }
+    foreach ($r in $recorded) {
         $now = Get-DnsClientServerAddress -InterfaceAlias $r.InterfaceAlias -AddressFamily IPv4 -ErrorAction SilentlyContinue
         if (-not $now) { "NOT_RESTORED: $($r.InterfaceAlias): adapter not found."; continue }
         $src = & $sourceOf $now.InterfaceIndex
@@ -981,8 +1002,10 @@ immediately, with no reboot.
 ```
 
 Each adapter it changed prints `RESTORED`, and an adapter it couldn't put back prints
-`NOT_RESTORED` with the reason; an adapter that already matched prints nothing. Then
-run the compare block again: it must print `NO_ADAPTER_CHANGED`. If it prints
+`NOT_RESTORED` with the reason; an adapter that already matched prints nothing.
+`RECORD_EMPTY` means the record lists no adapter, so nothing was restored; follow its row
+in the compare table above. Then run the compare block again: it must print
+`NO_ADAPTER_CHANGED`. If it prints
 `ONE_ADAPTER_CHANGED` or `ADAPTERS_DIFFER`, or the undo printed `NOT_RESTORED`, set
 that adapter by hand to the recorded servers and contact Microsoft support.
 
