@@ -62,6 +62,15 @@ The module reports its results only in PowerShell. Where they appear, and where 
 
 ## Installation
 
+Check whether the module is installed. This check changes nothing:
+
+```powershell
+if (Get-Module -Name Support.AksArc -ListAvailable) { 'MODULE-INSTALLED' } else { 'MODULE-MISSING' }
+```
+
+- `MODULE-INSTALLED`: skip the install block below, run the update block after it, and then continue with [Test for known issues](#test-for-known-issues).
+- `MODULE-MISSING`: run the install block below.
+
 **Changes:** installs the Support.AksArc module from the PowerShell Gallery and loads it into the current PowerShell session. It doesn't change Azure Local, MOC, or your workloads.
 
 ```powershell
@@ -73,7 +82,7 @@ The module reports its results only in PowerShell. Where they appear, and where 
 
 `Install-Module` asks you to confirm installing from the PSGallery repository, which isn't trusted by default, and to accept the module license. Answer Yes to both. When the module loads, it shows a disclaimer that starts with `THE SOFTWARE IS PROVIDED "AS IS"` and then prints `Checking if you are on the latest version`. It can also show a warning that some commands from the module `Common` use unapproved verbs. These are expected.
 
-If the module was already installed, update it before you use it, so that you run the current tests:
+If the module was already installed, update it before you use it, so that you run the current tests. If the newest version is already installed, `Update-Module` installs nothing:
 
 **Changes:** replaces the installed Support.AksArc module with the newest version from the PowerShell Gallery and reloads it.
 
@@ -186,7 +195,7 @@ Then check whether the module's fix would remove VMs. This check runs only that 
 
 - `NO-VM-REMOVAL`: the fix would remove no VMs. Run the block below.
 - `VM-REMOVAL-PENDING`: the module's fix would stop and remove the VMs that the message lists, and any other VM whose name contains one of those names. Run the block below, which fixes every other failed test and never removes VMs, and follow [If the fix would remove VMs](#if-the-fix-would-remove-vms) for the VM removal.
-- `TEST-DID-NOT-RUN`: the test ran no checks. Use the results table above to find out why.
+- `TEST-DID-NOT-RUN`: the test ran no checks. Use the results table above to find out why. Run the block below anyway; it never removes VMs.
 
 Run this block after the solution update check printed `NO-UPDATE-IN-PROGRESS`, or `UPDATE-SCHEDULED` with a start time after the block will finish, whatever the VM removal check printed. It fixes every failed test except `Validate Virtual Machine Stuck In Deleting Due To OS Disk Lock`, which removes VMs and is left to [If the fix would remove VMs](#if-the-fix-would-remove-vms). It runs the test and reads each test's ID from its `Running test: <test name> with ID: <ID>` line. Then it runs the remediation for each test that failed, had an error, or stopped the run as a critical test, except `MOC-0017`. A critical test that fails stops the test run, so the tests after it don't run. After the block fixes that test, it runs the test again, for at most 4 passes. While it runs, it prints:
 
@@ -379,11 +388,27 @@ After any remediation, run this check. It runs only those two tests and changes 
 
 #### If the machine is Up or Paused
 
-**Operator action.** An administrator restarts the machine as described in [Suspend and resume Azure Local machines for maintenance](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance): suspend and drain it, restart it, and resume it. Done looks like: `Get-ClusterNode` shows the machine `Up`, and the check above prints `NO-MANUAL-RESTART`.
+**Changes:** suspending and draining the machine moves its workloads to other machines, and resuming it returns it to the instance. On a single-machine instance there is no other machine, so its VMs stop until the machine is back.
 
-**Changes:** the restart moves the machine's workloads to other machines, restarts it, and returns it to the instance. On a single-machine instance there is no other machine, so its VMs stop until the restart finishes.
+**Plan for:** the instance runs with one machine fewer until the machine is back. Do this in a maintenance window.
 
-**Plan for:** the instance runs with one machine fewer until the restart finishes. Restart in a maintenance window.
+**Operator action.** An administrator, in a PowerShell, console, or Remote Desktop session on a machine of the instance, or in Windows Admin Center, follows [Suspend and resume Azure Local machines for maintenance](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance) for the machine that the message names: suspend and drain it, restart it, and resume it by finishing every step of "Resume a machine" in that article, including `New-MocPhysicalNode` if you ran `Remove-MocPhysicalNode` when you suspended it. On a single-machine instance, `Remove-MocPhysicalNode` and `New-MocPhysicalNode` don't apply. Before you start, the other machines must be `Up`. Done looks like: you finished the resume steps, and the check below prints `ALL-MACHINES-UP`.
+
+Run this on any machine of the instance. It reads the state of every machine from the cluster and changes nothing:
+
+```powershell
+try {
+    $nodes = @(Get-ClusterNode -ErrorAction Stop)
+    if ($nodes.Count -eq 0) { throw 'the instance returned no machines.' }
+    $notUp = @($nodes | Where-Object { [string]$_.State -ne 'Up' })
+    if ($notUp.Count -eq 0) { 'ALL-MACHINES-UP' }
+    else { 'MACHINE-NOT-UP'; $notUp | ForEach-Object { "$($_.State): $($_.Name)" } }
+} catch { "NODE-CHECK-ERROR: $($_.Exception.Message)" }
+```
+
+- `ALL-MACHINES-UP`: every machine is `Up` in the cluster. If you haven't finished the resume steps in the linked article, finish them first. Then run the check in [If a test has no automatic fix](#if-a-test-has-no-automatic-fix) again.
+- `MACHINE-NOT-UP`: the lines after it name each machine that isn't `Up`, with its state. If the machine you restarted is `Paused`, it wasn't resumed: finish "Resume a machine" in the linked article, including `New-MocPhysicalNode` if you ran `Remove-MocPhysicalNode` (neither applies on a single-machine instance), and then run this check again. If it's in any other state, it isn't back yet: wait a few minutes and run this check again. If it stays in this state, contact Microsoft Support.
+- `NODE-CHECK-ERROR`: the instance couldn't be queried, for example while the only machine of a single-machine instance restarts. Wait a few minutes and run this check again. If it stays in this state, contact Microsoft Support.
 
 #### If the machine is Down
 
@@ -428,9 +453,7 @@ After any remediation, run this check. It runs only those two tests and changes 
 
    Each result names the machine it checked in `Machine=`. Keep this PowerShell window open: the command that starts the Cluster service uses that machine.
 
-2. Check the machine from its baseboard management controller (BMC) or at the machine. Restart it only if it's powered off or doesn't respond at all, from its console or on the network. If it's powered on and responds, don't restart it; contact Microsoft Support.
-
-   On an instance with more than one machine, run this on a machine that is `Up` to confirm that the clustered VMs of the machine that is `Down` moved to other machines. It finds that machine the same way as step 1, and changes nothing:
+2. On an instance with more than one machine, run this on a machine that is `Up` to confirm that the clustered VMs of the machine that is `Down` moved to other machines. It finds that machine the same way as step 1, and changes nothing:
 
    ```powershell
    try {
@@ -441,9 +464,9 @@ After any remediation, run this check. It runs only those two tests and changes 
    } catch { "FAILOVER-CHECK-ERROR: $($_.Exception.Message)" }
    ```
 
-   Restart the machine only if this prints `ROLES-MOVED` for the machine that step 1 checked. `ROLES-NOT-MOVED` lists the roles that didn't move, and `FAILOVER-CHECK-ERROR` means the check didn't find exactly one machine that is `Down` or the instance couldn't be queried, so the check couldn't confirm that the VMs moved. In both cases, don't restart the machine. Contact Microsoft Support.
+   `ROLES-MOVED` for the machine that step 1 checked means its clustered VMs moved; go to step 3. `ROLES-NOT-MOVED` lists the roles that didn't move, and `FAILOVER-CHECK-ERROR` means the check didn't find exactly one machine that is `Down` or the instance couldn't be queried, so the check couldn't confirm that the VMs moved. In both cases, don't restart the machine. Contact Microsoft Support.
 
-3. **Operator action.** An administrator turns on or restarts the machine from its BMC or at the machine, only after step 2 shows that it's off or unresponsive and, on an instance with more than one machine, that its VMs moved. Done looks like: step 4 prints `MACHINE-UP-OR-PAUSED`.
+3. **Operator action.** An administrator checks the machine from its baseboard management controller (BMC) or at the machine, and turns it on or restarts it from there only if it's powered off or doesn't respond at all, from its console or on the network, and, on an instance with more than one machine, step 2 printed `ROLES-MOVED`. If it's powered on and responds, don't restart it; contact Microsoft Support. Done when the BMC shows the machine powered on and step 4, run on a machine that is `Up`, prints `MACHINE-UP-OR-PAUSED`.
 
 4. Run this on any machine that is `Up` (on a single-machine instance, on that machine), until it prints `MACHINE-UP-OR-PAUSED`. Step 1 found exactly one machine that is `Down`, so when every machine is `Up` or `Paused`, that machine is back. It changes nothing:
 
