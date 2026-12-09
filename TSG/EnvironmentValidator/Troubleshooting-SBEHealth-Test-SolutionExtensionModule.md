@@ -388,8 +388,9 @@ field the product keeps current; partner results have no other status field. The
 - `SBE_MORE_THAN_ONE_RUN`: more than one SBE health run, such as the scheduled daily health check,
   wrote results in the same window, and none of them failed the module, properties, or credentials
   check. A scheduled run checks the installed SBE, not the one you re-staged, so its results don't
-  show that your rerun passed. Run both step 3 blocks again for your next rerun; the rerun block
-  reruns the same update, also from `ReadyToInstall`.
+  show that your rerun passed. For your next rerun, run the start-time block in step 3 again, then
+  start the rerun as in step 3: during an update, run the rerun block again (it reruns the same
+  update, also from `ReadyToInstall`); during deployment, re-run the deployment validation step.
 - `SBE_NO_RESULTS_YET` or `SBE_MODULE_RESULT_NOT_FOUND` while your rerun is still running: it hasn't
   written its results yet. Wait for it to finish and run the block again.
 - `SBE_NO_RESULTS_YET` after your rerun has finished: this node didn't run the check. Run this block
