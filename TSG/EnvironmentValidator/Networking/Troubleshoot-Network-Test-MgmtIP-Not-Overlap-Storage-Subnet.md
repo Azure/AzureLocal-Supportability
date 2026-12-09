@@ -759,7 +759,7 @@ After making changes, run the same check as in Step 1 on every machine you chang
 
 | First line | Next step |
 |---|---|
-| `NO_OVERLAP` | The fix worked on this machine. When every machine prints it, run the readiness check or the deployment validation again. |
+| `NO_OVERLAP` | If a storage adapter is in the table, the fix worked on this machine. If no storage adapter is in the table (for example, before deployment the storage adapters have no addresses), the check didn't compare storage; compare the management subnet with the storage subnets in your deployment configuration (Step 2) before you conclude the fix worked. When every machine is done, run the readiness check or the deployment validation again. |
 | `OVERLAP` | The management subnet still overlaps the adapter on that line. Go back to Step 3 or Step 4 for that adapter. |
 | `NOTHING_TO_COMPARE` | Storage addresses aren't assigned yet. Run the deployment validation again; it compares the configuration itself. |
 | `MGMT_ADAPTER_MISMATCH` | A default route is on an adapter other than the management adapter. If the check at the end of Step 2 prints `MGMT_CHANGE_NOT_DEPLOYED` and the adapter named on the line is a storage adapter, follow [Storage adapter has default route configured](Troubleshoot-Network-Test-StorageAdapterReadiness.md) for it; if it's another adapter, follow [AzureLocal_Network_Test_NetworkDefaultGatewayRequirement](Troubleshoot-Network-Test-NetworkDefaultGatewayRequirement.md). Then run this check again once. If that check prints `MGMT_CHANGE_DEPLOYED_INSTANCE`, or this line repeats, don't remove any route; contact Microsoft Support with the line. |

@@ -244,6 +244,11 @@ After the health check finishes, confirm the previously failing validator is no 
         'HEALTH_RESULT_READ_ERROR: the update environment has no health check results'
         return
     }
+    # Without -FullHealthCheckDetails an empty list means "no failed results" only if the health check succeeded
+    if ($results.Count -eq 0 -and "$($environment.HealthState)" -ne 'Success') {
+        "HEALTH_RESULT_NOT_VERIFIED: HealthState is $($environment.HealthState), but no health check results were returned"
+        return
+    }
     $exceptions = @($results | Where-Object { $_.Title -eq 'Environment Validator Exception' })
     $notSuccess = @($results | Where-Object { "$($_.Status)" -ne 'SUCCESS' })
     # Failed results with Severity INFORMATIONAL don't block an update
@@ -273,6 +278,7 @@ After the health check finishes, confirm the previously failing validator is no 
 | `HEALTH_CHECK_CLEAN` | No validator throws, and every result that isn't SUCCESS has Severity Informational. Informational results are listed but don't block the update. | The update can proceed. |
 | `VALIDATOR_EXCEPTION_REMAINS` | A validator still throws. | Go back to Step 1 once to read its new exception. If the same exception remains after you fixed it, contact Microsoft Support. |
 | `HEALTH_CHECK_ITEMS_NOT_SUCCESS` | No validator throws any more, but the listed results failed with Severity Critical or Warning. Each names its own remediation. A Critical result blocks the update, and a Warning result can. | Fix the listed results with their articles, then run Step 3 again. If the same results remain after one more run of Step 3, contact Microsoft Support with the output. |
+| `HEALTH_RESULT_NOT_VERIFIED` | The health check did not succeed, but this build returned no results that show why, so the fix isn't verified. | Run Step 3 again. If this result remains after one more run of Step 3, contact Microsoft Support with the output. |
 | `HEALTH_RESULT_READ_ERROR` | The results couldn't be read, so nothing was checked. | Run this block again once in an elevated session on a machine of the instance. If it fails again, contact Microsoft Support with the message. |
 
 ## Related Issues
