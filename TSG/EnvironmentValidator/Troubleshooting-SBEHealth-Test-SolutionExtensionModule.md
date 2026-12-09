@@ -92,7 +92,7 @@ How this failure looks in each administrator tool. A `shown` row names the signa
 | --- | --- | --- |
 | PowerShell on an Azure Local node | shown | On the node that ran the check, the Event ID 17205 query in this section (or `Get-SolutionUpdateEnvironment -FullHealthCheckDetails` after a system health check) returns `AzStackHci_SBEHealth_Test-SolutionExtensionModule_<node>` with `Status` `FAILURE` and `Detail` "The SolutionExtension module could not be validated. An exception occurred while validating the SolutionExtension module: SBE content integrity check failed. ...". |
 | Azure portal | shown | In the Azure portal > your Azure Local instance > Settings > Updates, the system health check results list `SBE Test SolutionExtensionModule Health Check` as failed, with the detail "The SolutionExtension module could not be validated. An exception occurred while validating the SolutionExtension module: SBE content integrity check failed." The portal renders the update service's health check record; on a node, `Get-SolutionUpdateEnvironment -FullHealthCheckDetails` returns the same result. |
-| Windows event logs | shown | Event Viewer > Applications and Services Logs > AzStackHciEnvironmentChecker (provider AzStackHciEnvironmentChecker/Telemetry), on the node that ran the check: Event ID 17205 at level Warning for the result, plus Event ID 17201 at level Error ("Invoke-AzStackHciSBEHealthValidation failed ... The SolutionExtension module could not be validated") and Event ID 17203 errors with the exception. Filter on `Name` = `AzStackHci_SBEHealth_Test-SolutionExtensionModule_<node>`: Event ID 17205 is written for every check, at level Warning for a failure and Information for a pass. If you are not sure which node ran the check, check each one. |
+| Windows event logs | shown | Event Viewer > Applications and Services Logs > AzStackHciEnvironmentChecker (provider AzStackHciEnvironmentChecker/Telemetry), on the node that ran the check: Event ID 17205 at level Warning for the result, plus Event ID 17201 at level Error ("Invoke-AzStackHciSBEHealthValidation failed ... The SolutionExtension module could not be validated") and Event ID 17203 errors with the exception. Filter on `Name` = `AzStackHci_SBEHealth_Test-SolutionExtensionModule_<node>`: Event ID 17205 is written at level Warning for a failure and at level Information for a benign skip (`SUCCESS`). A module that is validated writes no result of its own, so no Event ID 17205 entry appears for it; step 4 shows how to confirm a pass. If you are not sure which node ran the check, check each one. |
 | Cluster logs using Get-ClusterLog | not-evident | Not evident in the cluster logs: Get-ClusterLog for the period the failure was present contains no entry for it. Scope checked: `Get-ClusterLog` from every node for the period the failure is present. The check reads the SBE files on the infrastructure volume and writes an Environment Checker result; it doesn't change a cluster resource or write a failover clustering event, so the cluster log has nothing to record. |
 | Windows Failover Cluster Manager | absent | Not characterized. |
 | Windows Admin Center (standalone host) | shown | In Windows Admin Center, connect to the node that ran the check and open Events: the AzStackHciEnvironmentChecker log shows the Event ID 17201 error "Invoke-AzStackHciSBEHealthValidation failed ... The SolutionExtension module could not be validated" and the Event ID 17205 warning for the check. This comes from the data Windows Admin Center's own tool scripts return on a node, not from a view of the rendered page. |
@@ -232,7 +232,8 @@ from `ReadyToInstall`, `DownloadFailed`, or `PreparationFailed`. If the block st
 that update and hasn't yet seen it finish, and the update is still running (`State` `Downloading`,
 `Preparing`, or `HealthChecking`), the block waits for it instead of starting another run; if that
 rerun has finished since, the block prints its result without starting another run. It doesn't
-wait on any other run, including a run of the same update that it didn't start. Keep
+wait on any other run, including a run of the same update that it didn't start, and it starts
+nothing while any update is installing (`State` `Installing`). Keep
 `-PrepareOnly`: without it, the update installs once the checks pass.
 
 **Changes:** starts the update's preparation and readiness checks again with `-PrepareOnly`, and
@@ -251,6 +252,8 @@ and doesn't restart machines or move running VMs.
     $inProgress = 'Downloading', 'Preparing', 'HealthChecking'
     $all = @(Get-SolutionUpdate)
     $running = @($all | Where-Object { $inProgress -contains "$($_.State)" })
+    # An installing update is never this block's rerun, so it always blocks a new one
+    $installing = @($all | Where-Object { "$($_.State)" -eq 'Installing' })
     $savedUpdate = $null
     if ($savedRunning) { $savedUpdate = @($all | Where-Object { "$($_.ResourceId)" -eq $savedId })[0] }
     $savedState = "$($savedUpdate.State)"
@@ -264,7 +267,7 @@ and doesn't restart machines or move running VMs.
         return
     }
     $candidates = @($all | Where-Object { "$($_.State)" -eq 'HealthCheckFailed' -or ($savedId -and "$($_.ResourceId)" -eq $savedId -and @('ReadyToInstall', 'DownloadFailed', 'PreparationFailed') -contains "$($_.State)") })
-    if ($running.Count -gt 0 -and -not ($running.Count -eq 1 -and $savedRunning -and "$($running[0].ResourceId)" -eq $savedId)) {
+    if ($installing.Count -gt 0 -or ($running.Count -gt 0 -and -not ($running.Count -eq 1 -and $savedRunning -and "$($running[0].ResourceId)" -eq $savedId))) {
         'SBE_UPDATE_OTHER_RUNNING: another update run is in progress, so no rerun was started.'
     } elseif ($running.Count -eq 0 -and $candidates.Count -eq 0) {
         'SBE_UPDATE_NOT_FOUND: no solution update is in HealthCheckFailed, so no rerun was started.'
@@ -333,7 +336,8 @@ The block prints one of these:
   **Related**), then run both step 3 blocks again. The rerun block reruns the same update from
   `DownloadFailed` or `PreparationFailed`.
 - `SBE_UPDATE_OTHER_RUNNING`: an update run that this block didn't start is in progress, for example
-  a preparation started from the Azure portal, of this update or another one. The block started
+  a preparation started from the Azure portal, of this update or another one, or an update in
+  `Installing`. The block started
   nothing and lists the solution updates and their `State`. Wait for that run to finish, then run
   both step 3 blocks again.
 - `SBE_UPDATE_NOT_FOUND` or `SBE_UPDATE_MORE_THAN_ONE`: the block started nothing and lists the
