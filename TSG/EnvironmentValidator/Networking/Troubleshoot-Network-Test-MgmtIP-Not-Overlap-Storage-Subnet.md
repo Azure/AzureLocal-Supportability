@@ -193,7 +193,7 @@ On the affected machine, run the following check in an elevated PowerShell sessi
 
 | First line | Meaning | Next step |
 |---|---|---|
-| `OVERLAP` | The management subnet overlaps the subnet of the adapter named on that line. There is one line per overlapping pair. | Fix it with Option A (Step 3) or Option B (Step 4). |
+| `OVERLAP` | The management subnet overlaps the subnet of the adapter named on that line. There is one line per overlapping pair. | Run the check at the end of Step 2, then fix it with Option A (Step 3) or Option B (Step 4) if it allows. |
 | `NO_OVERLAP` | The management subnet doesn't overlap any other adapter's subnet on this machine. | Nothing to fix on this machine. Run the check on every machine of the instance. |
 | `NOTHING_TO_COMPARE` | Only the management adapter has an IPv4 address, so there is nothing to compare. This is normal before deployment assigns the storage addresses. | Compare the management subnet with the storage subnets in your deployment configuration (Step 2), then run the deployment validation again. |
 | `MGMT_ADAPTER_MISMATCH` | A default route is on an adapter other than the management adapter (the line names both), so the check compares nothing. A storage adapter shouldn't have a default route. | Follow [Storage adapter has default route configured](Troubleshoot-Network-Test-StorageAdapterReadiness.md) for the adapter named on the line, then run this check again once. |
@@ -223,11 +223,43 @@ Check your deployment configuration and network plan:
 **Static Storage IP:**
 - Storage subnets are defined in the `storageNetworks` section of your deployment configuration
 
+Both fixes below are for a machine that isn't part of a deployed instance yet. On a deployed instance, the cluster IP address and the infrastructure IP range have to stay on the same subnet as the machines' management addresses and can't be changed after deployment, the DNS servers can't be changed after deployment, and the validator expects each machine's management address to stay the one it was deployed with ([Network considerations for cloud deployments of Azure Local](https://learn.microsoft.com/azure/azure-local/plan/cloud-deployment-network-considerations)). Custom storage addresses are also set only at deployment. So before you choose a fix, run this read-only check on the machine:
+
+```powershell
+& {
+    # Read-only: tells a machine that already belongs to a deployed instance apart from one that isn't deployed yet
+    try {
+        $clusterService = @(Get-CimInstance -ClassName Win32_Service -Filter "Name='ClusSvc'" -ErrorAction Stop)
+        $member = $false
+        if ($clusterService.Count -gt 0 -and $clusterService[0].State -eq 'Running') {
+            $member = @(Get-ClusterNode -ErrorAction Stop | Where-Object { $_.Name -eq $env:COMPUTERNAME }).Count -gt 0
+        }
+        $clusterDatabase = Test-Path -LiteralPath (Join-Path $env:SystemRoot 'Cluster\CLUSDB')
+    } catch {
+        "MGMT_CHANGE_STATE_UNKNOWN: $($_.Exception.Message)"
+        return
+    }
+    if ($member) {
+        "MGMT_CHANGE_DEPLOYED_INSTANCE: $env:COMPUTERNAME is a member of a running cluster"
+    } elseif ($clusterDatabase) {
+        "MGMT_CHANGE_DEPLOYED_INSTANCE: a cluster has been configured on $env:COMPUTERNAME (its cluster database exists), although the cluster service isn't running"
+    } else {
+        "MGMT_CHANGE_NOT_DEPLOYED: $env:COMPUTERNAME isn't part of a cluster yet"
+    }
+}
+```
+
+| First line | Next step |
+|---|---|
+| `MGMT_CHANGE_NOT_DEPLOYED` | The machine isn't part of a deployed instance. Continue with Option A (Step 3) or Option B (Step 4). |
+| `MGMT_CHANGE_DEPLOYED_INSTANCE` | The machine belongs to a deployed instance (for example, the failure came from a pre-update health check). Don't use Option A or Option B, and don't change the management or storage addresses by hand. Contact Microsoft Support with this result and the validator's `Detail` text. |
+| `MGMT_CHANGE_STATE_UNKNOWN` | The cluster state couldn't be read, so nothing was decided. Run the check again once in an elevated session. If it prints this again, contact Microsoft Support with the line before you change anything. |
+
 ##### Step 3: Option A, Change Management IP Subnet (Recommended)
 
-Move the management network to a different subnet.
+Use this option only when the check at the end of Step 2 printed `MGMT_CHANGE_NOT_DEPLOYED`. It moves the management network to a different subnet.
 
-Before you change anything, save the management adapter's current settings so you can put them back. The block finds the management adapter the same way as Step 1 (set `$mgmtAdapterName` at its top too if the machine has no management intent), and the checks and the rollback below use the adapter it saved. It saves only this machine's own static address(es) on the adapter: it skips any address that a cluster `IP Address` resource owns (it asks the cluster when the cluster service is running) and any address marked `SkipAsSource`, so cluster and service addresses that move between machines are never saved or put back. Run this block on the machine, in an elevated PowerShell session, as the same user who will run the rollback.
+Before you change anything, save the management adapter's current settings so you can put them back. The block first repeats the Step 2 check and saves nothing on a machine that belongs to a deployed instance. It finds the management adapter the same way as Step 1 (set `$mgmtAdapterName` at its top too if the machine has no management intent), and the checks and the rollback below use the adapter it saved. It saves only this machine's own static address(es) on the adapter: it skips any address that a cluster `IP Address` resource owns (it asks the cluster when the cluster service is running) and any address marked `SkipAsSource`, so cluster and service addresses that move between machines are never saved or put back. Run this block on the machine, in an elevated PowerShell session, as the same user who will run the rollback.
 
 **Changes:** Writes one file, `MgmtIpOriginalSettings.json`, to your local application data folder. It changes no network setting.
 
@@ -238,6 +270,16 @@ Before you change anything, save the management adapter's current settings so yo
     # Saves this machine's own static management address(es), default routes and DNS servers before Option A
     $savePath = Join-Path $env:LOCALAPPDATA 'MgmtIpOriginalSettings.json'
     try {
+        # Option A is only for a machine that isn't part of a deployed instance yet
+        $clusterService = @(Get-CimInstance -ClassName Win32_Service -Filter "Name='ClusSvc'" -ErrorAction Stop)
+        $member = $false
+        if ($clusterService.Count -gt 0 -and $clusterService[0].State -eq 'Running') {
+            $member = @(Get-ClusterNode -ErrorAction Stop | Where-Object { $_.Name -eq $env:COMPUTERNAME }).Count -gt 0
+        }
+        if ($member -or (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'Cluster\CLUSDB'))) {
+            "MGMT_CHANGE_DEPLOYED_INSTANCE: $env:COMPUTERNAME belongs to a deployed instance, so nothing was saved"
+            return
+        }
         $routes = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
             Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' })
         $allAddresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop)
@@ -327,6 +369,7 @@ Before you change anything, save the management adapter's current settings so yo
 
 | First line | Next step |
 |---|---|
+| `MGMT_CHANGE_DEPLOYED_INSTANCE` | The machine belongs to a deployed instance, so nothing was saved. Don't make this change; see the `MGMT_CHANGE_DEPLOYED_INSTANCE` row of the Step 2 table. |
 | `SETTINGS_SAVED` | The machine's own addresses on the adapter, its default gateways and DNS servers are listed below the line. Check that the listed address is the one you're changing, then continue with the change. |
 | `NODE_ADDRESS_NOT_FOUND` | The adapter has no static address of its own (for example, it gets its address from DHCP). This procedure changes a static address only; don't continue with it. |
 | `MGMT_ADAPTER_MISMATCH`, `MGMT_ADAPTER_NOT_GIVEN` or `MGMT_ADAPTER_UNKNOWN` | The management adapter isn't confirmed, so nothing was saved. Don't change anything yet; do what the row for that result in the Step 1 table says, then run this block again. |
@@ -569,7 +612,7 @@ If it prints `SAVED_SETTINGS_MISSING`, there is nothing to restore from for this
 
 ##### Step 4: Option B, Change Storage IP Subnets
 
-Alternatively, change the storage network subnets (less common):
+Use this option only when the check at the end of Step 2 printed `MGMT_CHANGE_NOT_DEPLOYED`. Alternatively, change the storage network subnets (less common):
 
 **For Auto-IP Storage:**
 - Storage subnets are hardcoded to 10.71.x.0/24
