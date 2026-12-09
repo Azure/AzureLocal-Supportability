@@ -94,7 +94,7 @@ If such solution extension implemented tests prior to deployment they should be 
 
 ## Scenario: Deployment failures in action plan
 
-Once the deployment action plan starts, the `C:\CloudDeployment\logs\CloudDeployment.*.log` file(s) can be consulted if additional information is desired (to have more context around the exception message reported in the portal). These logs are only on the first node, the machine the deployment was started from, so run this there. It shows the last lines of the newest log that mention SBE together with the word error, exception, failed or failure. This step changes nothing.
+Once the deployment action plan starts, the `C:\CloudDeployment\logs\CloudDeployment.*.log` file(s) can be consulted if additional information is desired (to have more context around the exception message reported in the portal). These logs are only on the first node, the machine the deployment was started from, so run this there. It shows the last lines of the newest log that mention SBE together with the word error, exception, failed or failure. It skips the `Getting SBE info to decorate exception.` and `SBE info to decorate exception: <package>` lines, which the SBE steps write in their normal path whether or not anything failed. This step changes nothing.
 
 ```powershell
 & {
@@ -103,7 +103,7 @@ Once the deployment action plan starts, the `C:\CloudDeployment\logs\CloudDeploy
         $null = Get-Item -LiteralPath 'C:\CloudDeployment\logs' -ErrorAction Stop
         $log = Get-ChildItem -LiteralPath 'C:\CloudDeployment\logs' -Filter 'CloudDeployment.*.log' -ErrorAction Stop | Sort-Object LastWriteTime -Descending | Select-Object -First 1
         if (-not $log) { 'NO_DEPLOYMENT_LOG'; return }
-        $hits = @(Select-String -LiteralPath $log.FullName -Pattern 'SBE' -SimpleMatch -ErrorAction Stop | Where-Object { $_.Line -match '\b(error|exception|failed|failure)\b' } | Select-Object -Last 20)
+        $hits = @(Select-String -LiteralPath $log.FullName -Pattern 'SBE' -SimpleMatch -ErrorAction Stop | Where-Object { $_.Line -match '\b(error|exception|failed|failure)\b' -and $_.Line -notmatch 'decorate exception' } | Select-Object -Last 20)
     } catch [System.Management.Automation.ItemNotFoundException] {
         'NO_DEPLOYMENT_LOG'
         return
