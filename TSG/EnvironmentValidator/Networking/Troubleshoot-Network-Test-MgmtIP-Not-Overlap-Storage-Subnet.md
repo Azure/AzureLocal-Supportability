@@ -19,6 +19,21 @@
 
 This validator checks that the management IP subnet does not overlap with any storage network subnet. Overlapping subnets can cause routing issues and prevent storage traffic from functioning correctly.
 
+## Where this failure appears
+
+How this failure looks in each administrator tool. A `shown` row names the signal and where to find it, a `not-evident` row states the scoped check that found nothing, and an `absent` row is not characterized yet.
+
+| Surface | Status | Evidence |
+| --- | --- | --- |
+| PowerShell on an Azure Local node | shown | On the node that ran the check, the validator result (`Invoke-AzStackHciNetworkValidation -PassThru`, or the newest Event ID 17205 for the check) reports `AzureLocal_Network_Test_Node_ManagementIP_Not_Overlap_With_Storage_Subnet` with `Status` `FAILURE` and `AdditionalData.Detail` "Management IP <IP address> on subnet <subnet> overlaps with storage subnet(s): <subnet>.". Step 1 on the machine shows which adapters overlap. |
+| Azure portal | absent | Not characterized. |
+| Windows event logs | shown | Event Viewer > Applications and Services Logs > AzStackHciEnvironmentChecker (provider AzStackHciEnvironmentChecker/Telemetry), Event ID 17205, level Warning. Filter on `Name` = `AzureLocal_Network_Test_Node_ManagementIP_Not_Overlap_With_Storage_Subnet`: Event ID 17205 is written for every check, at level Warning for a failure and Information for a pass. The JSON message carries `AdditionalData.Status` `FAILURE` and the overlap detail. The event is on the node that ran the check; if you are not sure which node that was, check each one. |
+| Cluster logs using Get-ClusterLog | not-evident | Not evident in the cluster logs: Get-ClusterLog for the period the failure was present contains no entry for it. Scope checked: `Get-ClusterLog` from every node for the period the failure is present. The check reads the host network configuration and the management adapter's addresses and writes an Environment Checker result; it doesn't change a cluster resource or write a failover clustering event, so the cluster log has nothing to record. |
+| Windows Failover Cluster Manager | not-evident | Not evident in Failover Cluster Manager: no role, resource, or node changed state and no cluster event was raised while the failure was present. Scope checked: cluster roles, resources, and nodes, and FailoverClustering Critical, Error, and Warning events, while the failure is present. The check doesn't take a cluster role, resource, network, or node offline; it only writes an Environment Checker result, so Failover Cluster Manager shows nothing for it. |
+| Windows Admin Center (standalone host) | shown | In Windows Admin Center, connect to the node that ran the check and open Events: the AzStackHciEnvironmentChecker log shows the Event ID 17205 warning whose message names `AzureLocal_Network_Test_Node_ManagementIP_Not_Overlap_With_Storage_Subnet` with the overlap detail. This comes from the data Windows Admin Center's own tool scripts return on a node, not from a view of the rendered page. |
+| Windows Admin Center in the Azure portal | absent | Not characterized. |
+| Component / tool log files (on disk) | shown | The Environment Checker log of the account that ran the check, `%USERPROFILE%\.AzStackHci\AzStackHciEnvironmentChecker.log` on that node, has a `[Test-NwkValidator_MgmtIpConfigurationForStaticDeployment]` line "Management IP <IP address> on subnet <subnet> overlaps with storage subnet(s): <subnet>.". The system health check writes the same line to `$env:LocalRootFolderPath\MASLogs\AzStackHciEnvironmentChecker_<timestamp>.log` on the node that ran it. |
+
 ## Requirements
 
 For static IP deployments:
