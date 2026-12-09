@@ -206,15 +206,17 @@ Then re-run SBE health validation once. Start only one rerun, so step 4 can tie 
   `HealthChecking`, and after that until it shows `ReadyToInstall` (the checks passed) or
   `HealthCheckFailed` (the checks failed). If `State` still shows what it showed before you
   started the command (for example `HealthCheckFailed` or `ReadyToInstall`) a few minutes later,
-  the rerun didn't start: start it again, which is still your one rerun. `DownloadFailed` or
-  `PreparationFailed` means preparation stopped before the readiness checks ran, so this rerun
-  didn't check the module: resolve that failure first (see **Update via PowerShell** under
-  **Related**), then repeat this step. Keep `-PrepareOnly`: without it, the update installs once
+  the rerun may not have started. Before you start it again, run the step 4 block on each node
+  where you ran the step 3 block: if any node prints something other than `SBE_NO_RESULTS_YET`,
+  the rerun did run and finished between your checks, so don't start another. If every node
+  prints `SBE_NO_RESULTS_YET`, the rerun didn't start: start it again, which is still your one
+  rerun. `DownloadFailed` or `PreparationFailed` means preparation stopped before the readiness
+  checks ran, so this rerun didn't check the module: resolve that failure first (see **Update via
+  PowerShell** under **Related**), then repeat this step. Keep `-PrepareOnly`: without it, the update installs once
   the checks pass. After a `-PrepareOnly` run, start the update install from PowerShell, not the
   Azure portal (see **Update via PowerShell** under **Related**). In the portal, **Try again**
-  retries the readiness checks and then resumes the update, so it isn't a check-only rerun. If you
-  use **Try again** instead, that run is the rerun: run the block above right before you start
-  it, and don't start another.
+  retries the readiness checks and then resumes the update, which can restart machines, so don't
+  use it for this rerun.
 - **During deployment:** re-run the deployment validation step (see the Azure Local deployment
   troubleshooting guidance under **Related**).
 
