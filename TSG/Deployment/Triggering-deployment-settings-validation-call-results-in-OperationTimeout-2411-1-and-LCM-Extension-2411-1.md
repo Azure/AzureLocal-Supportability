@@ -125,7 +125,7 @@ The LCM (lifecycle manager) extension is the Azure Arc extension **AzureEdgeLife
 | `LCM_EXTENSION_AFFECTED` | The node has the version with this issue. | Follow [Mitigation](#mitigation). |
 | `LCM_EXTENSION_IN_PROGRESS` | An install, update or enable of the extension has not finished. | Wait a few minutes and run the check again. Don't clean up or undo anything until it prints `LCM_EXTENSION_FIXED` or `LCM_EXTENSION_AFFECTED`. If it still prints this after 30 minutes, follow the next step for `LCM_EXTENSION_UNKNOWN`. |
 | `LCM_EXTENSION_FAILED` | The last install, update or enable of the extension failed. The rest of the line shows the version and the error. | Install the extension again as in [Mitigation](#mitigation), step 1, and run this check again. If it prints `LCM_EXTENSION_FAILED` again, open a support case and include this line. |
-| `LCM_EXTENSION_UNKNOWN` | The check could not tell which version is active or whether it was enabled successfully. The rest of the line shows what it read. | Treat the node as not fixed. Install the extension once more as in [Mitigation](#mitigation), step 1, and run this check again. If it still prints `LCM_EXTENSION_UNKNOWN`, open a support case and include this line. |
+| `LCM_EXTENSION_UNKNOWN` | The check could not tell which version is active or whether it was enabled successfully. The rest of the line shows what it read. | This can happen when the check can't read the extension's local state or status files, so it doesn't mean that the installation failed. Check **AzureEdgeLifecycleManager** on the node's **Extensions** page in the Azure portal: its version and status. This changes nothing, and what the portal shows decides the next step: version 30.2411.2.789 or later with status **Succeeded** means the node is fixed, so follow the next step for `LCM_EXTENSION_FIXED`; status **Failed** means the installation failed, so install the extension once more as in [Mitigation](#mitigation), step 1, and run this check again. For any other version or status, or if the installation fails again, open a support case and include this line and the version and status that the portal shows. |
 | `LCM_EXTENSION_OTHER` | An active version older than 30.2411.1.760. | For a version before 30.2411.1.760, see the [2411.0 article](https://github.com/Azure/AzureLocal-Supportability/blob/main/TSG/Deployment/Triggering-deployment-settings-validation-call-results-in-OperationTimeout-2411-0.md). Otherwise, install the fixed extension as in [Mitigation](#mitigation). |
 | `LCM_EXTENSION_NOT_FOUND` | The LCM extension is not installed on this node yet. | This article does not apply until the extension is installed. |
 
@@ -208,7 +208,7 @@ The rule depends on whether the instance is deployed, that is, whether its deplo
 - **Before the instance is deployed**, the check normally prints `UPDATE_STATE_UNKNOWN`, because the update service isn't set up yet. You can restore when the instance's **Deployments** page in the Azure portal shows no deployment in progress.
 - **After the instance is deployed**, you can restore only when the check prints `NO_UPDATE_RUNNING`. `UPDATE_RUNNING` means an update is in progress: wait until it finishes, then run the check again. `UPDATE_STATE_UNKNOWN` means the check could not read the update state, and an update can be running: don't restore. Run the check again later. If it keeps printing `UPDATE_STATE_UNKNOWN`, keep the US formats, which can safely stay.
 
-**Stop here and confirm.** The administrator decides whether to keep the US formats or to restore the values recorded on each node before the workaround was applied. Restore them only on a node where the version check prints `LCM_EXTENSION_FIXED` (on a node with 30.2411.1.760, validation times out again), and only when the check above allows it: before the instance is deployed, `UPDATE_STATE_UNKNOWN` and no deployment in progress on its **Deployments** page; after it is deployed, only `NO_UPDATE_RUNNING`. On each node, run the check below. It changes nothing. Done when it prints `DATE_FORMAT_US` on each node where you keep the US formats or are about to restore them.
+**Stop here and confirm.** The administrator decides whether to keep the current formats or to restore the values recorded on each node before the workaround was applied. Restore them only on a node where the version check prints `LCM_EXTENSION_FIXED` (on a node with 30.2411.1.760, validation times out again), and only when the check above allows it: before the instance is deployed, `UPDATE_STATE_UNKNOWN` and no deployment in progress on its **Deployments** page; after it is deployed, only `NO_UPDATE_RUNNING`. On each node, run the check below. It changes nothing. Done when it prints `DATE_FORMAT_US` or `DATE_FORMAT_PARTLY_US` on each node where you keep the formats or are about to restore them.
 
 ```powershell
 & {
@@ -219,36 +219,59 @@ The rule depends on whether the instance is deployed, that is, whether its deplo
         return
     }
     $detail = "sShortDate '$($dateformat.sShortDate)', sLongDate '$($dateformat.sLongDate)'"
-    if ($dateformat.sShortDate -ceq 'M/d/yyyy' -and $dateformat.sLongDate -ceq 'dddd, MMMM d, yyyy') { "DATE_FORMAT_US: $detail" } else { "DATE_FORMAT_NOT_US: $detail" }
+    $usShort = $dateformat.sShortDate -ceq 'M/d/yyyy'
+    $usLong = $dateformat.sLongDate -ceq 'dddd, MMMM d, yyyy'
+    if ($usShort -and $usLong) { "DATE_FORMAT_US: $detail" } elseif ($usShort -or $usLong) { "DATE_FORMAT_PARTLY_US: $detail" } else { "DATE_FORMAT_NOT_US: $detail" }
 }
 ```
 
 | Result | Meaning | Next step |
 | --- | --- | --- |
 | `DATE_FORMAT_US` | The node has the US formats from the workaround. | To keep them, nothing more is needed on this node. To restore the recorded values, run the restore below. |
-| `DATE_FORMAT_NOT_US` | The node doesn't have the US formats. The rest of the line shows its current formats. | Don't run the restore on this node. If the line shows the values recorded on it, the node already has them. |
+| `DATE_FORMAT_PARTLY_US` | One of the two formats is the US format and the other isn't, for example when only one of the two changes was written. The rest of the line shows both. | To keep them, nothing more is needed on this node. To restore the recorded values, run the restore below; it writes both values. |
+| `DATE_FORMAT_NOT_US` | Neither format is the US format. The rest of the line shows its current formats. | Don't run the restore on this node. If the line shows the values recorded on it, the node already has them. |
 | `DATE_FORMAT_NOT_READ` | The check could not read the System account's date formats. The rest of the line shows why. | Don't restore. Run the check again in a Windows PowerShell window opened with **Run as administrator**. |
 
 **Changes:** sets the System account's short and long date formats back to the values that you recorded, and restarts the LCM Controller service. It does not change any other setting.
 
 **Plan for:** a time when no deployment, update or other lifecycle operation is running or scheduled; the restart interrupts an operation that is running.
 
-**Stop here and confirm.** On each node where the check above prints `DATE_FORMAT_US` and the administrator decided to restore, the administrator runs the commands below with the values recorded on that node pasted, each on its own line between `@'` and `'@`, exactly as they were recorded; this form keeps apostrophes as they are, for example in `d 'de' MMMM 'de' yyyy`. The last command reads the formats back and prints `DATE_FORMAT_RESTORED` when they match the values that you pasted. If it prints `DATE_FORMAT_NOT_RESTORED`, the rest of the line shows the current formats: compare them with the values recorded on the node, and run the commands again with the recorded values pasted exactly. Done when the commands print `DATE_FORMAT_RESTORED` on each node that you restore.
+**Stop here and confirm.** On each node where the check above prints `DATE_FORMAT_US` or `DATE_FORMAT_PARTLY_US` and the administrator decided to restore, the administrator runs the commands below with the values recorded on that node pasted in place of the `<recorded ...>` lines, each on its own line between `@'` and `'@`, exactly as they were recorded; this form keeps apostrophes as they are, for example in `d 'de' MMMM 'de' yyyy`. Keep each `'@` at the start of its line. The commands stop without changing anything if a value is empty or still starts with `<recorded`. Otherwise they write both values, restart the LCM Controller service, read the formats back and print `DATE_FORMAT_RESTORED` followed by the formats and the service state when the formats match the values that you pasted and the service is running. Done when the commands print `DATE_FORMAT_RESTORED` followed by the values recorded on that node. If the line shows other values, run the commands again with the recorded values pasted, as for `DATE_FORMAT_NOT_RESTORED`.
 
 ```powershell
-$recordedShortDate = @'
+& {
+    $recordedShortDate = @'
 <recorded sShortDate>
 '@
-$recordedLongDate = @'
+    $recordedLongDate = @'
 <recorded sLongDate>
 '@
-Set-ItemProperty -Path "Registry::HKEY_USERS\S-1-5-18\Control Panel\International\" -Name sShortDate -Value $recordedShortDate
-Set-ItemProperty -Path "Registry::HKEY_USERS\S-1-5-18\Control Panel\International\" -Name sLongDate -Value $recordedLongDate
-Get-Service LcmController | Restart-Service
-$dateformat = Get-ItemProperty -Path "Registry::HKEY_USERS\S-1-5-18\Control Panel\International\"
-$detail = "sShortDate '$($dateformat.sShortDate)', sLongDate '$($dateformat.sLongDate)'"
-if ($dateformat.sShortDate -ceq $recordedShortDate -and $dateformat.sLongDate -ceq $recordedLongDate) { "DATE_FORMAT_RESTORED: $detail" } else { "DATE_FORMAT_NOT_RESTORED: $detail" }
+    $path = 'Registry::HKEY_USERS\S-1-5-18\Control Panel\International\'
+    foreach ($value in @($recordedShortDate, $recordedLongDate)) {
+        if ([string]::IsNullOrWhiteSpace($value) -or $value.Trim().StartsWith('<recorded')) {
+            'DATE_FORMAT_NOT_RESTORED: a value is empty or still starts with <recorded; nothing was changed'
+            return
+        }
+    }
+    try {
+        Set-ItemProperty -Path $path -Name sShortDate -Value $recordedShortDate -ErrorAction Stop
+        Set-ItemProperty -Path $path -Name sLongDate -Value $recordedLongDate -ErrorAction Stop
+        Restart-Service -Name LcmController -ErrorAction Stop
+        $dateformat = Get-ItemProperty -Path $path -ErrorAction Stop
+        $service = Get-Service -Name LcmController -ErrorAction Stop
+    } catch {
+        'DATE_FORMAT_NOT_RESTORED: ' + $_.Exception.Message
+        return
+    }
+    $detail = "sShortDate '$($dateformat.sShortDate)', sLongDate '$($dateformat.sLongDate)', LcmController $($service.Status)"
+    if ($dateformat.sShortDate -ceq $recordedShortDate -and $dateformat.sLongDate -ceq $recordedLongDate -and $service.Status -eq 'Running') { "DATE_FORMAT_RESTORED: $detail" } else { "DATE_FORMAT_NOT_RESTORED: $detail" }
+}
 ```
+
+| Result | Meaning | Next step |
+| --- | --- | --- |
+| `DATE_FORMAT_RESTORED` | The formats match the values that you pasted, and the LCM Controller service is running. The rest of the line shows the formats. | Compare the formats on the line with the values recorded on the node. If they are the recorded values, nothing more is needed on this node. If they are other values, run the commands again with the recorded values pasted. |
+| `DATE_FORMAT_NOT_RESTORED` | A value was empty or still a `<recorded ...>` line, so nothing was changed; or a write, the restart or the read-back failed; or the formats don't match the values that you pasted, or the service isn't running. The rest of the line shows why, or the current formats and the service state. | Run the commands again with the values recorded on the node pasted exactly. If the line shows that the service isn't running, run `Start-Service LcmController`. If it still prints this, open a support case and include this line. |
 
 # Verify the fix
 
