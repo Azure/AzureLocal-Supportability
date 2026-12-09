@@ -431,9 +431,9 @@ Run Step 6 under the same account, because the file is saved for your account on
 
 ### Step 6: Restart each machine, one at a time
 
-**Operator action.** A person restarts every machine of the cluster, one at a time, from the machine's console or a remote session. For each machine: run the first check below, which must print `STORAGE_HEALTHY`; pause and drain the machine (`Suspend-ClusterNode -Name <machine name> -Drain`), wait until its VMs have moved, remove it from the Azure Local VM configuration so that no new VM is placed on it (`Remove-MocPhysicalNode -NodeName <machine name>`), and run the second check below on it, which must print `MOC_NODE_REMOVED`. Then restart it, wait until it is back and shows `Up` or `Paused` in `Get-ClusterNode`, resume it (`Resume-ClusterNode -Name <machine name> -Failback Immediate`), add it back to the Azure Local VM configuration (`New-MocPhysicalNode -NodeName <machine name>`, which fails while the machine is `Paused`), and only then move to the next machine. These are the steps in [Suspend and resume Azure Local machines for planned maintenance operations](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance). Restart every machine, because the update step runs on all of them. If the drain fails or a VM cannot move, stop: do not restart that machine until you know why its VMs could not move. On a single-machine system, skip the pause, the drain, the Azure Local VM configuration commands, and the second check: in a maintenance window, shut down its VMs gracefully, restart the machine, and start the other VMs again when it is back. Trusted launch VMs may not start until Step 7 prints `IGVM_PLAN_SUCCEEDED`, because the failed update can leave the machine without the IgvmAgent services; start them after Step 7. Done when the check after the restart prints `RESTART_CONFIRMED` on every machine.
+**Operator action.** A person restarts every machine of the cluster, one at a time, from the machine's console or a remote session. For each machine: run the first check below, which must print `STORAGE_HEALTHY`; pause and drain the machine (`Suspend-ClusterNode -Name <machine name> -Drain`), wait until its VMs have moved, sign in to another machine of the cluster that is `Up`, remove the drained machine from the Azure Local VM configuration there so that no new VM is placed on it (`Remove-MocPhysicalNode -NodeName <machine name>`, which refuses to remove the machine it runs on), and run the second check below on that other machine, which must print `MOC_NODE_REMOVED`. Then restart the drained machine, wait until it is back and shows `Up` or `Paused` in `Get-ClusterNode`, resume it (`Resume-ClusterNode -Name <machine name> -Failback Immediate`), add it back to the Azure Local VM configuration from the other machine (`New-MocPhysicalNode -NodeName <machine name>`, which fails while the machine is `Paused`), run the check after the restart on the restarted machine, and only then move to the next machine. These are the steps in [Suspend and resume Azure Local machines for planned maintenance operations](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance). Restart every machine, because the update step runs on all of them. If the drain fails or a VM cannot move, stop: do not restart that machine until you know why its VMs could not move. On a single-machine system, skip the pause, the drain, the Azure Local VM configuration commands, and the second check: in a maintenance window, shut down its VMs gracefully, restart the machine, and start the other VMs again when it is back. Trusted launch VMs may not start until Step 7 prints `IGVM_PLAN_SUCCEEDED`, because the failed update can leave the machine without the IgvmAgent services; start them after Step 7. Done when the check after the restart prints `RESTART_CONFIRMED` on every machine.
 
-**Changes:** restarts each machine once, and removes it from the Azure Local VM configuration until it is back, so no new VM is placed on it meanwhile. Its VMs move to the other machines while it restarts and can move back when you resume it. On a single-machine system there is no other machine to move to, so the restart stops all its VMs, and its Trusted launch VMs stay stopped until Step 7 prints `IGVM_PLAN_SUCCEEDED`.
+**Changes:** restarts each machine once, and removes it from the Azure Local VM configuration until it is back, so no new VM is placed on it meanwhile. Removing it also removes the Azure Local VM agents from it until `New-MocPhysicalNode` adds it back. Its VMs move to the other machines while it restarts and can move back when you resume it. On a single-machine system there is no other machine to move to, so the restart stops all its VMs, and its Trusted launch VMs stay stopped until Step 7 prints `IGVM_PLAN_SUCCEEDED`.
 
 **Plan for:** a window in which each machine can be drained and restarted. On a single-machine system, a maintenance window for its VMs that lasts until Step 7 has finished, for its Trusted launch VMs.
 
@@ -472,10 +472,16 @@ Before you pause and drain a machine, run this check on it. It changes nothing. 
 | `STORAGE_NOT_HEALTHY` | Stop here: keep every machine running and in the cluster. The `Storage job:` and `Volume:` lines show what is not finished or not healthy. Run this check every 10 minutes, up to 12 times. If it still prints this after two hours, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `STORAGE_STATE_UNKNOWN` | The check could not confirm that storage is healthy, which is not evidence that it is. Stop here: keep every machine running and in the cluster. Run the check once more. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 
-After the drain, before you restart the machine, run this check on it. On a single-machine system, skip it. It changes nothing. It confirms that the machine is no longer in the Azure Local VM configuration.
+After the drain, before you restart the machine, run this check on the other machine where you ran `Remove-MocPhysicalNode`, with the drained machine's name in the `$machine` line. On a single-machine system, skip it. It changes nothing. It confirms that the drained machine is no longer in the Azure Local VM configuration.
 
 ```powershell
 & {
+    $machine = '<machine name>'
+    if ($machine -eq '<machine name>' -or $machine -eq $env:COMPUTERNAME) {
+        Write-Output 'MOC_CHECK_WRONG_MACHINE'
+        Write-Output 'Set $machine to the name of the drained machine and run this on another machine of the cluster that is Up.'
+        return
+    }
     $mocNodes = $null
     try {
         $mocNodes = @((Get-MocNode -location (Get-MocConfig -ErrorAction Stop).cloudLocation -ErrorAction Stop).name)
@@ -484,18 +490,19 @@ After the drain, before you restart the machine, run this check on it. On a sing
         Write-Output "Could not read the Azure Local VM configuration: $($_.Exception.Message)"
         return
     }
-    if ($mocNodes -contains $env:COMPUTERNAME) { Write-Output 'MOC_NODE_STILL_LISTED' } else { Write-Output 'MOC_NODE_REMOVED' }
+    if ($mocNodes -contains $machine) { Write-Output 'MOC_NODE_STILL_LISTED' } else { Write-Output 'MOC_NODE_REMOVED' }
     Write-Output "Machines in the Azure Local VM configuration: $($mocNodes -join ', ')"
 }
 ```
 
 | Result | What to do |
 | --- | --- |
-| `MOC_NODE_REMOVED` | Restart this machine, then run the check after the restart on it. |
-| `MOC_NODE_STILL_LISTED` | Do not restart this machine. Run `Remove-MocPhysicalNode -NodeName $env:COMPUTERNAME` on it once more, then this check. If it prints this again, run the last two blocks in [Rollback](#rollback) on this machine, which resume it and confirm that it is in the Azure Local VM configuration, and [contact Microsoft support](#when-to-contact-microsoft-support). |
-| `MOC_NODE_STATE_UNKNOWN` | Do not restart this machine. Run the check once more. If it prints this again, run the last two blocks in [Rollback](#rollback) on this machine, which resume it and add it back to the Azure Local VM configuration, and [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `MOC_NODE_REMOVED` | Restart the drained machine. When it is back and `Up` or `Paused`, resume it, then run `New-MocPhysicalNode -NodeName <machine name>` on this other machine to add it back. Then run the check after the restart on the restarted machine. |
+| `MOC_NODE_STILL_LISTED` | Do not restart the drained machine. On this other machine, run `Remove-MocPhysicalNode -NodeName <machine name>` once more, then this check. If it prints this again, run the second-to-last block in [Rollback](#rollback) on the drained machine, which resumes it, and the last block on this other machine, which confirms that the drained machine is in the Azure Local VM configuration, and [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `MOC_NODE_STATE_UNKNOWN` | Do not restart the drained machine. Run the check once more. If it prints this again, run the second-to-last block in [Rollback](#rollback) on the drained machine, which resumes it, and the last block on this other machine, which adds the drained machine back to the Azure Local VM configuration, and [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `MOC_CHECK_WRONG_MACHINE` | The `$machine` line still has the placeholder, or the check ran on the drained machine. Set `$machine` to the drained machine's name and run the check on another machine of the cluster that is `Up`. |
 
-Run this check on each machine after its restart. It changes nothing.
+Run this check on each machine after its restart, on the restarted machine, and only after `New-MocPhysicalNode` has added it back from another machine. Until then it cannot read the Azure Local VM configuration on the restarted machine. It changes nothing.
 
 ```powershell
 & {
@@ -538,7 +545,7 @@ Run this check on each machine after its restart. It changes nothing.
         Write-Output "$env:COMPUTERNAME restarted but is $($node.State) in the cluster. Resume it with Resume-ClusterNode."
     } elseif ($mocNodes -notcontains $env:COMPUTERNAME) {
         Write-Output 'RESTART_DONE_NOT_IN_VM_CONFIG'
-        Write-Output "$env:COMPUTERNAME restarted and is Up, but it is not in the Azure Local VM configuration. Add it back with New-MocPhysicalNode."
+        Write-Output "$env:COMPUTERNAME restarted and is Up, but it is not in the Azure Local VM configuration. Add it back by running New-MocPhysicalNode on another machine that is Up."
     } elseif ($repairs.Count -gt 0) {
         Write-Output 'STORAGE_REPAIR_RUNNING'
         Write-Output "$env:COMPUTERNAME restarted and is Up, but a storage repair job is unfinished or a volume is not Healthy and OK. Wait before you restart the next machine."
@@ -555,8 +562,8 @@ Run this check on each machine after its restart. It changes nothing.
 | `STORAGE_REPAIR_RUNNING` | Do not restart the next machine yet. Run this check every 10 minutes, up to 12 times. If storage is still repairing after two hours, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `RESTART_NOT_DONE` | This machine still needs the operator action above. |
 | `RESTART_DONE_NODE_NOT_UP` | Resume the machine, then run the check once more. If it prints this again, the machine did not rejoin the cluster; see [When to contact Microsoft support](#when-to-contact-microsoft-support). |
-| `RESTART_DONE_NOT_IN_VM_CONFIG` | The machine is back and `Up`, but no new VM can be placed on it yet. Run `New-MocPhysicalNode -NodeName $env:COMPUTERNAME` on it, then this check once more. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
-| `RESTART_STATE_UNKNOWN` | The check could not read the cluster, storage, or Azure Local VM configuration state, or no volume was returned, so it cannot confirm that it is safe to continue. Do not restart the next machine. Run the check again in a few minutes, up to three times. If it still prints this, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `RESTART_DONE_NOT_IN_VM_CONFIG` | The machine is back and `Up`, but no new VM can be placed on it yet. On another machine of the cluster that is `Up`, run `New-MocPhysicalNode -NodeName <machine name>` with this machine's name, then run this check once more on this machine. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `RESTART_STATE_UNKNOWN` | The check could not read the cluster, storage, or Azure Local VM configuration state, or no volume was returned, so it cannot confirm that it is safe to continue. Do not restart the next machine. If `New-MocPhysicalNode` has not yet added this machine back from another machine, do that first. Run the check again in a few minutes, up to three times. If it still prints this, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `RESTART_START_TIME_MISSING` | Run Step 5 on this machine, then the operator action above for this machine, then this check, once. |
 
 ### Step 7: Run the IgvmAgent deployment action plan again
@@ -569,7 +576,7 @@ It looks up the `DeployIgvmAgent` plans that the orchestrator knows about for th
 - If a plan started after the failed update's last run, it reports that plan's result and starts nothing, so running this step again is safe.
 - Otherwise no plan has run for this failure yet, and it starts one.
 
-To start another plan after one has already run for this failure, change the line `$startNewPlan = $false` at the top of the block to `$startNewPlan = $true`. Make that change only when a result below tells you to, and set the line back to `$startNewPlan = $false` after that one run, so that running this step again finds that plan instead of starting another.
+To start another plan after one has already run for this failure, change the line `$startNewPlan = $false` at the top of the block to `$startNewPlan = $true`. Make that change only when a result below tells you to, and set the line back to `$startNewPlan = $false` after that one run, so that running this step again finds that plan instead of starting another. If that run printed `IGVM_PLAN_NOT_STARTED` or `IGVM_PLAN_RUN_ON_OTHER_MACHINE`, it started no plan, so run it again with the line at `$true` (on the machine it names, change the line there too).
 
 **Changes:** when it starts a plan: on every machine, installs the IgvmAgent into a new version folder, removes the previous folder, points `IgvmInstallationPath` at the new one, and restarts the `IGVmAgent` and `IGVmSystem` services, which stop briefly while it runs. When it only reports an earlier plan, nothing changes. It does not start or stop VMs, and it does not delete `C:\NugetStore` files.
 
@@ -718,7 +725,7 @@ Run this on every machine. It changes nothing. It confirms that both services ru
 
 Follow this only on a machine where the check above printed `IGVM_LEFTOVER_FOLDERS_REMAIN`. Do not resume the update yet.
 
-Run [Step 7](#step-7-run-the-igvmagent-deployment-action-plan-again) once more with the line at the top of its block changed to `$startNewPlan = $true`; a second plan removes old folders that the first one left. Then set the line back to `$startNewPlan = $false`. Continue when Step 7 prints `IGVM_PLAN_SUCCEEDED`; for any other result, follow its table.
+Run [Step 7](#step-7-run-the-igvmagent-deployment-action-plan-again) once more with the line at the top of its block changed to `$startNewPlan = $true`; a second plan removes old folders that the first one left. Then set the line back to `$startNewPlan = $false`. If that run printed `IGVM_PLAN_NOT_STARTED` or `IGVM_PLAN_RUN_ON_OTHER_MACHINE`, it started no plan, so run it again with the line at `$true` (on the machine it names, change the line there too). Continue when Step 7 prints `IGVM_PLAN_SUCCEEDED`; for any other result, follow its table.
 
 Then run this check on the machine that printed `IGVM_LEFTOVER_FOLDERS_REMAIN`. It changes nothing. It lists the version folders other than the active one.
 
@@ -750,7 +757,7 @@ Then run this check on the machine that printed `IGVM_LEFTOVER_FOLDERS_REMAIN`. 
 | Result | What to do |
 | --- | --- |
 | `IGVM_LEFTOVER_FOLDERS_REMOVED` | The second plan removed the leftover folders. Because Step 7 installed the agent again on every machine, run the check in [Verify the fix](#verify-the-fix) on every machine again and follow its result. |
-| `IGVM_LEFTOVER_FOLDER_STILL_PRESENT` | A leftover folder is still listed (the `Leftover folder:` lines). Run [Step 2](#step-2-check-the-version-folders-on-each-machine) on this machine and keep its output; its `In use:` lines show what still holds the folder. Then run Step 5 and Step 6 for this machine only, run Step 7 once more with `$startNewPlan = $true`, set the line back to `$startNewPlan = $false`, and run this check once more. If it prints `IGVM_LEFTOVER_FOLDER_STILL_PRESENT` again after that restart, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `IGVM_LEFTOVER_FOLDER_STILL_PRESENT` | A leftover folder is still listed (the `Leftover folder:` lines). Run [Step 2](#step-2-check-the-version-folders-on-each-machine) on this machine and keep its output; its `In use:` lines show what still holds the folder. Then run Step 5 and Step 6 for this machine only, run Step 7 once more with `$startNewPlan = $true`, and set the line back to `$startNewPlan = $false`. If that run printed `IGVM_PLAN_NOT_STARTED` or `IGVM_PLAN_RUN_ON_OTHER_MACHINE`, it started no plan, so run it again with the line at `$true` (on the machine it names, change the line there too). Run this check once more only after Step 7 prints `IGVM_PLAN_SUCCEEDED`; for any other result, follow its table. If it prints `IGVM_LEFTOVER_FOLDER_STILL_PRESENT` again after that restart, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `IGVM_VERIFY_FAILED` | The version folders could not be listed, so the check is not complete. Run it once more. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 
 ## Resume the update
@@ -981,26 +988,32 @@ If you paused a machine in Step 6 and stopped before its restart was confirmed, 
 
 If it prints `NODE_NOT_RESUMED` or `NODE_STATE_UNKNOWN`, [contact Microsoft support](#when-to-contact-microsoft-support).
 
-If you removed a machine from the Azure Local VM configuration in Step 6 and stopped before its restart was confirmed, run this on that machine after the block above printed `NODE_RESUMED` or `NODE_NOT_PAUSED`, so that VMs can be placed on it again.
+If you removed a machine from the Azure Local VM configuration in Step 6 and stopped before its restart was confirmed, run this on another machine of the cluster that is `Up`, with that machine's name in the `$machine` line, after the block above printed `NODE_RESUMED` or `NODE_NOT_PAUSED` on that machine, so that VMs can be placed on it again. `New-MocPhysicalNode` does not work when it runs on the machine it adds.
 
-**Changes:** adds this machine back to the Azure Local VM configuration with `New-MocPhysicalNode` if it is missing there. It changes nothing on a machine that is already listed.
+**Changes:** adds the named machine back to the Azure Local VM configuration with `New-MocPhysicalNode` if it is missing there. It changes nothing when the machine is already listed.
 
 ```powershell
 & {
+    $machine = '<machine name>'
+    if ($machine -eq '<machine name>' -or $machine -eq $env:COMPUTERNAME) {
+        Write-Output 'MOC_CHECK_WRONG_MACHINE'
+        Write-Output 'Set $machine to the name of the drained machine and run this on another machine of the cluster that is Up.'
+        return
+    }
     $readNodes = { @((Get-MocNode -location (Get-MocConfig -ErrorAction Stop).cloudLocation -ErrorAction Stop).name) }
     try { $mocNodes = & $readNodes }
     catch { Write-Output 'MOC_NODE_STATE_UNKNOWN'; Write-Output "Could not read the Azure Local VM configuration: $($_.Exception.Message)"; return }
-    if ($mocNodes -contains $env:COMPUTERNAME) { Write-Output 'MOC_NODE_LISTED'; Write-Output "$env:COMPUTERNAME is in the Azure Local VM configuration."; return }
+    if ($mocNodes -contains $machine) { Write-Output 'MOC_NODE_LISTED'; Write-Output "$machine is in the Azure Local VM configuration."; return }
     try {
-        $null = New-MocPhysicalNode -NodeName $env:COMPUTERNAME
+        $null = New-MocPhysicalNode -NodeName $machine
         $mocNodes = & $readNodes
     } catch { Write-Output 'MOC_NODE_NOT_ADDED'; Write-Output "New-MocPhysicalNode failed: $($_.Exception.Message)"; return }
-    if ($mocNodes -contains $env:COMPUTERNAME) { Write-Output 'MOC_NODE_ADDED'; Write-Output "$env:COMPUTERNAME is back in the Azure Local VM configuration." }
-    else { Write-Output 'MOC_NODE_NOT_ADDED'; Write-Output "New-MocPhysicalNode returned, but $env:COMPUTERNAME is still not listed." }
+    if ($mocNodes -contains $machine) { Write-Output 'MOC_NODE_ADDED'; Write-Output "$machine is back in the Azure Local VM configuration." }
+    else { Write-Output 'MOC_NODE_NOT_ADDED'; Write-Output "New-MocPhysicalNode returned, but $machine is still not listed." }
 }
 ```
 
-If it prints `MOC_NODE_NOT_ADDED`, make sure the machine is `Up` in `Get-ClusterNode` and run the block once more. If it prints `MOC_NODE_NOT_ADDED` or `MOC_NODE_STATE_UNKNOWN` again, [contact Microsoft support](#when-to-contact-microsoft-support). You can delete the folder `IgvmAgentUpdateFix` under `$env:LOCALAPPDATA` when you are done.
+If it prints `MOC_CHECK_WRONG_MACHINE`, set `$machine` to the name of the machine to add back and run the block on another machine that is `Up`. If it prints `MOC_NODE_NOT_ADDED`, make sure the named machine is `Up` in `Get-ClusterNode` and run the block once more. If it prints `MOC_NODE_NOT_ADDED` or `MOC_NODE_STATE_UNKNOWN` again, [contact Microsoft support](#when-to-contact-microsoft-support). You can delete the folder `IgvmAgentUpdateFix` under `$env:LOCALAPPDATA` when you are done.
 
 ## When to contact Microsoft support
 
