@@ -68,8 +68,8 @@ Check whether the module is installed. This check changes nothing:
 if (Get-Module -Name Support.AksArc -ListAvailable) { 'MODULE-INSTALLED' } else { 'MODULE-MISSING' }
 ```
 
-- `MODULE-INSTALLED`: skip the block below and continue with [Test for known issues](#test-for-known-issues).
-- `MODULE-MISSING`: run the block below.
+- `MODULE-INSTALLED`: skip the install block below, run the update block after it, and then continue with [Test for known issues](#test-for-known-issues).
+- `MODULE-MISSING`: run the install block below.
 
 **Changes:** installs the Support.AksArc module from the PowerShell Gallery and loads it into the current PowerShell session. It doesn't change Azure Local, MOC, or your workloads.
 
@@ -82,7 +82,7 @@ if (Get-Module -Name Support.AksArc -ListAvailable) { 'MODULE-INSTALLED' } else 
 
 `Install-Module` asks you to confirm installing from the PSGallery repository, which isn't trusted by default, and to accept the module license. Answer Yes to both. When the module loads, it shows a disclaimer that starts with `THE SOFTWARE IS PROVIDED "AS IS"` and then prints `Checking if you are on the latest version`. It can also show a warning that some commands from the module `Common` use unapproved verbs. These are expected.
 
-Update the module only when Microsoft Support asks you to use a newer version:
+If the module was already installed, update it before you use it, so that you run the current tests. If the newest version is already installed, `Update-Module` installs nothing:
 
 **Changes:** replaces the installed Support.AksArc module with the newest version from the PowerShell Gallery and reloads it.
 
@@ -392,7 +392,7 @@ After any remediation, run this check. It runs only those two tests and changes 
 
 **Plan for:** the instance runs with one machine fewer until the machine is back. Do this in a maintenance window.
 
-**Operator action.** An administrator, in a PowerShell, console, or Remote Desktop session on a machine of the instance, or in Windows Admin Center, follows [Suspend and resume Azure Local machines for maintenance](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance) for the machine that the message names: suspend and drain it, restart it, and resume it. Before you start, the other machines must be `Up`. Done looks like: the check below prints `ALL-MACHINES-UP`.
+**Operator action.** An administrator, in a PowerShell, console, or Remote Desktop session on a machine of the instance, or in Windows Admin Center, follows [Suspend and resume Azure Local machines for maintenance](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance) for the machine that the message names: suspend and drain it, restart it, and resume it by finishing every step of "Resume a machine" in that article, including `New-MocPhysicalNode` if you ran `Remove-MocPhysicalNode` when you suspended it. On a single-machine instance, `Remove-MocPhysicalNode` and `New-MocPhysicalNode` don't apply. Before you start, the other machines must be `Up`. Done looks like: you finished the resume steps, and the check below prints `ALL-MACHINES-UP`.
 
 Run this on any machine of the instance. It reads the state of every machine from the cluster and changes nothing:
 
@@ -406,8 +406,8 @@ try {
 } catch { "NODE-CHECK-ERROR: $($_.Exception.Message)" }
 ```
 
-- `ALL-MACHINES-UP`: the machine is back in the instance. Run the check in [If a test has no automatic fix](#if-a-test-has-no-automatic-fix) again.
-- `MACHINE-NOT-UP`: the lines after it name each machine that isn't `Up`, with its state. If the machine you restarted is `Paused`, it wasn't resumed: resume it with `Resume-ClusterNode -Name` followed by its name, and then run this check again. If it's in any other state, it isn't back yet: wait a few minutes and run this check again. If it stays in this state, contact Microsoft Support.
+- `ALL-MACHINES-UP`: every machine is `Up` in the cluster. If you haven't finished the resume steps in the linked article, finish them first. Then run the check in [If a test has no automatic fix](#if-a-test-has-no-automatic-fix) again.
+- `MACHINE-NOT-UP`: the lines after it name each machine that isn't `Up`, with its state. If the machine you restarted is `Paused`, it wasn't resumed: finish "Resume a machine" in the linked article, including `New-MocPhysicalNode` if you ran `Remove-MocPhysicalNode` (neither applies on a single-machine instance), and then run this check again. If it's in any other state, it isn't back yet: wait a few minutes and run this check again. If it stays in this state, contact Microsoft Support.
 - `NODE-CHECK-ERROR`: the instance couldn't be queried, for example while the only machine of a single-machine instance restarts. Wait a few minutes and run this check again. If it stays in this state, contact Microsoft Support.
 
 #### If the machine is Down
