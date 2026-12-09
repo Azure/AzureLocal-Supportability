@@ -217,20 +217,33 @@ After the health check finishes, confirm the previously failing validator is no 
 
 ```powershell
 & {
+    # -FullHealthCheckDetails returns every result, passing ones included; without it only failed results are returned
+    $full = $true
     try {
-        $environment = @(Get-SolutionUpdateEnvironment -ErrorAction Stop)[0]
+        try {
+            $environment = @(Get-SolutionUpdateEnvironment -FullHealthCheckDetails -ErrorAction Stop)[0]
+        } catch [System.Management.Automation.ParameterBindingException] {
+            $full = $false
+            $environment = @(Get-SolutionUpdateEnvironment -ErrorAction Stop)[0]
+        }
     } catch {
         "HEALTH_RESULT_READ_ERROR: $($_.Exception.Message)"
         return
     }
+    if (-not $environment) {
+        'HEALTH_RESULT_READ_ERROR: Get-SolutionUpdateEnvironment returned nothing'
+        return
+    }
     $results = @($environment.HealthCheckResult | Where-Object { $_ })
-    if ($results.Count -eq 0) {
+    if ($results.Count -eq 0 -and $full) {
         'HEALTH_RESULT_READ_ERROR: the update environment has no health check results'
         return
     }
     $exceptions = @($results | Where-Object { $_.Title -eq 'Environment Validator Exception' })
     $notSuccess = @($results | Where-Object { "$($_.Status)" -ne 'SUCCESS' })
-    if ($notSuccess.Count -eq 0) {
+    if ($notSuccess.Count -eq 0 -and -not $full) {
+        'HEALTH_CHECK_CLEAN: no failed health check results (this build returns only failed results)'
+    } elseif ($notSuccess.Count -eq 0) {
         "HEALTH_CHECK_CLEAN: all $($results.Count) health check result(s) are SUCCESS"
     } elseif ($exceptions.Count -gt 0) {
         "VALIDATOR_EXCEPTION_REMAINS: $($exceptions.Count) Environment Validator Exception result(s)"

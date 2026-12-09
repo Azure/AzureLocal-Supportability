@@ -76,12 +76,12 @@ Management IP 10.71.1.10 on subnet 10.71.1.0/24 overlaps with storage subnet(s):
 
 ##### Step 1: Identify Current Network Configuration
 
-On the affected machine, run the following check in an elevated PowerShell session. It finds the management adapter (the adapter that holds the default route) and compares the address range of each of its IPv4 subnets with the subnet of every other adapter, so a larger management subnet that contains a storage subnet (for example a /16 management subnet that contains one of the 10.71.x.0/24 storage subnets) is reported too, as the validator does. Two storage adapters that share a subnet are not reported. The first line of the output is the result:
+On the affected machine, run the following check in an elevated PowerShell session. It finds the management adapter (the only adapter that holds the default route; it stops if more than one does) and compares the address range of each of its IPv4 subnets with the subnet of every other adapter, so a larger management subnet that contains a storage subnet (for example a /16 management subnet that contains one of the 10.71.x.0/24 storage subnets) is reported too, as the validator does. Two storage adapters that share a subnet are not reported. The first line of the output is the result:
 
 ```powershell
 & {
     # Compares the management adapter's IPv4 networks with every other adapter's networks.
-    # The management adapter is the one that holds the default route (0.0.0.0/0).
+    # The management adapter is the one that holds the default route (0.0.0.0/0); it stops if more than one does.
     $readError = $null
     try {
         $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
@@ -111,7 +111,9 @@ On the affected machine, run the following check in an elevated PowerShell sessi
     } | Sort-Object Adapter, Subnet -Unique)
     $mgmt = @($networks | Where-Object { $_.Management })
     $others = @($networks | Where-Object { -not $_.Management })
-    if ($mgmt.Count -eq 0) {
+    if ($mgmtAliases.Count -gt 1) {
+        "MGMT_ADAPTER_AMBIGUOUS: more than one adapter holds a default route: $($mgmtAliases -join ', ')"
+    } elseif ($mgmt.Count -eq 0) {
         'MGMT_ADAPTER_UNKNOWN: no adapter with an IPv4 address holds a default route, so the management adapter is unknown'
     } elseif ($others.Count -eq 0) {
         'NOTHING_TO_COMPARE: only the management adapter has an IPv4 address; storage addresses are not assigned yet'
@@ -135,6 +137,7 @@ On the affected machine, run the following check in an elevated PowerShell sessi
 | `OVERLAP` | The management subnet overlaps the subnet of the adapter named on that line. There is one line per overlapping pair. | Fix it with Option A (Step 3) or Option B (Step 4). |
 | `NO_OVERLAP` | The management subnet doesn't overlap any other adapter's subnet on this machine. | Nothing to fix on this machine. Run the check on every machine of the instance. |
 | `NOTHING_TO_COMPARE` | Only the management adapter has an IPv4 address, so there is nothing to compare. This is normal before deployment assigns the storage addresses. | Compare the management subnet with the storage subnets in your deployment configuration (Step 2), then run the deployment validation again. |
+| `MGMT_ADAPTER_AMBIGUOUS` | More than one adapter holds a default route, so the check can't tell which one is the management adapter and compares nothing. A storage adapter shouldn't have a default route. | Follow [Storage adapter has default route configured](Troubleshoot-Network-Test-StorageAdapterReadiness.md) for the storage adapter, then run this check again once. |
 | `MGMT_ADAPTER_UNKNOWN` | No adapter holds a default route, so the check can't tell which adapter is the management adapter. The table lists every adapter it found. | Find the adapter that carries the management IP address in the table and compare its subnet with the others by hand. |
 | `ADDRESS_READ_ERROR` | The check couldn't read the addresses or routes, so it checked nothing. The line gives the reason. | Run it again once in an elevated PowerShell session on the machine. If it fails again, contact Microsoft Support with the message. |
 
@@ -164,20 +167,220 @@ Check your deployment configuration and network plan:
 
 Move the management network to a different subnet.
 
+Before you change anything, save the management adapter's current settings so you can put them back. Run this block on the machine, in an elevated PowerShell session, as the same user who will run the rollback.
+
+**Changes:** Writes one file, `MgmtIpOriginalSettings.json`, to your local application data folder. It changes no network setting.
+
+```powershell
+& {
+    # Saves the management adapter's IPv4 addresses, default routes and DNS servers before Option A
+    $savePath = Join-Path $env:LOCALAPPDATA 'MgmtIpOriginalSettings.json'
+    try {
+        $routes = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' })
+        $aliases = @($routes | ForEach-Object { $_.InterfaceAlias } | Sort-Object -Unique)
+        if ($aliases.Count -ne 1) {
+            "MGMT_ADAPTER_AMBIGUOUS: expected one adapter with a default route, found $($aliases.Count): $($aliases -join ', ')"
+            return
+        }
+        $alias = $aliases[0]
+        $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { $_.InterfaceAlias -eq $alias -and $_.IPAddress -notlike '169.254.*' } |
+            ForEach-Object { [PSCustomObject]@{ IPAddress = $_.IPAddress; PrefixLength = [int]$_.PrefixLength } })
+        $gateways = @($routes | Where-Object { $_.InterfaceAlias -eq $alias } |
+            ForEach-Object { [PSCustomObject]@{ NextHop = $_.NextHop; RouteMetric = [int]$_.RouteMetric } })
+        $dns = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { $_.InterfaceAlias -eq $alias } | ForEach-Object { $_.ServerAddresses })
+        $settings = [PSCustomObject]@{
+            Adapter       = $alias
+            Addresses     = $addresses
+            DefaultRoutes = $gateways
+            DnsServers    = @($dns)
+        }
+        $settings | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $savePath -ErrorAction Stop
+    } catch {
+        "SETTINGS_SAVE_FAILED: $($_.Exception.Message)"
+        return
+    }
+    "SETTINGS_SAVED: $savePath"
+    $settings | Format-List Adapter,
+        @{ n = 'Addresses'; e = { ($_.Addresses | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" }) -join ', ' } },
+        @{ n = 'DefaultGateways'; e = { ($_.DefaultRoutes | ForEach-Object { $_.NextHop }) -join ', ' } },
+        @{ n = 'DnsServers'; e = { $_.DnsServers -join ', ' } } | Out-String
+}
+```
+
+| First line | Next step |
+|---|---|
+| `SETTINGS_SAVED` | The adapter's addresses, default gateways and DNS servers are listed below the line. Continue with the change. |
+| `MGMT_ADAPTER_AMBIGUOUS` | More than one adapter holds a default route, so the management adapter isn't certain. Don't change anything yet; see the `MGMT_ADAPTER_AMBIGUOUS` row of the Step 1 table first. |
+| `SETTINGS_SAVE_FAILED` | Nothing was saved. Fix the reason on that line (for example, open an elevated session) and run the block again once. Don't make the change without saved settings. |
+
 **Changes:** Removes the current management IP address and default route from the management adapter, adds the new address and default gateway, and sets the DNS servers on that adapter. It doesn't change the storage adapters.
 
 **Plan for:** The machine loses management connectivity from the moment the old address is removed until the new one is set, and every remote session to the old address ends. On a deployed instance, also plan the follow-up changes in the **Important** list below.
 
-**Operator action.** Make this change from the machine's local console or its BMC remote console, not from a Remote Desktop or remote PowerShell session to the management address, because removing the address ends that session.
-Do it on every machine where Step 1 found an overlap, in an elevated PowerShell window, with your values in place of each `<...>`; the management adapter is the one marked `True` in the `Management` column of the Step 1 table.
+**Operator action.** Only after the block above printed `SETTINGS_SAVED`, make this change from the machine's local console or its BMC remote console, not from a Remote Desktop or remote PowerShell session to the management address, because removing the address ends that session.
+Change one machine at a time, in an elevated PowerShell window, with your values in place of each `<...>`; the management adapter is the one marked `True` in the `Management` column of the Step 1 table.
 First remove the default route from the management adapter with `Remove-NetRoute -InterfaceAlias '<management adapter name>' -DestinationPrefix '0.0.0.0/0' -Confirm:$false`,
 then remove the current address with `Remove-NetIPAddress -InterfaceAlias '<management adapter name>' -IPAddress '<current management IP address>' -Confirm:$false`,
 add the new address and default gateway with `New-NetIPAddress -InterfaceAlias '<management adapter name>' -IPAddress '<new management IP address>' -PrefixLength '<prefix length>' -DefaultGateway '<new default gateway>'`,
 and set the DNS servers with `Set-DnsClientServerAddress -InterfaceAlias '<management adapter name>' -ServerAddresses '<DNS server 1>', '<DNS server 2>'`.
-Done when the check in Step 5 prints `NO_OVERLAP` on each of those machines. Step 5 checks this.
+Done when the check below prints `MGMT_CONNECTIVITY_OK` and the result table confirms remote access. Only then move on to the next machine; when every machine is done, Step 5 confirms `NO_OVERLAP`.
+
+```powershell
+& {
+    # Checks the management adapter after the change: one default route, a gateway that answers, DNS servers that resolve the domain
+    try {
+        $routes = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' })
+        $dnsEntries = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Stop)
+        $computer = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+    } catch {
+        "MGMT_CHECK_READ_ERROR: $($_.Exception.Message)"
+        return
+    }
+    $aliases = @($routes | ForEach-Object { $_.InterfaceAlias } | Sort-Object -Unique)
+    if ($aliases.Count -ne 1) {
+        "MGMT_CONNECTIVITY_FAILED: expected one adapter with a default route, found $($aliases.Count): $($aliases -join ', ')"
+        return
+    }
+    $alias = $aliases[0]
+    $gateways = @($routes | ForEach-Object { $_.NextHop } | Sort-Object -Unique)
+    $servers = @($dnsEntries | Where-Object { $_.InterfaceAlias -eq $alias } | ForEach-Object { $_.ServerAddresses })
+    if ($servers.Count -eq 0) {
+        "MGMT_CONNECTIVITY_FAILED: $alias has no DNS servers"
+        return
+    }
+    $answering = @($gateways | Where-Object { Test-Connection -ComputerName $_ -Count 2 -Quiet })
+    $resolved = $true
+    $dnsDetail = 'not domain joined, so no domain name was resolved'
+    if ($computer.PartOfDomain) {
+        try {
+            $found = @([System.Net.Dns]::GetHostAddresses($computer.Domain))
+            $dnsDetail = "$($computer.Domain) resolved to $($found.Count) address(es)"
+        } catch {
+            $resolved = $false
+            $dnsDetail = "$($computer.Domain) did not resolve: $($_.Exception.Message)"
+        }
+    }
+    if (-not $resolved) {
+        "MGMT_DNS_FAILED: $dnsDetail"
+    } elseif ($answering.Count -eq 0) {
+        "MGMT_GATEWAY_NO_REPLY: gateway $($gateways -join ', ') did not answer ping; $dnsDetail"
+    } else {
+        "MGMT_CONNECTIVITY_OK: $alias, gateway $($gateways -join ', ') answered, DNS servers $($servers -join ', '); $dnsDetail"
+    }
+}
+```
+
+| First line | Next step |
+|---|---|
+| `MGMT_CONNECTIVITY_OK` | The new address has one default route, the gateway answers, and DNS works. Open a remote session to the new address from your management machine; if that works, move on to the next machine. If it doesn't, roll back as described below. |
+| `MGMT_GATEWAY_NO_REPLY` | The gateway didn't answer ping. If your gateway is known to ignore ping, confirm the remote session to the new address works instead; otherwise check the gateway and prefix you entered, or roll back. |
+| `MGMT_DNS_FAILED` | The domain name doesn't resolve through the new DNS servers. Check the DNS servers you entered, or roll back. |
+| `MGMT_CONNECTIVITY_FAILED` | The adapter has no single default route or no DNS servers. Check the values you entered, or roll back. |
+| `MGMT_CHECK_READ_ERROR` | The settings couldn't be read, so nothing was checked. Run the check again once in an elevated session. If it fails again, roll back. |
 
 > [!WARNING]
-> Removing the management address disconnects the machine from the management network until the new address is in place. If a value is wrong, you need the local or BMC console to correct it.
+> Removing the management address disconnects the machine from the management network until the new address is in place. If a value is wrong, you need the local or BMC console to correct it or to roll back.
+
+###### Roll back Option A
+
+Use this when the new settings don't work. Like the change, run it from the machine's local console or its BMC remote console, as the user who saved the settings, in an elevated PowerShell session.
+
+**Changes:** Removes the addresses and default routes that were added to the management adapter after the settings were saved, adds back the saved addresses and default routes, and sets the saved DNS servers. It doesn't change other adapters. Running it again changes nothing more.
+
+```powershell
+& {
+    # Puts back the management adapter settings that were saved before Option A
+    $savePath = Join-Path $env:LOCALAPPDATA 'MgmtIpOriginalSettings.json'
+    if (-not (Test-Path -LiteralPath $savePath)) {
+        "SAVED_SETTINGS_MISSING: $savePath doesn't exist for this user"
+        return
+    }
+    try {
+        $saved = Get-Content -LiteralPath $savePath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        $alias = [string]$saved.Adapter
+        $savedIPs = @($saved.Addresses | Where-Object { $_ } | ForEach-Object { $_.IPAddress })
+        $savedHops = @($saved.DefaultRoutes | Where-Object { $_ } | ForEach-Object { $_.NextHop })
+        # Remove the default routes and addresses that were added after the settings were saved
+        Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { $_.InterfaceAlias -eq $alias -and $_.DestinationPrefix -eq '0.0.0.0/0' -and $savedHops -notcontains $_.NextHop } |
+            Remove-NetRoute -Confirm:$false -ErrorAction Stop
+        Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { $_.InterfaceAlias -eq $alias -and $_.IPAddress -notlike '169.254.*' -and $savedIPs -notcontains $_.IPAddress } |
+            Remove-NetIPAddress -Confirm:$false -ErrorAction Stop
+        # Add back the saved addresses and default routes that are missing
+        $currentIPs = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { $_.InterfaceAlias -eq $alias } | ForEach-Object { $_.IPAddress })
+        foreach ($a in @($saved.Addresses | Where-Object { $_ })) {
+            if ($currentIPs -notcontains $a.IPAddress) {
+                New-NetIPAddress -InterfaceAlias $alias -IPAddress $a.IPAddress -PrefixLength $a.PrefixLength -ErrorAction Stop | Out-Null
+            }
+        }
+        $currentHops = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { $_.InterfaceAlias -eq $alias -and $_.DestinationPrefix -eq '0.0.0.0/0' } | ForEach-Object { $_.NextHop })
+        foreach ($r in @($saved.DefaultRoutes | Where-Object { $_ })) {
+            if ($currentHops -notcontains $r.NextHop) {
+                New-NetRoute -InterfaceAlias $alias -DestinationPrefix '0.0.0.0/0' -NextHop $r.NextHop -RouteMetric $r.RouteMetric -ErrorAction Stop | Out-Null
+            }
+        }
+        $servers = @($saved.DnsServers | Where-Object { $_ })
+        if ($servers.Count -gt 0) {
+            Set-DnsClientServerAddress -InterfaceAlias $alias -ServerAddresses $servers -ErrorAction Stop
+        } else {
+            Set-DnsClientServerAddress -InterfaceAlias $alias -ResetServerAddresses -ErrorAction Stop
+        }
+    } catch {
+        "ROLLBACK_FAILED: $($_.Exception.Message)"
+        return
+    }
+    "ROLLBACK_APPLIED: $alias"
+}
+```
+
+If it prints `SAVED_SETTINGS_MISSING`, there is nothing to restore from for this user: restore the values from your network plan by hand. If it prints `ROLLBACK_FAILED`, fix the reason on that line and run it again once. Then check the result:
+
+```powershell
+& {
+    # Compares the management adapter with the settings saved before Option A
+    $savePath = Join-Path $env:LOCALAPPDATA 'MgmtIpOriginalSettings.json'
+    if (-not (Test-Path -LiteralPath $savePath)) {
+        "SAVED_SETTINGS_MISSING: $savePath doesn't exist for this user"
+        return
+    }
+    try {
+        $saved = Get-Content -LiteralPath $savePath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        $alias = [string]$saved.Adapter
+        $ips = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { $_.InterfaceAlias -eq $alias } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" })
+        $hops = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { $_.InterfaceAlias -eq $alias -and $_.DestinationPrefix -eq '0.0.0.0/0' } | ForEach-Object { $_.NextHop })
+        $dns = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { $_.InterfaceAlias -eq $alias } | ForEach-Object { $_.ServerAddresses })
+    } catch {
+        "SETTINGS_READ_ERROR: $($_.Exception.Message)"
+        return
+    }
+    $missing = @(@($saved.Addresses | Where-Object { $_ } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" }) | Where-Object { $ips -notcontains $_ })
+    $missing += @(@($saved.DefaultRoutes | Where-Object { $_ } | ForEach-Object { $_.NextHop }) | Where-Object { $hops -notcontains $_ } | ForEach-Object { "gateway $_" })
+    $savedDns = @($saved.DnsServers | Where-Object { $_ }) -join ','
+    if ($savedDns -ne (@($dns) -join ',')) { $missing += "DNS servers $savedDns (now $(@($dns) -join ','))" }
+    if ($missing.Count -eq 0) {
+        "SETTINGS_RESTORED: $alias matches the saved settings"
+    } else {
+        "SETTINGS_DIFFER: $alias is missing $($missing -join '; ')"
+    }
+}
+```
+
+| First line | Next step |
+|---|---|
+| `SETTINGS_RESTORED` | The management adapter has its saved addresses, default gateways and DNS servers again. Confirm that a remote session to the original address works. |
+| `SETTINGS_DIFFER` | Something is still missing; the line names it. Run the rollback block again once. If it still differs, set the missing value by hand from the saved list. |
+| `SAVED_SETTINGS_MISSING` | No saved settings for this user. Restore the values from your network plan by hand. |
+| `SETTINGS_READ_ERROR` | The settings couldn't be read. Run the check again once in an elevated session. |
 
 **Important:** If changing management subnet:
 - Update the change on ALL nodes in the cluster
@@ -227,7 +430,7 @@ After making changes, run the same check as in Step 1 on every machine you chang
 ```powershell
 & {
     # Compares the management adapter's IPv4 networks with every other adapter's networks.
-    # The management adapter is the one that holds the default route (0.0.0.0/0).
+    # The management adapter is the one that holds the default route (0.0.0.0/0); it stops if more than one does.
     $readError = $null
     try {
         $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
@@ -257,7 +460,9 @@ After making changes, run the same check as in Step 1 on every machine you chang
     } | Sort-Object Adapter, Subnet -Unique)
     $mgmt = @($networks | Where-Object { $_.Management })
     $others = @($networks | Where-Object { -not $_.Management })
-    if ($mgmt.Count -eq 0) {
+    if ($mgmtAliases.Count -gt 1) {
+        "MGMT_ADAPTER_AMBIGUOUS: more than one adapter holds a default route: $($mgmtAliases -join ', ')"
+    } elseif ($mgmt.Count -eq 0) {
         'MGMT_ADAPTER_UNKNOWN: no adapter with an IPv4 address holds a default route, so the management adapter is unknown'
     } elseif ($others.Count -eq 0) {
         'NOTHING_TO_COMPARE: only the management adapter has an IPv4 address; storage addresses are not assigned yet'
@@ -281,6 +486,7 @@ After making changes, run the same check as in Step 1 on every machine you chang
 | `NO_OVERLAP` | The fix worked on this machine. When every machine prints it, run the readiness check or the deployment validation again. |
 | `OVERLAP` | The management subnet still overlaps the adapter on that line. Go back to Step 3 or Step 4 for that adapter. |
 | `NOTHING_TO_COMPARE` | Storage addresses aren't assigned yet. Run the deployment validation again; it compares the configuration itself. |
+| `MGMT_ADAPTER_AMBIGUOUS` | More than one adapter holds a default route. Follow [Storage adapter has default route configured](Troubleshoot-Network-Test-StorageAdapterReadiness.md) for the storage adapter, then run this check again once. |
 | `MGMT_ADAPTER_UNKNOWN` | Compare the management adapter's subnet with the others in the table by hand. |
 | `ADDRESS_READ_ERROR` | Run the check again once in an elevated session. If it fails again, contact Microsoft Support with the message. |
 
