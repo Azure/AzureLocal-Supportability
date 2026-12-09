@@ -248,6 +248,12 @@ content its readiness check reads, so the block can't rerun it, and the only upd
 block also starts nothing when the update it saved shows `Ready`, or when the only update in
 `HealthCheckFailed` isn't the one it saved.
 
+The saved ID keeps retries within one incident on the same update. Before you run the block for a
+new failed update, check whether `sbe-rerun-update.txt` is still in `$env:LOCALAPPDATA` from an
+earlier incident whose fix you already verified in step 4. If it is, remove it, and
+`sbe-rerun-start.txt` with it, as described in [Clean up](#clean-up). Don't remove it while you're
+still fixing the update it saved.
+
 **Changes:** starts the update's preparation and readiness checks again with `-PrepareOnly`, and
 writes the update's ID, whether the block's rerun of it is still running, the update's `State` and
 `HealthCheckDate` (UTC) from before the rerun, and whether the block saw the rerun in progress, to
@@ -414,7 +420,9 @@ The block prints one of these:
 - `SBE_UPDATE_PREPARATION_CLEARED` or `SBE_UPDATE_NOT_SAVED_UPDATE`: the update this block saved shows
   `Ready`, or the only update in `HealthCheckFailed` isn't the one it saved, so a rerun wouldn't
   check the update you're fixing. The block started nothing and lists the solution updates and their
-  `State`. Don't start a rerun by hand; contact Microsoft Support with the list.
+  `State`. If the saved update is from an earlier incident whose fix you already verified in step 4,
+  remove the saved files as described in [Clean up](#clean-up), then run both step 3 blocks again.
+  Otherwise, don't start a rerun by hand; contact Microsoft Support with the list.
 - `SBE_UPDATE_NOT_FOUND` or `SBE_UPDATE_MORE_THAN_ONE`: the block started nothing and lists the
   solution updates and their `State`. The rerun needs exactly one update in `HealthCheckFailed`, or
   the update this block started before. Don't start a rerun by hand; contact Microsoft Support with
@@ -522,6 +530,34 @@ field the product keeps current; partner results have no other status field. The
 
 Also confirm that no new `SBEContentIntegrityErrors_*.txt` is written on the next run. In the
 portal, the SBE health check clears from red on the next validation pass.
+
+#### Clean up
+
+After the fix worked, run this block on every node where you ran the step 3 blocks, in the same
+account. It removes the files step 3 saved for this incident, so a later failed update starts from
+a clean state instead of being refused as `SBE_UPDATE_NOT_SAVED_UPDATE`.
+
+**Changes:** deletes `sbe-rerun-start.txt` and `sbe-rerun-update.txt` from `$env:LOCALAPPDATA` if
+they exist. Nothing else changes.
+
+```powershell
+foreach ($name in 'sbe-rerun-start.txt', 'sbe-rerun-update.txt') {
+    $file = Join-Path $env:LOCALAPPDATA $name
+    if (Test-Path -LiteralPath $file) {
+        try {
+            Remove-Item -LiteralPath $file -Force -ErrorAction Stop
+            "SBE_RERUN_FILE_REMOVED: $file"
+        }
+        catch {
+            "SBE_RERUN_FILE_NOT_REMOVED: couldn't delete $file ($($_.Exception.Message)). Delete it by hand."
+        }
+    } else {
+        "SBE_RERUN_FILE_ABSENT: $file"
+    }
+}
+```
+
+Done when each file prints `SBE_RERUN_FILE_REMOVED` or `SBE_RERUN_FILE_ABSENT`.
 
 ## When to escalate
 
