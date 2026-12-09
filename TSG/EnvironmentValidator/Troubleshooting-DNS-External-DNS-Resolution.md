@@ -385,7 +385,7 @@ The dedicated validator lists each failing node as its own bullet and adds an
 ```
 # Commercial Azure example
 - AzL-Node-01
-  - Queried dns server 192.0.2.10 for management.azure.com on AzL-Node-01 (Attempt: 3/3). Result returned 0 A records. Expected at least 1. Error:
+  - Queried dns server <DNS server IP> for management.azure.com on AzL-Node-01 (Attempt: 3/3). Result returned 0 A records. Expected at least 1. Error:
 ```
 
 This means the node reached the DNS server at that IP, but the server returned no A
@@ -427,7 +427,7 @@ finds the external name for the cluster's registration cloud as the
         return
     }
     try {
-        $nodeNames = @(Get-ClusterNode -ErrorAction Stop | ForEach-Object { "$($_.Name)" })
+        $clusterNodes = @(Get-ClusterNode -ErrorAction Stop)
     }
     catch {
         "CLUSTER_NODES_UNREAD: $($_.Exception.Message)"
@@ -467,17 +467,29 @@ finds the external name for the cluster's registration cloud as the
     }
     $rows = @()
     $notChecked = @()
-    foreach ($node in $nodeNames) {
-        try {
-            $rows += @(Invoke-Command -ComputerName $node -ScriptBlock $probe -ArgumentList $externalName -ErrorAction Stop)
+    foreach ($clusterNode in $clusterNodes) {
+        $node = "$($clusterNode.Name)"
+        $reason = ''
+        if ("$($clusterNode.State)" -eq 'Down') {
+            $reason = 'the cluster reports the node Down'
         }
-        catch {
+        else {
+            try {
+                $nodeRows = @(Invoke-Command -ComputerName $node -ScriptBlock $probe -ArgumentList $externalName -ErrorAction Stop)
+                if ($nodeRows.Count -gt 0) { $rows += $nodeRows } else { $reason = 'the node returned no result' }
+            }
+            catch {
+                $reason = $_.Exception.Message
+            }
+        }
+        if ($reason) {
             $notChecked += $node
+            $rows += [pscustomobject]@{ PSComputerName = $node; Result = 'NOT_CHECKED'; Adapter = ''; Server = ''; Detail = $reason }
         }
     }
     $failingNodes = @($rows | Where-Object { $_.Result -eq 'FAILING' } | ForEach-Object PSComputerName | Sort-Object -Unique)
+    foreach ($node in $notChecked) { "NODE_NOT_CHECKED: $node" }
     if ($failingNodes.Count -gt 0) { "NODES_FAILING: $($failingNodes -join ', ')" }
-    if ($notChecked.Count -gt 0) { "NODES_NOT_CHECKED: $($notChecked -join ', ')" }
     if ($failingNodes.Count -eq 0 -and $notChecked.Count -eq 0) { "ALL_NODES_PASS: $externalName" }
     $rows | Sort-Object PSComputerName |
         Format-Table PSComputerName, Result, Adapter, Server, Detail -AutoSize -Wrap |
@@ -495,9 +507,9 @@ it has a proxy, and then it skips every node. The first lines are the result:
 
 | Result | Meaning | Next |
 | --- | --- | --- |
-| `ALL_NODES_PASS` | Every node resolves the external name through every DNS server on its up adapters now. | If the health-check result still shows the failure, the cause may have cleared since the check ran: run [Verify the fix](#verify-the-fix). |
+| `ALL_NODES_PASS` | Every cluster node was checked and resolves the external name through every DNS server on its up adapters now. | If the health-check result still shows the failure, the cause may have cleared since the check ran: run [Verify the fix](#verify-the-fix). |
 | `NODES_FAILING` | The listed nodes can't resolve the external name through at least one server (the `FAILING` rows). | Fix those nodes with [Remediation](#remediation). |
-| `NODES_NOT_CHECKED` | The listed nodes couldn't be reached with remote PowerShell, or their adapters couldn't be read, so they weren't checked. This isn't evidence that they pass or fail. | Run the [Fast read-only check](#fast-read-only-check) in a session on each listed node. This line can appear together with `NODES_FAILING`. |
+| `NODE_NOT_CHECKED` | One line for each node that wasn't checked: the cluster reports it `Down`, it couldn't be reached with remote PowerShell, or its adapters couldn't be read. Its `NOT_CHECKED` row in the table gives the reason. This isn't evidence that the node passes or fails, and `ALL_NODES_PASS` is never printed while any node is unchecked. | Bring a `Down` node back up, or run the [Fast read-only check](#fast-read-only-check) in a session on each listed node. These lines can appear together with `NODES_FAILING`. |
 | `CLUSTER_NODES_UNREAD` | The cluster's node list couldn't be read, so no node was checked. | Run the block on a node where the cluster service is running, or run the [Fast read-only check](#fast-read-only-check) on each node. |
 | `EXTERNAL_NAME_UNKNOWN` | The agent didn't report a registration cloud this check maps to, so nothing was tested. | See the same row in the [Fast read-only check](#fast-read-only-check) results. |
 
