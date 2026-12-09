@@ -162,6 +162,7 @@ The workaround removes the orphaned VM from the cluster for good. Step 5 attache
 
 ```powershell
 & {
+    $ErrorActionPreference = 'Continue'
     $subscription = '<subscription ID>'
     $resourceGroup = '<resource group>'
     if (-not $subscription -or -not $resourceGroup -or $subscription -match '^<.*>$' -or $resourceGroup -match '^<.*>$') {
@@ -198,7 +199,8 @@ The workaround removes the orphaned VM from the cluster for good. Step 5 attache
 | --- | --- |
 | `RESOURCE_GROUP_PRESENT: <rg>` | The resource group exists. Skip step 4 and go to step 5. |
 | `RESOURCE_GROUP_MISSING: <rg> ...` | The resource group was deleted too. Go to step 4. |
-| `AZURE_CLI_NOT_SIGNED_IN: <reason>` or `AZURE_CLI_NOT_FOUND: <reason>` | Nothing was checked. Go back to step 2, and run the block again in the PowerShell window you signed in from. |
+| `AZURE_CLI_NOT_SIGNED_IN: <reason>` | Nothing was checked. Go back to step 2, and run the block again in the PowerShell window you signed in from. |
+| `AZURE_CLI_NOT_FOUND: <reason>` | Nothing was checked, because `az` isn't on the PATH of this PowerShell session. Open a new Windows PowerShell window as an administrator, go back to step 2 in that window, and run the block again there. If it prints this again, contact Microsoft Support. Don't go on until it prints `RESOURCE_GROUP_PRESENT` or `RESOURCE_GROUP_MISSING`. |
 | `RESOURCE_GROUP_ACCESS_DENIED: <rg> ...` | Azure refused to read the resource group. The account can't read it, or the resource group was deleted together with the access granted on it. Go back to step 2 and sign in with an account that can read the subscription. |
 | `RESOURCE_GROUP_CHECK_FAILED: <reason>` | Nothing was confirmed. Fix the reason it gives (for example, set the values) and run the block again. Don't go on until it prints `RESOURCE_GROUP_PRESENT` or `RESOURCE_GROUP_MISSING`. If the same reason keeps coming back, contact Microsoft Support. |
 
@@ -230,6 +232,7 @@ The workaround removes the orphaned VM from the cluster for good. Step 5 attache
 
 ```powershell
 & {
+    $ErrorActionPreference = 'Continue'
     $subscription = '<subscription ID>'
     $resourceGroup = '<resource group>'
     $vmName = '<VM name>'
@@ -274,7 +277,8 @@ The workaround removes the orphaned VM from the cluster for good. Step 5 attache
 | `ARC_VM_RESOURCE_NOT_READY: <name> (provisioning state <state>)` | The recreate is still running. Wait a few minutes and run the block again. If it still prints this after 30 minutes, contact Microsoft Support and don't go on to step 6. |
 | `ARC_VM_RESOURCE_MISSING: <name>` | The recreate hasn't created the resource. If the portal is still creating it, wait a few minutes and run the block again. If the portal reports that the deployment failed, or it still prints this after 30 minutes, contact Microsoft Support and don't go on to step 6. |
 | `ARC_VM_RESOURCE_FAILED: <name> (provisioning state <state>)` | The recreate failed. Stop and contact Microsoft Support. Don't go on to step 6. |
-| `AZURE_CLI_NOT_SIGNED_IN: <reason>`, `AZURE_CLI_NOT_FOUND: <reason>` or `ARC_VM_ACCESS_DENIED: <name>` | Nothing was checked. Go back to step 2, sign in with an account that can read the VM's resource group, and run the block again in that PowerShell window. Don't go on to step 6 until it prints `ARC_VM_RESOURCE_PRESENT`. |
+| `AZURE_CLI_NOT_FOUND: <reason>` | Nothing was checked, because `az` isn't on the PATH of this PowerShell session. Open a new Windows PowerShell window as an administrator, go back to step 2 in that window, and run the block again there. If it prints this again, contact Microsoft Support. Don't go on to step 6 until it prints `ARC_VM_RESOURCE_PRESENT`. |
+| `AZURE_CLI_NOT_SIGNED_IN: <reason>` or `ARC_VM_ACCESS_DENIED: <name>` | Nothing was checked. Go back to step 2, sign in with an account that can read the VM's resource group, and run the block again in that PowerShell window. Don't go on to step 6 until it prints `ARC_VM_RESOURCE_PRESENT`. |
 | `ARC_VM_CHECK_FAILED: <reason>` | Nothing was confirmed. Fix the reason it gives (for example, set the values) and run the block again. Don't go on to step 6 until it prints `ARC_VM_RESOURCE_PRESENT`. If the same reason keeps coming back, contact Microsoft Support. |
 
 6. **Operator action.** Delete the Arc VM you recreated in step 5 from the Azure portal. Then run the check below; the cleanup is done when it prints `CLEANUP_COMPLETE` for the VM.
@@ -360,6 +364,67 @@ The workaround removes the orphaned VM from the cluster for good. Step 5 attache
 | `CLEANUP_CHECK_INCOMPLETE: <reason>` | A query failed or the names weren't set, so nothing was confirmed. Fix the reason it gives and run the block again. If the same reason keeps coming back, contact Microsoft Support. |
 
 Executing the above steps will ensure that the impacted Arc VM is fully cleaned up from the on-premises environment.
+
+### Roll back a resource group recreated in step 4
+
+The resource group and image you created in step 4 stay in Azure after step 6, which deletes only the VM. That's expected, and they can stay. If you stop the workaround after step 4 and want to remove them, use this section, and only when both are true:
+
+- You created the resource group in step 4, so it held nothing of the VM's before.
+- You haven't started step 5. Once the recreate in step 5 has started, the resource group can hold the Azure resource attached to the original VM, and deleting the group deletes that VM from the cluster.
+
+**Stop here and confirm.** The person who ran step 4 confirms that both conditions above are true and that the resource group should be removed. If step 5 has started, or you aren't sure who created the resource group or what's in it, don't delete anything; contact Microsoft Support. The check below then confirms what the resource group holds: go on only when it prints `ROLLBACK_SAFE`.
+
+In the PowerShell window from step 2, set `$subscription` and `$resourceGroup` to the values you recorded in step 1, then paste or run the whole block at once. It changes nothing.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Continue'
+    $subscription = '<subscription ID>'
+    $resourceGroup = '<resource group>'
+    if (-not $subscription -or -not $resourceGroup -or $subscription -match '^<.*>$' -or $resourceGroup -match '^<.*>$') {
+        'ROLLBACK_CHECK_FAILED: set $subscription and $resourceGroup to the values you recorded in step 1, then run this block again.'
+        return
+    }
+    if (-not (Get-Command az -ErrorAction SilentlyContinue)) {
+        'AZURE_CLI_NOT_FOUND: Azure CLI (az) was not found in this PowerShell session.'
+        return
+    }
+    $null = & az account show --only-show-errors -o none 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        'AZURE_CLI_NOT_SIGNED_IN: Azure CLI is not signed in in this PowerShell session.'
+        return
+    }
+    $out = @(& az resource list --resource-group $resourceGroup --subscription $subscription --query '[].type' -o tsv --only-show-errors 2>&1 | ForEach-Object { "$_" })
+    $exitCode = $LASTEXITCODE
+    $text = ($out -join ' ').Trim()
+    if ($exitCode -ne 0) {
+        if ($text) { "ROLLBACK_CHECK_FAILED: $($text.Substring(0, [Math]::Min(300, $text.Length)))" } else { "ROLLBACK_CHECK_FAILED: Azure CLI failed with no output (exit code $exitCode)" }
+        return
+    }
+    $types = @($out | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $other = @($types | Where-Object { $_ -notmatch '^Microsoft\.AzureStackHCI/(galleryImages|marketplaceGalleryImages)$' } | Select-Object -Unique)
+    if ($other.Count) {
+        "ROLLBACK_NOT_SAFE: $resourceGroup holds $($other -join ', ')"
+    } else {
+        "ROLLBACK_SAFE: $resourceGroup holds $($types.Count) image resource(s) and nothing else"
+    }
+}
+```
+
+| Output | What to do |
+| --- | --- |
+| `ROLLBACK_SAFE: <rg> ...` | The resource group holds only images, or nothing. If both conditions above are true, you can delete it as described below. |
+| `ROLLBACK_NOT_SAFE: <rg> holds <types>` | The resource group holds more than the images from step 4, such as a machine resource from step 5. Don't delete it. Contact Microsoft Support. |
+| `AZURE_CLI_NOT_SIGNED_IN: <reason>` | Nothing was checked. Go back to step 2, and run the block again in the PowerShell window you signed in from. |
+| `AZURE_CLI_NOT_FOUND: <reason>` | Nothing was checked. Open a new Windows PowerShell window as an administrator, go back to step 2 in that window, and run the block again there. If it prints this again, contact Microsoft Support. |
+| `ROLLBACK_CHECK_FAILED: <reason>` | Nothing was confirmed, so don't delete anything. Fix the reason it gives and run the block again. If the same reason keeps coming back, contact Microsoft Support. |
+
+**Changes:** Deletes the resource group and the images you added in step 4. Nothing on the cluster changes; the orphaned VM keeps running, as before step 4.
+
+> [!WARNING]
+> Deleting a resource group deletes everything in it, and this can't be undone. It's safe only right after the check printed `ROLLBACK_SAFE`, and only before step 5 has started.
+
+**Operator action.** Only after the check above printed `ROLLBACK_SAFE`, delete the resource group in the Azure portal. This needs an account that can delete resource groups in that subscription. Step 3 checks this: run its block again; the rollback is done when it prints `RESOURCE_GROUP_MISSING`.
 
 ## Verify the workaround
 
