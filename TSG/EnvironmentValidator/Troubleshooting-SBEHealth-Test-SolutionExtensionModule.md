@@ -207,25 +207,30 @@ node and in the same account each time. It finds the solution update whose readi
 `Start-SolutionUpdate -PrepareOnly` for that update, saves the update's ID, and then checks its
 `State` every 30 seconds, for up to 120 minutes, until the readiness checks finish. If PowerShell
 asks you to confirm, enter `Y`. When you run the block again, it can also rerun the update it saved
-from `ReadyToInstall`, `DownloadFailed`, or `PreparationFailed`, and if that update is still
-running (`State` `Downloading`, `Preparing`, or `HealthChecking`), it waits for it instead of
-starting another run. It doesn't start or wait on a run of any other update. Keep `-PrepareOnly`:
-without it, the update installs once the checks pass.
+from `ReadyToInstall`, `DownloadFailed`, or `PreparationFailed`. If the block started a rerun of
+that update and hasn't yet seen it finish, and the update is still running (`State` `Downloading`,
+`Preparing`, or `HealthChecking`), the block waits for it instead of starting another run. It
+doesn't wait on any other run, including a run of the same update that it didn't start. Keep
+`-PrepareOnly`: without it, the update installs once the checks pass.
 
 **Changes:** starts the update's preparation and readiness checks again with `-PrepareOnly`, and
-writes the update's ID to `sbe-rerun-update.txt` next to `sbe-rerun-start.txt` in
-`$env:LOCALAPPDATA`. It installs nothing and doesn't restart machines or move running VMs.
+writes the update's ID, and whether the block's rerun of it is still running, to
+`sbe-rerun-update.txt` next to `sbe-rerun-start.txt` in `$env:LOCALAPPDATA`. It installs nothing
+and doesn't restart machines or move running VMs.
 
 ```powershell
 & {
     $idFile = Join-Path $env:LOCALAPPDATA 'sbe-rerun-update.txt'
-    $savedId = ''
-    if (Test-Path -LiteralPath $idFile) { $savedId = "$(Get-Content -LiteralPath $idFile -ErrorAction SilentlyContinue | Select-Object -First 1)".Trim() }
+    $saved = @()
+    if (Test-Path -LiteralPath $idFile) { $saved = @(Get-Content -LiteralPath $idFile -ErrorAction SilentlyContinue) }
+    $savedId = "$($saved | Select-Object -First 1)".Trim()
+    # The second line is 'running' only between a successful start of this block's rerun and its result
+    $savedRunning = $saved.Count -gt 1 -and "$($saved[1])".Trim() -eq 'running'
     $inProgress = 'Downloading', 'Preparing', 'HealthChecking'
     $all = @(Get-SolutionUpdate)
     $running = @($all | Where-Object { $inProgress -contains "$($_.State)" })
     $candidates = @($all | Where-Object { "$($_.State)" -eq 'HealthCheckFailed' -or ($savedId -and "$($_.ResourceId)" -eq $savedId -and @('ReadyToInstall', 'DownloadFailed', 'PreparationFailed') -contains "$($_.State)") })
-    if ($running.Count -gt 0 -and -not ($running.Count -eq 1 -and $savedId -and "$($running[0].ResourceId)" -eq $savedId)) {
+    if ($running.Count -gt 0 -and -not ($running.Count -eq 1 -and $savedRunning -and "$($running[0].ResourceId)" -eq $savedId)) {
         'SBE_UPDATE_OTHER_RUNNING: another update run is in progress, so no rerun was started.'
     } elseif ($running.Count -eq 0 -and $candidates.Count -eq 0) {
         'SBE_UPDATE_NOT_FOUND: no solution update is in HealthCheckFailed, so no rerun was started.'
@@ -240,17 +245,19 @@ writes the update's ID to `sbe-rerun-update.txt` next to `sbe-rerun-start.txt` i
         $sawRun = $inProgress -contains $initial
         if (-not $sawRun) {
             try {
-                Set-Content -LiteralPath $idFile -Value $id -Encoding ASCII -ErrorAction Stop
+                Set-Content -LiteralPath $idFile -Value @($id, 'done') -Encoding ASCII -ErrorAction Stop
                 $null = $update | Start-SolutionUpdate -PrepareOnly -ErrorAction Stop
             }
             catch {
                 "SBE_UPDATE_RERUN_NOT_STARTED: the rerun of $name didn't start ($($_.Exception.Message))."
                 return
             }
+            Set-Content -LiteralPath $idFile -Value @($id, 'running') -Encoding ASCII -ErrorAction SilentlyContinue
         }
         $startedAt = Get-Date
         $state = $initial
-        while ((Get-Date) -lt $startedAt.AddMinutes(120)) {
+        $result = $null
+        while (-not $result -and (Get-Date) -lt $startedAt.AddMinutes(120)) {
             Start-Sleep -Seconds 30
             $current = @(Get-SolutionUpdate -Id $id)[0]
             if ($null -eq $current) { continue }
@@ -258,12 +265,17 @@ writes the update's ID to `sbe-rerun-update.txt` next to `sbe-rerun-start.txt` i
             if ($inProgress -contains $state) { $sawRun = $true; continue }
             # The first checks can still show the state the update had before the rerun
             $ran = $sawRun -or $state -ne $initial -or "$($current.HealthCheckDate)" -ne $before
-            if ($ran -and $state -eq 'ReadyToInstall') { "SBE_UPDATE_CHECKS_PASSED: the readiness checks for $name passed."; return }
-            if ($ran -and $state -eq 'HealthCheckFailed') { "SBE_UPDATE_CHECKS_FAILED: the readiness checks for $name finished and failed."; return }
-            if ($ran -and ($state -eq 'DownloadFailed' -or $state -eq 'PreparationFailed')) { "SBE_UPDATE_PREPARATION_FAILED: $name shows $state, so the readiness checks didn't run."; return }
-            if (-not $ran -and (Get-Date) -gt $startedAt.AddMinutes(10)) { "SBE_UPDATE_RERUN_NOT_STARTED: $name still shows $state 10 minutes later."; return }
+            if ($ran -and $state -eq 'ReadyToInstall') { $result = "SBE_UPDATE_CHECKS_PASSED: the readiness checks for $name passed." }
+            elseif ($ran -and $state -eq 'HealthCheckFailed') { $result = "SBE_UPDATE_CHECKS_FAILED: the readiness checks for $name finished and failed." }
+            elseif ($ran -and ($state -eq 'DownloadFailed' -or $state -eq 'PreparationFailed')) { $result = "SBE_UPDATE_PREPARATION_FAILED: $name shows $state, so the readiness checks didn't run." }
+            elseif (-not $ran -and (Get-Date) -gt $startedAt.AddMinutes(10)) { $result = "SBE_UPDATE_RERUN_NOT_STARTED: $name still shows $state 10 minutes later." }
         }
-        "SBE_UPDATE_RERUN_NOT_FINISHED: $name shows $state after 120 minutes."
+        if (-not $result) {
+            "SBE_UPDATE_RERUN_NOT_FINISHED: $name shows $state after 120 minutes."
+            return
+        }
+        Set-Content -LiteralPath $idFile -Value @($id, 'done') -Encoding ASCII -ErrorAction SilentlyContinue
+        $result
         return
     }
     $all | Format-Table DisplayName, Version, State -AutoSize
@@ -288,9 +300,9 @@ The block prints one of these:
   **Related**), then run both step 3 blocks again. The rerun block reruns the same update from
   `DownloadFailed` or `PreparationFailed`.
 - `SBE_UPDATE_OTHER_RUNNING`: an update run that this block didn't start is in progress, for example
-  another update's preparation started from the Azure portal. The block started nothing and lists
-  the solution updates and their `State`. Wait for that run to finish, then run both step 3 blocks
-  again.
+  a preparation started from the Azure portal, of this update or another one. The block started
+  nothing and lists the solution updates and their `State`. Wait for that run to finish, then run
+  both step 3 blocks again.
 - `SBE_UPDATE_NOT_FOUND` or `SBE_UPDATE_MORE_THAN_ONE`: the block started nothing and lists the
   solution updates and their `State`. The rerun needs exactly one update in `HealthCheckFailed`, or
   the update this block started before. Don't start a rerun by hand; contact Microsoft Support with
