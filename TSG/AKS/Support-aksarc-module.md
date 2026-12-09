@@ -388,11 +388,27 @@ After any remediation, run this check. It runs only those two tests and changes 
 
 #### If the machine is Up or Paused
 
-**Operator action.** An administrator restarts the machine as described in [Suspend and resume Azure Local machines for maintenance](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance): suspend and drain it, restart it, and resume it. Done looks like: `Get-ClusterNode` shows the machine `Up`, and the check above prints `NO-MANUAL-RESTART`.
+**Changes:** suspending and draining the machine moves its workloads to other machines, and resuming it returns it to the instance. On a single-machine instance there is no other machine, so its VMs stop until the machine is back.
 
-**Changes:** the restart moves the machine's workloads to other machines, restarts it, and returns it to the instance. On a single-machine instance there is no other machine, so its VMs stop until the restart finishes.
+**Plan for:** the instance runs with one machine fewer until the machine is back. Do this in a maintenance window.
 
-**Plan for:** the instance runs with one machine fewer until the restart finishes. Restart in a maintenance window.
+**Operator action.** An administrator, in a PowerShell, console, or Remote Desktop session on a machine of the instance, or in Windows Admin Center, follows [Suspend and resume Azure Local machines for maintenance](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance) for the machine that the message names: suspend and drain it, restart it, and resume it. Before you start, the other machines must be `Up`. Done looks like: the check below prints `ALL-MACHINES-UP`.
+
+Run this on any machine of the instance. It reads the state of every machine from the cluster and changes nothing:
+
+```powershell
+try {
+    $nodes = @(Get-ClusterNode -ErrorAction Stop)
+    if ($nodes.Count -eq 0) { throw 'the instance returned no machines.' }
+    $notUp = @($nodes | Where-Object { [string]$_.State -ne 'Up' })
+    if ($notUp.Count -eq 0) { 'ALL-MACHINES-UP' }
+    else { 'MACHINE-NOT-UP'; $notUp | ForEach-Object { "$($_.State): $($_.Name)" } }
+} catch { "NODE-CHECK-ERROR: $($_.Exception.Message)" }
+```
+
+- `ALL-MACHINES-UP`: the machine is back in the instance. Run the check in [If a test has no automatic fix](#if-a-test-has-no-automatic-fix) again.
+- `MACHINE-NOT-UP`: the lines after it name each machine that isn't `Up`, with its state. If the machine you restarted is `Paused`, it wasn't resumed: resume it with `Resume-ClusterNode -Name` followed by its name, and then run this check again. If it's in any other state, it isn't back yet: wait a few minutes and run this check again. If it stays in this state, contact Microsoft Support.
+- `NODE-CHECK-ERROR`: the instance couldn't be queried, for example while the only machine of a single-machine instance restarts. Wait a few minutes and run this check again. If it stays in this state, contact Microsoft Support.
 
 #### If the machine is Down
 
@@ -450,7 +466,7 @@ After any remediation, run this check. It runs only those two tests and changes 
 
    `ROLES-MOVED` for the machine that step 1 checked means its clustered VMs moved; go to step 3. `ROLES-NOT-MOVED` lists the roles that didn't move, and `FAILOVER-CHECK-ERROR` means the check didn't find exactly one machine that is `Down` or the instance couldn't be queried, so the check couldn't confirm that the VMs moved. In both cases, don't restart the machine. Contact Microsoft Support.
 
-3. **Operator action.** An administrator checks the machine from its baseboard management controller (BMC) or at the machine, and turns it on or restarts it from there only if it's powered off or doesn't respond at all, from its console or on the network, and, on an instance with more than one machine, step 2 printed `ROLES-MOVED`. If it's powered on and responds, don't restart it; contact Microsoft Support. Done looks like: step 4 prints `MACHINE-UP-OR-PAUSED`.
+3. **Operator action.** An administrator checks the machine from its baseboard management controller (BMC) or at the machine, and turns it on or restarts it from there only if it's powered off or doesn't respond at all, from its console or on the network, and, on an instance with more than one machine, step 2 printed `ROLES-MOVED`. If it's powered on and responds, don't restart it; contact Microsoft Support. Done when the BMC shows the machine powered on and step 4, run on a machine that is `Up`, prints `MACHINE-UP-OR-PAUSED`.
 
 4. Run this on any machine that is `Up` (on a single-machine instance, on that machine), until it prints `MACHINE-UP-OR-PAUSED`. Step 1 found exactly one machine that is `Down`, so when every machine is `Up` or `Paused`, that machine is back. It changes nothing:
 
