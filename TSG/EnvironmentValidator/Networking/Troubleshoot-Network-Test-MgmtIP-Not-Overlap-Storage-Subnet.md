@@ -74,41 +74,82 @@ Management IP 10.71.1.10 on subnet 10.71.1.0/24 overlaps with storage subnet(s):
 
 #### Remediation Steps
 
-##### 1. Identify Current Network Configuration
+##### Step 1: Identify Current Network Configuration
 
-On the affected node, check current IP configuration:
+On the affected machine, run the following check in an elevated PowerShell session. It finds the management adapter (the adapter that holds the default route) and compares the address range of each of its IPv4 subnets with the subnet of every other adapter, so a larger management subnet that contains a storage subnet (for example a /16 management subnet that contains one of the 10.71.x.0/24 storage subnets) is reported too, as the validator does. Two storage adapters that share a subnet are not reported. The first line of the output is the result:
 
 ```powershell
-# View all IP addresses and their subnets
-Get-NetIPAddress -AddressFamily IPv4 |
-    Where-Object { $_.IPAddress -notlike "169.254.*" -and $_.IPAddress -ne "127.0.0.1" } |
-    ForEach-Object {
-        $ip = $_.IPAddress
-        $prefix = $_.PrefixLength
-        # Calculate subnet
-        $ipObj = [IPAddress]$ip
-        $mask = [IPAddress]([math]::pow(2, 32) - [math]::pow(2, (32 - $prefix)))
-        $subnet = ([IPAddress]($ipObj.Address -band $mask.Address)).IPAddressToString
-
+& {
+    # Compares the management adapter's IPv4 networks with every other adapter's networks.
+    # The management adapter is the one that holds the default route (0.0.0.0/0).
+    $readError = $null
+    try {
+        $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -ne '127.0.0.1' })
+        $mgmtAliases = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' } |
+            ForEach-Object { $_.InterfaceAlias } | Sort-Object -Unique)
+    } catch {
+        $readError = $_.Exception.Message
+    }
+    if ($readError) {
+        "ADDRESS_READ_ERROR: $readError"
+        return
+    }
+    $networks = @($addresses | ForEach-Object {
+        $b = ([IPAddress]$_.IPAddress).GetAddressBytes()
+        $address = [uint32]([double]$b[0] * 16777216 + $b[1] * 65536 + $b[2] * 256 + $b[3])
+        $mask = [uint32]([math]::Pow(2, 32) - [math]::Pow(2, 32 - $_.PrefixLength))
+        $network = [uint32]($address -band $mask)
         [PSCustomObject]@{
-            Adapter = $_.InterfaceAlias
-            IP = $ip
-            Prefix = $prefix
-            Subnet = "$subnet/$prefix"
+            Adapter    = $_.InterfaceAlias
+            Management = ($mgmtAliases -contains $_.InterfaceAlias)
+            Subnet     = ('{0}.{1}.{2}.{3}/{4}' -f (($network -shr 24) -band 255), (($network -shr 16) -band 255), (($network -shr 8) -band 255), ($network -band 255), $_.PrefixLength)
+            Network    = $network
+            Mask       = $mask
         }
-    } | Format-Table -AutoSize
+    } | Sort-Object Adapter, Subnet -Unique)
+    $mgmt = @($networks | Where-Object { $_.Management })
+    $others = @($networks | Where-Object { -not $_.Management })
+    if ($mgmt.Count -eq 0) {
+        'MGMT_ADAPTER_UNKNOWN: no adapter with an IPv4 address holds a default route, so the management adapter is unknown'
+    } elseif ($others.Count -eq 0) {
+        'NOTHING_TO_COMPARE: only the management adapter has an IPv4 address; storage addresses are not assigned yet'
+    } else {
+        $overlaps = @(foreach ($m in $mgmt) {
+            foreach ($o in $others) {
+                $common = [uint32]($m.Mask -band $o.Mask)
+                if (($m.Network -band $common) -eq ($o.Network -band $common)) {
+                    "OVERLAP: management $($m.Adapter) $($m.Subnet) and $($o.Adapter) $($o.Subnet)"
+                }
+            }
+        })
+        if ($overlaps.Count -gt 0) { $overlaps } else { 'NO_OVERLAP: the management subnet does not overlap any other adapter subnet' }
+    }
+    $networks | Format-Table Adapter, Management, Subnet -AutoSize | Out-String
+}
 ```
+
+| First line | Meaning | Next step |
+|---|---|---|
+| `OVERLAP` | The management subnet overlaps the subnet of the adapter named on that line. There is one line per overlapping pair. | Fix it with Option A (Step 3) or Option B (Step 4). |
+| `NO_OVERLAP` | The management subnet doesn't overlap any other adapter's subnet on this machine. | Nothing to fix on this machine. Run the check on every machine of the instance. |
+| `NOTHING_TO_COMPARE` | Only the management adapter has an IPv4 address, so there is nothing to compare. This is normal before deployment assigns the storage addresses. | Compare the management subnet with the storage subnets in your deployment configuration (Step 2), then run the deployment validation again. |
+| `MGMT_ADAPTER_UNKNOWN` | No adapter holds a default route, so the check can't tell which adapter is the management adapter. The table lists every adapter it found. | Find the adapter that carries the management IP address in the table and compare its subnet with the others by hand. |
+| `ADDRESS_READ_ERROR` | The check couldn't read the addresses or routes, so it checked nothing. The line gives the reason. | Run it again once in an elevated PowerShell session on the machine. If it fails again, contact Microsoft Support with the message. |
 
 Example output showing the problem:
 ```
-Adapter                  IP           Prefix Subnet
--------                  --           ------ ------
-vManagement(...)         10.71.1.10   24     10.71.1.0/24    ← Management
-vSMB(...#Ethernet 2)     10.71.1.20   24     10.71.1.0/24    ← Storage (OVERLAP!)
-vSMB(...#Ethernet 3)     10.71.2.20   24     10.71.2.0/24    ← Storage
+OVERLAP: management vManagement(ManagementIntent) 10.71.1.0/24 and vSMB(StorageIntent#Ethernet 2) 10.71.1.0/24
+
+Adapter                           Management Subnet
+-------                           ---------- ------
+vManagement(ManagementIntent)           True 10.71.1.0/24
+vSMB(StorageIntent#Ethernet 2)         False 10.71.1.0/24
+vSMB(StorageIntent#Ethernet 3)         False 10.71.2.0/24
 ```
 
-##### 2. Review Your Network Design
+##### Step 2: Review Your Network Design
 
 Check your deployment configuration and network plan:
 
@@ -119,31 +160,24 @@ Check your deployment configuration and network plan:
 **Static Storage IP:**
 - Storage subnets are defined in the `storageNetworks` section of your deployment configuration
 
-##### 3. Option A: Change Management IP Subnet (Recommended)
+##### Step 3: Option A, Change Management IP Subnet (Recommended)
 
-Move the management network to a different subnet:
+Move the management network to a different subnet.
 
-```powershell
-# Example: Change management from 10.71.1.x to 192.168.1.x
+**Changes:** Removes the current management IP address and default route from the management adapter, adds the new address and default gateway, and sets the DNS servers on that adapter. It doesn't change the storage adapters.
 
-# Step 1: Remove current management IP
-$mgmtAdapter = "vManagement(ManagementIntent)"  # Or physical adapter name
-Remove-NetIPAddress -InterfaceAlias $mgmtAdapter -Confirm:$false
-Remove-NetRoute -InterfaceAlias $mgmtAdapter -Confirm:$false
+**Plan for:** The machine loses management connectivity from the moment the old address is removed until the new one is set, and every remote session to the old address ends. On a deployed instance, also plan the follow-up changes in the **Important** list below.
 
-# Step 2: Assign new management IP in different subnet
-New-NetIPAddress -InterfaceAlias $mgmtAdapter `
-    -IPAddress "192.168.1.10" `
-    -PrefixLength 24 `
-    -DefaultGateway "192.168.1.1"
+**Operator action.** Make this change from the machine's local console or its BMC remote console, not from a Remote Desktop or remote PowerShell session to the management address, because removing the address ends that session.
+Do it on every machine where Step 1 found an overlap, in an elevated PowerShell window, with your values in place of each `<...>`; the management adapter is the one marked `True` in the `Management` column of the Step 1 table.
+First remove the default route from the management adapter with `Remove-NetRoute -InterfaceAlias '<management adapter name>' -DestinationPrefix '0.0.0.0/0' -Confirm:$false`,
+then remove the current address with `Remove-NetIPAddress -InterfaceAlias '<management adapter name>' -IPAddress '<current management IP address>' -Confirm:$false`,
+add the new address and default gateway with `New-NetIPAddress -InterfaceAlias '<management adapter name>' -IPAddress '<new management IP address>' -PrefixLength '<prefix length>' -DefaultGateway '<new default gateway>'`,
+and set the DNS servers with `Set-DnsClientServerAddress -InterfaceAlias '<management adapter name>' -ServerAddresses '<DNS server 1>', '<DNS server 2>'`.
+Done when the check in Step 5 prints `NO_OVERLAP` on each of those machines. Step 5 checks this.
 
-# Step 3: Update DNS servers
-Set-DnsClientServerAddress -InterfaceAlias $mgmtAdapter `
-    -ServerAddresses "192.168.1.100", "192.168.1.101"
-
-# Step 4: Verify no overlap
-Get-NetIPAddress -InterfaceAlias $mgmtAdapter
-```
+> [!WARNING]
+> Removing the management address disconnects the machine from the management network until the new address is in place. If a value is wrong, you need the local or BMC console to correct it.
 
 **Important:** If changing management subnet:
 - Update the change on ALL nodes in the cluster
@@ -152,7 +186,7 @@ Get-NetIPAddress -InterfaceAlias $mgmtAdapter
 - Update any firewall rules or network policies
 - Ensure the new subnet is routable in your network infrastructure
 
-##### 4. Option B: Change Storage IP Subnets
+##### Step 4: Option B, Change Storage IP Subnets
 
 Alternatively, change the storage network subnets (less common):
 
@@ -164,6 +198,8 @@ Alternatively, change the storage network subnets (less common):
 **For Static Storage IP:**
 - Update the `storageNetworks` section in your deployment configuration
 - Choose different subnets that don't conflict with management
+
+**Operator action.** Edit the `storageNetworks` section in the deployment configuration on the machine or in the Azure portal deployment where you maintain it (the example below shows the shape), then run the deployment validation again. Done when the validator no longer reports this failure and, once the storage addresses are assigned, the check in Step 5 prints `NO_OVERLAP` on every machine. Step 5 checks this.
 
 ```json
 {
@@ -184,56 +220,69 @@ Alternatively, change the storage network subnets (less common):
 }
 ```
 
-##### 5. Verify the Fix
+##### Step 5: Verify the Fix
 
-After making changes, check that no two adapters have overlapping subnets. The check compares address ranges, so a larger management subnet that contains a storage subnet (for example a /16 management subnet that contains one of the 10.71.x.0/24 storage subnets) is reported too, as the validator does. It prints `NO_OVERLAP` when every adapter is on its own subnet, or one `OVERLAP` line per pair. If it can't read the addresses, it prints `ADDRESS-READ-ERROR` and checks nothing; run it again in an elevated session:
+After making changes, run the same check as in Step 1 on every machine you changed, in an elevated PowerShell session. The first line of the output is the result; the table in Step 1 says what each result means:
 
 ```powershell
-# List each adapter's IPv4 networks, then report any two adapters whose networks overlap
-$readFailed = $false
-try {
-    $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop)
-} catch {
-    $addresses = @()
-    $readFailed = $true
-    "ADDRESS-READ-ERROR: $($_.Exception.Message)"
-}
-$networks = @($addresses |
-    Where-Object { $_.IPAddress -notlike "169.254.*" -and $_.IPAddress -ne "127.0.0.1" } |
-    ForEach-Object {
-        $bytes = ([IPAddress]$_.IPAddress).GetAddressBytes()
-        [Array]::Reverse($bytes)
-        $address = [BitConverter]::ToUInt32($bytes, 0)
+& {
+    # Compares the management adapter's IPv4 networks with every other adapter's networks.
+    # The management adapter is the one that holds the default route (0.0.0.0/0).
+    $readError = $null
+    try {
+        $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -ne '127.0.0.1' })
+        $mgmtAliases = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' } |
+            ForEach-Object { $_.InterfaceAlias } | Sort-Object -Unique)
+    } catch {
+        $readError = $_.Exception.Message
+    }
+    if ($readError) {
+        "ADDRESS_READ_ERROR: $readError"
+        return
+    }
+    $networks = @($addresses | ForEach-Object {
+        $b = ([IPAddress]$_.IPAddress).GetAddressBytes()
+        $address = [uint32]([double]$b[0] * 16777216 + $b[1] * 65536 + $b[2] * 256 + $b[3])
         $mask = [uint32]([math]::Pow(2, 32) - [math]::Pow(2, 32 - $_.PrefixLength))
-        $netBytes = [BitConverter]::GetBytes([uint32]($address -band $mask))
-        [Array]::Reverse($netBytes)
+        $network = [uint32]($address -band $mask)
         [PSCustomObject]@{
-            Adapter = $_.InterfaceAlias
-            Subnet  = "$(([IPAddress]$netBytes).IPAddressToString)/$($_.PrefixLength)"
-            Network = [uint32]($address -band $mask)
-            Mask    = $mask
+            Adapter    = $_.InterfaceAlias
+            Management = ($mgmtAliases -contains $_.InterfaceAlias)
+            Subnet     = ('{0}.{1}.{2}.{3}/{4}' -f (($network -shr 24) -band 255), (($network -shr 16) -band 255), (($network -shr 8) -band 255), ($network -band 255), $_.PrefixLength)
+            Network    = $network
+            Mask       = $mask
         }
     } | Sort-Object Adapter, Subnet -Unique)
-
-if ($readFailed) {
-    # ADDRESS-READ-ERROR was printed above; nothing was checked
-} elseif ($networks.Count -eq 0) {
-    "ADDRESS-READ-ERROR: no IPv4 addresses other than link-local or loopback were found"
-} else {
-    $overlaps = @(foreach ($a in $networks) {
-        foreach ($b in $networks) {
-            if ($a.Adapter -lt $b.Adapter) {
-                $common = [uint32]($a.Mask -band $b.Mask)
-                if (($a.Network -band $common) -eq ($b.Network -band $common)) {
-                    "OVERLAP: $($a.Adapter) $($a.Subnet) and $($b.Adapter) $($b.Subnet)"
+    $mgmt = @($networks | Where-Object { $_.Management })
+    $others = @($networks | Where-Object { -not $_.Management })
+    if ($mgmt.Count -eq 0) {
+        'MGMT_ADAPTER_UNKNOWN: no adapter with an IPv4 address holds a default route, so the management adapter is unknown'
+    } elseif ($others.Count -eq 0) {
+        'NOTHING_TO_COMPARE: only the management adapter has an IPv4 address; storage addresses are not assigned yet'
+    } else {
+        $overlaps = @(foreach ($m in $mgmt) {
+            foreach ($o in $others) {
+                $common = [uint32]($m.Mask -band $o.Mask)
+                if (($m.Network -band $common) -eq ($o.Network -band $common)) {
+                    "OVERLAP: management $($m.Adapter) $($m.Subnet) and $($o.Adapter) $($o.Subnet)"
                 }
             }
-        }
-    })
-    if ($overlaps.Count -gt 0) { $overlaps } else { "NO_OVERLAP: every adapter is on its own subnet" }
-    $networks | Format-Table Adapter, Subnet -AutoSize | Out-Host
+        })
+        if ($overlaps.Count -gt 0) { $overlaps } else { 'NO_OVERLAP: the management subnet does not overlap any other adapter subnet' }
+    }
+    $networks | Format-Table Adapter, Management, Subnet -AutoSize | Out-String
 }
 ```
+
+| First line | Next step |
+|---|---|
+| `NO_OVERLAP` | The fix worked on this machine. When every machine prints it, run the readiness check or the deployment validation again. |
+| `OVERLAP` | The management subnet still overlaps the adapter on that line. Go back to Step 3 or Step 4 for that adapter. |
+| `NOTHING_TO_COMPARE` | Storage addresses aren't assigned yet. Run the deployment validation again; it compares the configuration itself. |
+| `MGMT_ADAPTER_UNKNOWN` | Compare the management adapter's subnet with the others in the table by hand. |
+| `ADDRESS_READ_ERROR` | Run the check again once in an elevated session. If it fails again, contact Microsoft Support with the message. |
 
 ---
 

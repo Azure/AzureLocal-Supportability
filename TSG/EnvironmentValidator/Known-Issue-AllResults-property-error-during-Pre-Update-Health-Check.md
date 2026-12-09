@@ -65,38 +65,58 @@ $executionJobs.AllResults += $exceptionResults
 
 ### Step 1: Find the real validator exception
 
-The real exception is captured in the Environment Validator progress file **before** the AllResults crash occurs. On the node that ran the `EnvironmentValidatorPreUpdateJIT` step (find it with `Get-ClusterGroup '*Orchestrator*' | Select OwnerNode`), the file is in the `MASLogs` folder under `$env:LocalRootFolderPath`. Each new run renames the previous file with a date and time suffix, and files older than 14 days are removed, so the block below opens the newest one. If it can't read the folder, it prints `PROGRESS-READ-ERROR` with the reason instead; fix that first (for example, run it in an elevated session), because a folder you can't read is not the same as a missing file:
+The real exception is captured in the Environment Validator progress file **before** the AllResults crash occurs. On the node that ran the `EnvironmentValidatorPreUpdateJIT` step (find it with `Get-ClusterGroup '*Orchestrator*' | Select OwnerNode`), the file is in the `MASLogs` folder under `$env:LocalRootFolderPath`. Each new run renames the previous file with a date and time suffix, and files older than 14 days are removed, so the block below opens the newest one. Run it in an elevated PowerShell session on that node. The first line of the output is the result:
 
 ```powershell
 # On the node where PreUpdateJIT ran
-$progressFile = $null
-$readError = $null
-if (-not $env:LocalRootFolderPath) {
-    $readError = 'LocalRootFolderPath is not set in this session. Run this on a machine of the instance, in an elevated session.'
-} else {
-    $logDir = Join-Path $env:LocalRootFolderPath 'MASLogs'
-    try {
-        $progressFile = Get-ChildItem -Path $logDir -Filter 'AzStackHciEnvironmentProgress*.json' -ErrorAction Stop |
-            Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
-    } catch {
-        $readError = "Couldn't read $logDir`: $($_.Exception.Message)"
+& {
+    $logDir = $null
+    $progressFile = $null
+    $progress = $null
+    $readError = $null
+    if (-not $env:LocalRootFolderPath) {
+        $readError = 'LocalRootFolderPath is not set in this session. Run this on a machine of the instance, in an elevated session.'
+    } else {
+        $logDir = Join-Path $env:LocalRootFolderPath 'MASLogs'
+        try {
+            $progressFile = Get-ChildItem -Path $logDir -Filter 'AzStackHciEnvironmentProgress*.json' -File -ErrorAction Stop |
+                Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+            if ($progressFile) {
+                $progress = Get-Content -LiteralPath $progressFile.FullName -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            }
+        } catch {
+            $readError = "Couldn't read $logDir`: $($_.Exception.Message)"
+        }
+    }
+    if ($readError) {
+        "PROGRESS_READ_ERROR: $readError"
+    } elseif (-not $progressFile) {
+        "PROGRESS_FILE_NOT_FOUND: no Environment Validator progress file in $logDir"
+    } else {
+        # Find the validator(s) that actually failed
+        $failed = @($progress | Where-Object { $_ -and $_.Status -eq 'Error' })
+        if ($failed.Count -eq 0) {
+            "NO_VALIDATOR_ERROR: no validator has Status Error in $($progressFile.FullName)"
+        } else {
+            "VALIDATOR_ERROR_FOUND: $($failed.Count) validator(s) failed in $($progressFile.FullName)"
+        }
+        $failed | Format-List Name, Command, Status, ExecutionDetail | Out-String
     }
 }
-if ($readError) {
-    Write-Host "PROGRESS-READ-ERROR: $readError"
-} elseif (-not $progressFile) {
-    Write-Host "No Environment Validator progress file in $logDir. Files older than 14 days are removed, so rerun the readiness check and look again."
-} else {
-    Write-Host "Reading $($progressFile.FullName)"
-    # Find the validator(s) that actually failed
-    $progress = Get-Content -LiteralPath $progressFile.FullName -Raw | ConvertFrom-Json
-    $progress | Where-Object { $_.Status -eq 'Error' } | Format-List Name, Command, Status, ExecutionDetail
-}
 ```
+
+| First line | Meaning | Next step |
+|---|---|---|
+| `VALIDATOR_ERROR_FOUND` | The progress file names the validator that threw. `ExecutionDetail` has its real exception. | Go to Step 2. |
+| `NO_VALIDATOR_ERROR` | The newest progress file has no failed validator. It can be from a later run, or from another node. | Confirm you're on the node that owns the orchestrator group, then run this block again once. If it prints the same, contact Microsoft Support with the action plan error and this file. |
+| `PROGRESS_FILE_NOT_FOUND` | No progress file is left in the folder. Files older than 14 days are removed. | Run the readiness check again (Step 3, first block), wait for it to fail, then run this block again. |
+| `PROGRESS_READ_ERROR` | The folder or the file couldn't be read, so nothing was checked. A folder you can't read is not the same as a missing file. The line gives the reason. | Fix the reason (for example, open an elevated session), then run this block again once. If it fails again, contact Microsoft Support with the message. |
 
 Example output showing the **real** failure:
 
-```
+```text
+VALIDATOR_ERROR_FOUND: 1 validator(s) failed in <LocalRootFolderPath>\MASLogs\AzStackHciEnvironmentProgress.json
+
 Name            : Arc Integration
 Command         : Test-AzStackHciArcIntegration
 Status          : Error
@@ -120,39 +140,113 @@ Use the `ExecutionDetail` from Step 1 to identify and resolve the real issue. Co
 
 Refer to the specific validator's TSG based on the validator name shown in the `Command` field.
 
+**Operator action.** In a console or Remote Desktop session on the node that ran the step, follow the article for the validator named in the `Command` field and fix the cause in its `ExecutionDetail`. Done when that article's own check passes and Step 4 prints `HEALTH_CHECK_CLEAN`. Step 4 checks this, after the next step reruns the health check.
+
 ### Step 3: Verify the fix and re-run readiness checks
 
-After resolving the underlying validator issue, re-run the readiness checks using one of the following methods:
+After resolving the underlying validator issue, re-run the system health check. The first block records the start time and starts the check:
 
-**Re-run system health checks (recommended first step):**
+**Changes:** Starts a system health check, the same checks that run every day. It changes no configuration. It writes one small file with the start time to your local application data folder, so the next block can tell whether the result is new.
 
 ```powershell
-# Trigger a fresh system health check
-Invoke-SolutionUpdatePrecheck -SystemHealth
-
-# Wait a few minutes, then verify the health state
-Get-SolutionUpdateEnvironment | Format-List HealthState, HealthCheckDate
+& {
+    $stampFile = Join-Path $env:LOCALAPPDATA 'AllResultsHealthCheckStart.txt'
+    try {
+        (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture) |
+            Set-Content -LiteralPath $stampFile -ErrorAction Stop
+        $started = Invoke-SolutionUpdatePrecheck -SystemHealth -ErrorAction Stop
+        'HEALTH_CHECK_STARTED'
+        if ($started) { $started | Out-Host }
+    } catch {
+        "HEALTH_CHECK_START_FAILED: $($_.Exception.Message)"
+    }
+}
 ```
 
-Wait until `HealthState` is no longer `InProgress`, then confirm that it is `Success` with a current
-`HealthCheckDate`. `InProgress` means the new health check has not finished, so it does not show
-that the fix worked. Run Step 4 only after the check has finished.
+If it prints `HEALTH_CHECK_START_FAILED`, fix the reason on that line (for example, open an elevated session on a machine of the instance) and run it again once; if it fails again, contact Microsoft Support with the message. After `HEALTH_CHECK_STARTED`, wait a few minutes, then check the result. The check takes about half an hour:
 
+```powershell
+& {
+    $stampFile = Join-Path $env:LOCALAPPDATA 'AllResultsHealthCheckStart.txt'
+    $start = $null
+    if (Test-Path -LiteralPath $stampFile) {
+        $parsed = [datetime]::MinValue
+        $text = "$(Get-Content -LiteralPath $stampFile -Raw)".Trim()
+        if ([datetime]::TryParse($text, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$parsed)) {
+            $start = $parsed.ToUniversalTime()
+        }
+    }
+    if (-not $start) {
+        'HEALTH_CHECK_START_UNKNOWN: no start time was recorded in this user profile'
+        return
+    }
+    try {
+        $environment = @(Get-SolutionUpdateEnvironment -ErrorAction Stop)[0]
+    } catch {
+        "HEALTH_CHECK_READ_ERROR: $($_.Exception.Message)"
+        return
+    }
+    if (-not $environment) {
+        'HEALTH_CHECK_READ_ERROR: Get-SolutionUpdateEnvironment returned nothing'
+        return
+    }
+    $state = "$($environment.HealthState)"
+    $date = $environment.HealthCheckDate -as [datetime]
+    $when = if ($date) { $date.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture) + ' UTC' } else { 'none' }
+    if ($state -eq 'InProgress' -or -not $date -or $date.ToUniversalTime() -lt $start) {
+        "HEALTH_CHECK_NOT_FINISHED: HealthState $state, last health check $when"
+    } elseif ($state -eq 'Success') {
+        "HEALTH_CHECK_SUCCESS: health check of $when succeeded"
+    } else {
+        "HEALTH_CHECK_NOT_SUCCESS: HealthState $state, health check of $when"
+    }
+}
+```
+
+| First line | Meaning | Next step |
+|---|---|---|
+| `HEALTH_CHECK_SUCCESS` | A health check that finished after you started it succeeded. | Go to Step 4. |
+| `HEALTH_CHECK_NOT_SUCCESS` | A new health check finished, and it did not succeed. | Go to Step 4 to see which results failed. |
+| `HEALTH_CHECK_NOT_FINISHED` | The new health check is still running, or hasn't written a result yet. This doesn't show whether the fix worked. | Run this block again every 5 minutes, for up to 60 minutes. If it still prints this after 60 minutes, contact Microsoft Support. |
+| `HEALTH_CHECK_START_UNKNOWN` | The start time from the first block isn't in this user profile (another user, or the first block didn't run). | Run the first block again as this user, then this block. |
+| `HEALTH_CHECK_READ_ERROR` | The update environment couldn't be read, so nothing was checked. | Run this block again once in an elevated session on a machine of the instance. If it fails again, contact Microsoft Support with the message. |
 
 ### Step 4: Verify the validator now passes
 
-After the readiness checks complete, confirm the previously failing validator is no longer in error:
+After the health check finishes, confirm the previously failing validator is no longer in error. The first line of the output is the result:
 
 ```powershell
-# Check the update readiness results
-$result = Get-SolutionUpdateEnvironment
-$result.HealthCheckResult | Where-Object { $_.Status -ne "SUCCESS" } | Format-List Title, Status, Severity, Description, Remediation
-
-# Verify no Environment Validator Exception results remain
-$result.HealthCheckResult | Where-Object { $_.Title -eq "Environment Validator Exception" } | Format-List *
+& {
+    try {
+        $environment = @(Get-SolutionUpdateEnvironment -ErrorAction Stop)[0]
+    } catch {
+        "HEALTH_RESULT_READ_ERROR: $($_.Exception.Message)"
+        return
+    }
+    $results = @($environment.HealthCheckResult | Where-Object { $_ })
+    if ($results.Count -eq 0) {
+        'HEALTH_RESULT_READ_ERROR: the update environment has no health check results'
+        return
+    }
+    $exceptions = @($results | Where-Object { $_.Title -eq 'Environment Validator Exception' })
+    $notSuccess = @($results | Where-Object { "$($_.Status)" -ne 'SUCCESS' })
+    if ($notSuccess.Count -eq 0) {
+        "HEALTH_CHECK_CLEAN: all $($results.Count) health check result(s) are SUCCESS"
+    } elseif ($exceptions.Count -gt 0) {
+        "VALIDATOR_EXCEPTION_REMAINS: $($exceptions.Count) Environment Validator Exception result(s)"
+    } else {
+        "HEALTH_CHECK_ITEMS_NOT_SUCCESS: $($notSuccess.Count) of $($results.Count) result(s) are not SUCCESS"
+    }
+    $notSuccess | Format-List Title, Status, Severity, Description, Remediation | Out-String
+}
 ```
 
-If the results are clean, the update can proceed.
+| First line | Meaning | Next step |
+|---|---|---|
+| `HEALTH_CHECK_CLEAN` | Every health check result is SUCCESS. | The update can proceed. |
+| `VALIDATOR_EXCEPTION_REMAINS` | A validator still throws. | Go back to Step 1 once to read its new exception. If the same exception remains after you fixed it, contact Microsoft Support. |
+| `HEALTH_CHECK_ITEMS_NOT_SUCCESS` | No validator throws any more, but the listed results aren't SUCCESS. Each names its own remediation. A result with Severity Critical blocks the update. | Fix the listed results with their articles, then run Step 3 again. |
+| `HEALTH_RESULT_READ_ERROR` | The results couldn't be read, so nothing was checked. | Run this block again once in an elevated session on a machine of the instance. If it fails again, contact Microsoft Support with the message. |
 
 ## Related Issues
 
