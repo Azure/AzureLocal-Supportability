@@ -182,13 +182,13 @@ Check your deployment configuration and network plan:
 
 Move the management network to a different subnet.
 
-Before you change anything, save the management adapter's current settings so you can put them back. Run this block on the machine, in an elevated PowerShell session, as the same user who will run the rollback.
+Before you change anything, save the management adapter's current settings so you can put them back. The block saves only this machine's own static address(es) on the adapter: it skips any address that a cluster `IP Address` resource owns (it asks the cluster when the cluster service is running) and any address marked `SkipAsSource`, so cluster and service addresses that move between machines are never saved or put back. Run this block on the machine, in an elevated PowerShell session, as the same user who will run the rollback.
 
 **Changes:** Writes one file, `MgmtIpOriginalSettings.json`, to your local application data folder. It changes no network setting.
 
 ```powershell
 & {
-    # Saves the management adapter's IPv4 addresses, default routes and DNS servers before Option A
+    # Saves this machine's own static management address(es), default routes and DNS servers before Option A
     $savePath = Join-Path $env:LOCALAPPDATA 'MgmtIpOriginalSettings.json'
     try {
         $routes = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
@@ -199,9 +199,21 @@ Before you change anything, save the management adapter's current settings so yo
             return
         }
         $alias = $aliases[0]
+        # Addresses owned by cluster IP Address resources belong to the cluster, not to this machine
+        $clusterIPs = @()
+        $clusterService = @(Get-CimInstance -ClassName Win32_Service -Filter "Name='ClusSvc'" -ErrorAction Stop)
+        if ($clusterService.Count -gt 0 -and $clusterService[0].State -eq 'Running') {
+            $clusterIPs = @(Get-ClusterResource -ErrorAction Stop | Where-Object { "$($_.ResourceType)" -eq 'IP Address' } |
+                Get-ClusterParameter -Name Address -ErrorAction Stop | ForEach-Object { [string]$_.Value })
+        }
+        # Only static addresses that this machine uses as a source address and that no cluster resource owns
         $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
-            Where-Object { $_.InterfaceAlias -eq $alias -and $_.IPAddress -notlike '169.254.*' } |
+            Where-Object { $_.InterfaceAlias -eq $alias -and "$($_.PrefixOrigin)" -eq 'Manual' -and -not $_.SkipAsSource -and $clusterIPs -notcontains $_.IPAddress } |
             ForEach-Object { [PSCustomObject]@{ IPAddress = $_.IPAddress; PrefixLength = [int]$_.PrefixLength } })
+        if ($addresses.Count -eq 0) {
+            "NODE_ADDRESS_NOT_FOUND: $alias has no static address that belongs to this machine rather than to a cluster resource"
+            return
+        }
         $gateways = @($routes | Where-Object { $_.InterfaceAlias -eq $alias } |
             ForEach-Object { [PSCustomObject]@{ NextHop = $_.NextHop; RouteMetric = [int]$_.RouteMetric } })
         $dns = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Stop |
@@ -227,9 +239,10 @@ Before you change anything, save the management adapter's current settings so yo
 
 | First line | Next step |
 |---|---|
-| `SETTINGS_SAVED` | The adapter's addresses, default gateways and DNS servers are listed below the line. Continue with the change. |
+| `SETTINGS_SAVED` | The machine's own addresses on the adapter, its default gateways and DNS servers are listed below the line. Check that the listed address is the one you're changing, then continue with the change. |
+| `NODE_ADDRESS_NOT_FOUND` | The adapter has no static address of its own (for example, it gets its address from DHCP). This procedure changes a static address only; don't continue with it. |
 | `MGMT_ADAPTER_AMBIGUOUS` | More than one adapter holds a default route, so the management adapter isn't certain. Don't change anything yet; see the `MGMT_ADAPTER_AMBIGUOUS` row of the Step 1 table first. |
-| `SETTINGS_SAVE_FAILED` | Nothing was saved. Fix the reason on that line (for example, open an elevated session) and run the block again once. Don't make the change without saved settings. |
+| `SETTINGS_SAVE_FAILED` | Nothing was saved, for example because the cluster service is running but its resources couldn't be read. Fix the reason on that line (for example, open an elevated session) and run the block again once. Don't make the change without saved settings. |
 
 **Changes:** Removes the current management IP address and default route from the management adapter, adds the new address and default gateway, and sets the DNS servers on that adapter. It doesn't change the storage adapters.
 
@@ -341,11 +354,11 @@ Then ask each of the management adapter's DNS servers directly for the machine's
 
 Use this when the new settings don't work. Like the change, run it from the machine's local console or its BMC remote console, as the user who saved the settings, in an elevated PowerShell session.
 
-**Changes:** Removes the addresses and default routes that were added to the management adapter after the settings were saved, adds back the saved addresses and default routes, puts back the saved prefix length of an address that was kept with a different one, and sets the saved DNS servers. It doesn't change other adapters. Running it again changes nothing more.
+**Changes:** On the management adapter, removes this machine's own static addresses and the default routes that were added after the settings were saved, adds back the saved addresses and default routes, puts back the saved prefix length of an address that was kept with a different one, and sets the saved DNS servers. It doesn't touch addresses owned by cluster `IP Address` resources or marked `SkipAsSource`, so cluster and service addresses that came online on this machine stay where they are, and it doesn't change other adapters. Running it again changes nothing more.
 
 ```powershell
 & {
-    # Puts back the management adapter settings that were saved before Option A
+    # Puts back this machine's own management address(es), default routes and DNS servers saved before Option A
     $savePath = Join-Path $env:LOCALAPPDATA 'MgmtIpOriginalSettings.json'
     if (-not (Test-Path -LiteralPath $savePath)) {
         "SAVED_SETTINGS_MISSING: $savePath doesn't exist for this user"
@@ -356,12 +369,20 @@ Use this when the new settings don't work. Like the change, run it from the mach
         $alias = [string]$saved.Adapter
         $savedIPs = @($saved.Addresses | Where-Object { $_ } | ForEach-Object { $_.IPAddress })
         $savedHops = @($saved.DefaultRoutes | Where-Object { $_ } | ForEach-Object { $_.NextHop })
-        # Remove the default routes and addresses that were added after the settings were saved
+        # Addresses owned by cluster IP Address resources belong to the cluster, not to this machine
+        $clusterIPs = @()
+        $clusterService = @(Get-CimInstance -ClassName Win32_Service -Filter "Name='ClusSvc'" -ErrorAction Stop)
+        if ($clusterService.Count -gt 0 -and $clusterService[0].State -eq 'Running') {
+            $clusterIPs = @(Get-ClusterResource -ErrorAction Stop | Where-Object { "$($_.ResourceType)" -eq 'IP Address' } |
+                Get-ClusterParameter -Name Address -ErrorAction Stop | ForEach-Object { [string]$_.Value })
+        }
+        # Remove the default routes, and this machine's own static addresses, that were added after the settings were saved.
+        # Addresses owned by cluster resources, or not used as a source address, are left alone.
         Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
             Where-Object { $_.InterfaceAlias -eq $alias -and $_.DestinationPrefix -eq '0.0.0.0/0' -and $savedHops -notcontains $_.NextHop } |
             Remove-NetRoute -Confirm:$false -ErrorAction Stop
         Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
-            Where-Object { $_.InterfaceAlias -eq $alias -and $_.IPAddress -notlike '169.254.*' -and $savedIPs -notcontains $_.IPAddress } |
+            Where-Object { $_.InterfaceAlias -eq $alias -and "$($_.PrefixOrigin)" -eq 'Manual' -and -not $_.SkipAsSource -and $clusterIPs -notcontains $_.IPAddress -and $savedIPs -notcontains $_.IPAddress } |
             Remove-NetIPAddress -Confirm:$false -ErrorAction Stop
         # Add back the saved addresses and default routes that are missing, and put back a changed prefix length
         $currentIPs = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
@@ -399,7 +420,7 @@ If it prints `SAVED_SETTINGS_MISSING`, there is nothing to restore from for this
 
 ```powershell
 & {
-    # Compares the management adapter with the settings saved before Option A
+    # Compares this machine's own management address(es), default routes and DNS servers with the ones saved before Option A
     $savePath = Join-Path $env:LOCALAPPDATA 'MgmtIpOriginalSettings.json'
     if (-not (Test-Path -LiteralPath $savePath)) {
         "SAVED_SETTINGS_MISSING: $savePath doesn't exist for this user"
@@ -408,8 +429,16 @@ If it prints `SAVED_SETTINGS_MISSING`, there is nothing to restore from for this
     try {
         $saved = Get-Content -LiteralPath $savePath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
         $alias = [string]$saved.Adapter
-        $ips = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
-            Where-Object { $_.InterfaceAlias -eq $alias } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" })
+        # Addresses owned by cluster IP Address resources belong to the cluster, not to this machine
+        $clusterIPs = @()
+        $clusterService = @(Get-CimInstance -ClassName Win32_Service -Filter "Name='ClusSvc'" -ErrorAction Stop)
+        if ($clusterService.Count -gt 0 -and $clusterService[0].State -eq 'Running') {
+            $clusterIPs = @(Get-ClusterResource -ErrorAction Stop | Where-Object { "$($_.ResourceType)" -eq 'IP Address' } |
+                Get-ClusterParameter -Name Address -ErrorAction Stop | ForEach-Object { [string]$_.Value })
+        }
+        $nodeAddresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { $_.InterfaceAlias -eq $alias -and "$($_.PrefixOrigin)" -eq 'Manual' -and -not $_.SkipAsSource -and $clusterIPs -notcontains $_.IPAddress })
+        $ips = @($nodeAddresses | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" })
         $hops = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
             Where-Object { $_.InterfaceAlias -eq $alias -and $_.DestinationPrefix -eq '0.0.0.0/0' } | ForEach-Object { $_.NextHop })
         $dns = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Stop |
@@ -422,10 +451,15 @@ If it prints `SAVED_SETTINGS_MISSING`, there is nothing to restore from for this
     $missing += @(@($saved.DefaultRoutes | Where-Object { $_ } | ForEach-Object { $_.NextHop }) | Where-Object { $hops -notcontains $_ } | ForEach-Object { "gateway $_" })
     $savedDns = @($saved.DnsServers | Where-Object { $_ }) -join ','
     if ($savedDns -ne (@($dns) -join ',')) { $missing += "DNS servers $savedDns (now $(@($dns) -join ','))" }
-    if ($missing.Count -eq 0) {
+    $savedIPs = @($saved.Addresses | Where-Object { $_ } | ForEach-Object { $_.IPAddress })
+    $extra = @($nodeAddresses | Where-Object { $savedIPs -notcontains $_.IPAddress } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" })
+    if ($missing.Count -eq 0 -and $extra.Count -eq 0) {
         "SETTINGS_RESTORED: $alias matches the saved settings"
     } else {
-        "SETTINGS_DIFFER: $alias is missing $($missing -join '; ')"
+        $detail = @()
+        if ($missing.Count -gt 0) { $detail += "missing $($missing -join '; ')" }
+        if ($extra.Count -gt 0) { $detail += "still has the address(es) $($extra -join ', ') that were added after the settings were saved" }
+        "SETTINGS_DIFFER: $alias $($detail -join '; ')"
     }
 }
 ```
@@ -433,7 +467,7 @@ If it prints `SAVED_SETTINGS_MISSING`, there is nothing to restore from for this
 | First line | Next step |
 |---|---|
 | `SETTINGS_RESTORED` | The management adapter has its saved addresses, default gateways and DNS servers again. Confirm that a remote session to the original address works. |
-| `SETTINGS_DIFFER` | Something is still missing; the line names it. Run the rollback block again once. If it still differs, set the missing value by hand from the saved list. |
+| `SETTINGS_DIFFER` | A saved value is still missing, or an address of this machine that was added after the settings were saved is still there; the line names it. Run the rollback block again once. If it still differs, set the value by hand from the saved list. |
 | `SAVED_SETTINGS_MISSING` | No saved settings for this user. Restore the values from your network plan by hand. |
 | `SETTINGS_READ_ERROR` | The settings couldn't be read. Run the check again once in an elevated session. |
 
