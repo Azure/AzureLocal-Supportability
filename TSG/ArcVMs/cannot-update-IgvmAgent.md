@@ -259,7 +259,15 @@ Run this on every machine. It changes nothing. It lists the version folders, fin
         return
     }
     $leftovers = @($folders | Where-Object { $active -notcontains $_.FullName.TrimEnd('\') })
+    $installRoot = $null
+    foreach ($candidate in @($parentPath) + @($active | ForEach-Object { Split-Path -Path $_ -Parent })) {
+        if (-not $installRoot -and $candidate -and $roots -contains $candidate.TrimEnd('\')) { $installRoot = $candidate.TrimEnd('\') }
+    }
     $numbered = @($folders | Where-Object { $_.Name -match '^_v([1-9]|10)$' })
+    $numberedCount = 0
+    foreach ($group in @($numbered | Group-Object -Property { $_.Parent.FullName.TrimEnd('\') })) {
+        if ((-not $installRoot -or $group.Name -eq $installRoot) -and $group.Count -gt $numberedCount) { $numberedCount = $group.Count }
+    }
     $processes = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath })
     $locked = @()
     $unchecked = @()
@@ -287,12 +295,18 @@ Run this on every machine. It changes nothing. It lists the version folders, fin
             }
         }
     }
-    if ($numbered.Count -ge 10) { Write-Output 'IGVM_VERSION_FOLDERS_EXHAUSTED' }
+    if ($numberedCount -ge 10) { Write-Output 'IGVM_VERSION_FOLDERS_EXHAUSTED' }
     elseif ($locked.Count -gt 0) { Write-Output 'IGVM_BINARY_LOCKED' }
+    elseif ($unchecked.Count -gt 0) {
+        Write-Output 'IGVM_CHECK_FAILED'
+        Write-Output "Some files in the version folders could not be checked on $env:COMPUTERNAME; the Not checked: lines name them."
+    }
     elseif ($leftovers.Count -gt 0) { Write-Output 'IGVM_LEFTOVER_FOLDERS' }
     else { Write-Output 'IGVM_FOLDERS_CLEAN' }
     Write-Output "Machine: $env:COMPUTERNAME"
     Write-Output "IgvmInstallationPath: $installPath"
+    if ($installRoot) { Write-Output "Installation root: $installRoot ($numberedCount of 10 numbered folders used)" }
+    else { Write-Output "Installation root: not found; the fullest root has $numberedCount of 10 numbered folders" }
     foreach ($service in $services) { Write-Output "Service $($service.Name): $($service.State), runs $($service.PathName)" }
     foreach ($folder in $folders) {
         $exe = Join-Path $folder.FullName 'AszIgvmAgent.exe'
@@ -300,6 +314,7 @@ Run this on every machine. It changes nothing. It lists the version folders, fin
         if (Test-Path -LiteralPath $exe) { $version = (Get-Item -LiteralPath $exe).VersionInfo.FileVersion }
         $role = 'leftover'
         if ($active -contains $folder.FullName.TrimEnd('\')) { $role = 'active' }
+        elseif ($installRoot -and $folder.Parent.FullName.TrimEnd('\') -ne $installRoot) { $role = 'leftover, outside the installation root' }
         Write-Output "Version folder: $($folder.FullName) ($role) AszIgvmAgent.exe $version"
     }
     if ($installPath -and $serviceFolders.Count -gt 0 -and $serviceFolders -notcontains $installPath.TrimEnd('\')) {
@@ -312,15 +327,17 @@ Run this on every machine. It changes nothing. It lists the version folders, fin
 
 | Result | Meaning | Next step |
 | --- | --- | --- |
-| `IGVM_VERSION_FOLDERS_EXHAUSTED` | All ten numbered folders (`_v1` to `_v10`) exist on this machine, so the update has no free version folder left. This matches the folder-limit error. | Continue with [Step 3](#step-3-check-the-installed-release). The restart and the action plan in Steps 5 to 7 are the fix. |
+| `IGVM_VERSION_FOLDERS_EXHAUSTED` | All ten numbered folders (`_v1` to `_v10`) exist in the installation root on this machine (the `Installation root:` line), so the update has no free version folder left. This matches the folder-limit error. | Continue with [Step 3](#step-3-check-the-installed-release). The restart and the action plan in Steps 5 to 7 are the fix. |
 | `IGVM_BINARY_LOCKED` | A file in a version folder is still in use on this machine. The `In use:` lines name the process or file. | Continue with Step 3. The restart in Step 6 releases the files. |
 | `IGVM_LEFTOVER_FOLDERS` | Leftover folders exist but nothing holds their files. | Continue with Step 3. If Step 1 printed `IGVM_UPDATE_FAILED_MATCH`, follow Steps 4 to 9. |
 | `IGVM_FOLDERS_CLEAN` | One active folder, no leftovers, and no file in use on this machine. | Run Step 2 on the other machines. The affected machine is the one that prints `IGVM_VERSION_FOLDERS_EXHAUSTED`, `IGVM_BINARY_LOCKED`, or a `Mismatch:` line. |
 | `IGVM_NOT_PRESENT` | The IgvmAgent is not installed on this machine. | This article does not apply to this machine. |
-| `IGVM_CHECK_FAILED` | The version folders or their files could not be listed, or no version folder was found, so the check is not complete. The line after it shows why. | Run the check once more in an administrator console. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `IGVM_CHECK_FAILED` | The version folders or their files could not be listed, no version folder was found, or a file in a leftover folder could not be checked (the `Not checked:` lines), so the check is not complete. The line after it shows why. | Run the check once more in an administrator console. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `WINDOWS_POWERSHELL_REQUIRED` | The script ran in PowerShell 7 and did nothing. | Run it in Windows PowerShell 5.1. |
 
-A `Mismatch:` line marks the machine where the update failed with the access-denied error: the services were installed into a new folder, and `IgvmInstallationPath` still names the folder that could not be removed. After a failed update, the services are often `Stopped` or missing on every machine; the action plan in Step 7 installs and starts them again. `Not checked:` lines name files that the check could not open for another reason, such as permissions. They are not counted as in use, and the restart in Step 6 covers them too.
+A `Mismatch:` line marks the machine where the update failed with the access-denied error: the services were installed into a new folder, and `IgvmInstallationPath` still names the folder that could not be removed. After a failed update, the services are often `Stopped` or missing on every machine; the action plan in Step 7 installs and starts them again. `Not checked:` lines name files that the check could not open for another reason, such as permissions. When the check finds neither ten numbered folders nor a file in use, such a file makes it print `IGVM_CHECK_FAILED`, because it cannot tell whether that file is in use. When it prints `IGVM_VERSION_FOLDERS_EXHAUSTED` or `IGVM_BINARY_LOCKED`, the restart in Step 6 covers those files too.
+
+The `Installation root:` line names the folder that holds the active version folder; only numbered folders there count toward the limit of ten. Version folders under another root, such as an older deployment drive, are listed as `leftover, outside the installation root`.
 
 On a healthy machine, the `Microsoft-Windows-IGVmAgent/Operational` event log can hold Error events with Event ID 256 ("A Failure has occurred: HResult = The request is not supported") that report a processor feature check at service start. They are not part of this problem.
 
@@ -414,14 +431,37 @@ Run Step 6 under the same account, because the file is saved for your account on
 
 ### Step 6: Restart each machine, one at a time
 
-**Operator action.** A person restarts every machine of the cluster, one at a time, from the machine's console or a remote session. For each machine: pause and drain it (`Suspend-ClusterNode -Name <machine name> -Drain`), wait until its VMs have moved, restart it, wait until it is back and shows `Up` or `Paused` in `Get-ClusterNode`, resume it (`Resume-ClusterNode -Name <machine name> -Failback Immediate`), and only then move to the next machine. Restart every machine, because the update step runs on all of them. If the drain fails or a VM cannot move, stop: do not restart that machine until you know why its VMs could not move. On a single-machine system, skip the pause and drain: in a maintenance window, shut down its VMs gracefully, restart the machine, and start the other VMs again when it is back. Trusted launch VMs may not start until Step 7 prints `IGVM_PLAN_SUCCEEDED`, because the failed update can leave the machine without the IgvmAgent services; start them after Step 7. Done when the check below prints `RESTART_CONFIRMED` on every machine.
+**Operator action.** A person restarts every machine of the cluster, one at a time, from the machine's console or a remote session. For each machine: pause and drain it (`Suspend-ClusterNode -Name <machine name> -Drain`), wait until its VMs have moved, remove it from the Azure Local VM configuration so that no new VM is placed on it (`Remove-MocPhysicalNode -NodeName <machine name>`), and run the first check below on it, which must print `MOC_NODE_REMOVED`. Then restart it, wait until it is back and shows `Up` or `Paused` in `Get-ClusterNode`, resume it (`Resume-ClusterNode -Name <machine name> -Failback Immediate`), add it back to the Azure Local VM configuration (`New-MocPhysicalNode -NodeName <machine name>`, which fails while the machine is `Paused`), and only then move to the next machine. These are the steps in [Suspend and resume Azure Local machines for planned maintenance operations](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance). Restart every machine, because the update step runs on all of them. If the drain fails or a VM cannot move, stop: do not restart that machine until you know why its VMs could not move. On a single-machine system, skip the pause, the drain, the Azure Local VM configuration commands, and the first check: in a maintenance window, shut down its VMs gracefully, restart the machine, and start the other VMs again when it is back. Trusted launch VMs may not start until Step 7 prints `IGVM_PLAN_SUCCEEDED`, because the failed update can leave the machine without the IgvmAgent services; start them after Step 7. Done when the check after the restart prints `RESTART_CONFIRMED` on every machine.
 
-**Changes:** restarts each machine once. Its VMs move to the other machines while it restarts and can move back when you resume it. On a single-machine system there is no other machine to move to, so the restart stops all its VMs, and its Trusted launch VMs stay stopped until Step 7 prints `IGVM_PLAN_SUCCEEDED`.
+**Changes:** restarts each machine once, and removes it from the Azure Local VM configuration until it is back, so no new VM is placed on it meanwhile. Its VMs move to the other machines while it restarts and can move back when you resume it. On a single-machine system there is no other machine to move to, so the restart stops all its VMs, and its Trusted launch VMs stay stopped until Step 7 prints `IGVM_PLAN_SUCCEEDED`.
 
 **Plan for:** a window in which each machine can be drained and restarted. On a single-machine system, a maintenance window for its VMs that lasts until Step 7 has finished, for its Trusted launch VMs.
 
 > [!WARNING]
-> Do not restart a machine while another machine is drained, restarting, or down, or while storage is repairing. The check below prints `STORAGE_REPAIR_RUNNING` until storage has finished repairing after a restart. On a single-machine system, every VM is unavailable until the machine is back up and the VMs are started again, and Trusted launch VMs until Step 7 prints `IGVM_PLAN_SUCCEEDED`.
+> Do not restart a machine while another machine is drained, restarting, or down, or while storage is repairing. The check after the restart prints `STORAGE_REPAIR_RUNNING` until storage has finished repairing after a restart. On a single-machine system, every VM is unavailable until the machine is back up and the VMs are started again, and Trusted launch VMs until Step 7 prints `IGVM_PLAN_SUCCEEDED`.
+
+Before you restart a machine, run this check on it. On a single-machine system, skip it. It changes nothing. It confirms that the machine is no longer in the Azure Local VM configuration.
+
+```powershell
+& {
+    $mocNodes = $null
+    try {
+        $mocNodes = @((Get-MocNode -location (Get-MocConfig -ErrorAction Stop).cloudLocation -ErrorAction Stop).name)
+    } catch {
+        Write-Output 'MOC_NODE_STATE_UNKNOWN'
+        Write-Output "Could not read the Azure Local VM configuration: $($_.Exception.Message)"
+        return
+    }
+    if ($mocNodes -contains $env:COMPUTERNAME) { Write-Output 'MOC_NODE_STILL_LISTED' } else { Write-Output 'MOC_NODE_REMOVED' }
+    Write-Output "Machines in the Azure Local VM configuration: $($mocNodes -join ', ')"
+}
+```
+
+| Result | What to do |
+| --- | --- |
+| `MOC_NODE_REMOVED` | Restart this machine, then run the check below on it. |
+| `MOC_NODE_STILL_LISTED` | Do not restart this machine. Run `Remove-MocPhysicalNode -NodeName $env:COMPUTERNAME` on it once more, then this check. If it prints this again, run the last two blocks in [Rollback](#rollback) on this machine, which resume it and confirm that it is in the Azure Local VM configuration, and [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `MOC_NODE_STATE_UNKNOWN` | Do not restart this machine. Run the check once more. If it prints this again, run the last two blocks in [Rollback](#rollback) on this machine, which resume it and add it back to the Azure Local VM configuration, and [contact Microsoft support](#when-to-contact-microsoft-support). |
 
 Run this check on each machine after its restart. It changes nothing.
 
@@ -442,9 +482,10 @@ Run this check on each machine after its restart. It changes nothing.
         $node = Get-ClusterNode -Name $env:COMPUTERNAME -ErrorAction Stop
         $repairs = @(Get-StorageJob -ErrorAction Stop | Where-Object { "$($_.Name)" -match 'Repair|Regeneration' -and 'Completed', 'Failed' -notcontains "$($_.JobState)" })
         $repairs += @(Get-VirtualDisk -ErrorAction Stop | Where-Object { "$($_.HealthStatus)" -ne 'Healthy' -or "$($_.OperationalStatus)" -ne 'OK' })
+        $mocNodes = @((Get-MocNode -location (Get-MocConfig -ErrorAction Stop).cloudLocation -ErrorAction Stop).name)
     } catch {
         Write-Output 'RESTART_STATE_UNKNOWN'
-        Write-Output "Could not read the restart, cluster, or storage state: $($_.Exception.Message)"
+        Write-Output "Could not read the restart, cluster, storage, or Azure Local VM configuration state: $($_.Exception.Message)"
         return
     }
     if ($null -eq $started) {
@@ -456,6 +497,9 @@ Run this check on each machine after its restart. It changes nothing.
     } elseif ($null -eq $node -or "$($node.State)" -ne 'Up') {
         Write-Output 'RESTART_DONE_NODE_NOT_UP'
         Write-Output "$env:COMPUTERNAME restarted but is $($node.State) in the cluster. Resume it with Resume-ClusterNode."
+    } elseif ($mocNodes -notcontains $env:COMPUTERNAME) {
+        Write-Output 'RESTART_DONE_NOT_IN_VM_CONFIG'
+        Write-Output "$env:COMPUTERNAME restarted and is Up, but it is not in the Azure Local VM configuration. Add it back with New-MocPhysicalNode."
     } elseif ($repairs.Count -gt 0) {
         Write-Output 'STORAGE_REPAIR_RUNNING'
         Write-Output "$env:COMPUTERNAME restarted and is Up, but a storage repair job is unfinished or a volume is not Healthy and OK. Wait before you restart the next machine."
@@ -468,11 +512,12 @@ Run this check on each machine after its restart. It changes nothing.
 
 | Result | What to do |
 | --- | --- |
-| `RESTART_CONFIRMED` | This machine is done, no storage repair job is unfinished, and every volume is `Healthy` and `OK`. Continue with the next machine. When every machine prints this, go to Step 7. |
+| `RESTART_CONFIRMED` | This machine is done and back in the Azure Local VM configuration, no storage repair job is unfinished, and every volume is `Healthy` and `OK`. Continue with the next machine. When every machine prints this, go to Step 7. |
 | `STORAGE_REPAIR_RUNNING` | Do not restart the next machine yet. Run this check every 10 minutes, up to 12 times. If storage is still repairing after two hours, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `RESTART_NOT_DONE` | This machine still needs the operator action above. |
 | `RESTART_DONE_NODE_NOT_UP` | Resume the machine, then run the check once more. If it prints this again, the machine did not rejoin the cluster; see [When to contact Microsoft support](#when-to-contact-microsoft-support). |
-| `RESTART_STATE_UNKNOWN` | The check could not read the cluster or storage state, so it cannot confirm that it is safe to continue. Do not restart the next machine. Run the check again in a few minutes, up to three times. If it still prints this, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `RESTART_DONE_NOT_IN_VM_CONFIG` | The machine is back and `Up`, but no new VM can be placed on it yet. Run `New-MocPhysicalNode -NodeName $env:COMPUTERNAME` on it, then this check once more. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `RESTART_STATE_UNKNOWN` | The check could not read the cluster, storage, or Azure Local VM configuration state, so it cannot confirm that it is safe to continue. Do not restart the next machine. Run the check again in a few minutes, up to three times. If it still prints this, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `RESTART_START_TIME_MISSING` | Run Step 5 on this machine, then the operator action above for this machine, then this check, once. |
 
 ### Step 7: Run the IgvmAgent deployment action plan again
@@ -623,7 +668,7 @@ Run this on every machine. It changes nothing. It confirms that both services ru
 
 | Result | What to do |
 | --- | --- |
-| `IGVM_AGENT_HEALTHY` | This machine is fixed. When every machine prints this, go to [Resume the update](#resume-the-update). |
+| `IGVM_AGENT_HEALTHY` | This machine is fixed. When every machine prints this after the latest run of Step 7, go to [Resume the update](#resume-the-update). Step 7 installs the agent again on every machine, so a result from before its latest run does not count. |
 | `IGVM_LEFTOVER_FOLDERS_REMAIN` | The services are healthy, but old version folders remain (the `Leftover folder:` lines). Do not resume the update yet. Go to [Remove the leftover folders](#remove-the-leftover-folders). |
 | `IGVM_SERVICE_STOPPED` | The only problem is a stopped service, named in the `Problem:` lines. Run the block in [Rollback](#rollback) on this machine, then this check once more. |
 | `IGVM_AGENT_NOT_HEALTHY` | Read the `Problem:` lines and [contact Microsoft support](#when-to-contact-microsoft-support). |
@@ -665,7 +710,7 @@ Then run this check on the machine that printed `IGVM_LEFTOVER_FOLDERS_REMAIN`. 
 
 | Result | What to do |
 | --- | --- |
-| `IGVM_LEFTOVER_FOLDERS_REMOVED` | The second plan removed the leftover folders. Run the check in [Verify the fix](#verify-the-fix) on this machine again and follow its result. |
+| `IGVM_LEFTOVER_FOLDERS_REMOVED` | The second plan removed the leftover folders. Because Step 7 installed the agent again on every machine, run the check in [Verify the fix](#verify-the-fix) on every machine again and follow its result. |
 | `IGVM_LEFTOVER_FOLDER_STILL_PRESENT` | A leftover folder is still listed (the `Leftover folder:` lines). Run [Step 2](#step-2-check-the-version-folders-on-each-machine) on this machine and keep its output; its `In use:` lines show what still holds the folder. Then run Step 5 and Step 6 for this machine only, run Step 7 once more with `$startNewPlan = $true`, set the line back to `$startNewPlan = $false`, and run this check once more. If it prints `IGVM_LEFTOVER_FOLDER_STILL_PRESENT` again after that restart, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `IGVM_VERIFY_FAILED` | The version folders could not be listed, so the check is not complete. Run it once more. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 
@@ -877,7 +922,28 @@ If you paused a machine in Step 6 and stopped before its restart was confirmed, 
 }
 ```
 
-If it prints `NODE_NOT_RESUMED` or `NODE_STATE_UNKNOWN`, [contact Microsoft support](#when-to-contact-microsoft-support). You can delete the folder `IgvmAgentUpdateFix` under `$env:LOCALAPPDATA` when you are done.
+If it prints `NODE_NOT_RESUMED` or `NODE_STATE_UNKNOWN`, [contact Microsoft support](#when-to-contact-microsoft-support).
+
+If you removed a machine from the Azure Local VM configuration in Step 6 and stopped before its restart was confirmed, run this on that machine after the block above printed `NODE_RESUMED` or `NODE_NOT_PAUSED`, so that VMs can be placed on it again.
+
+**Changes:** adds this machine back to the Azure Local VM configuration with `New-MocPhysicalNode` if it is missing there. It changes nothing on a machine that is already listed.
+
+```powershell
+& {
+    $readNodes = { @((Get-MocNode -location (Get-MocConfig -ErrorAction Stop).cloudLocation -ErrorAction Stop).name) }
+    try { $mocNodes = & $readNodes }
+    catch { Write-Output 'MOC_NODE_STATE_UNKNOWN'; Write-Output "Could not read the Azure Local VM configuration: $($_.Exception.Message)"; return }
+    if ($mocNodes -contains $env:COMPUTERNAME) { Write-Output 'MOC_NODE_LISTED'; Write-Output "$env:COMPUTERNAME is in the Azure Local VM configuration."; return }
+    try {
+        $null = New-MocPhysicalNode -NodeName $env:COMPUTERNAME
+        $mocNodes = & $readNodes
+    } catch { Write-Output 'MOC_NODE_NOT_ADDED'; Write-Output "New-MocPhysicalNode failed: $($_.Exception.Message)"; return }
+    if ($mocNodes -contains $env:COMPUTERNAME) { Write-Output 'MOC_NODE_ADDED'; Write-Output "$env:COMPUTERNAME is back in the Azure Local VM configuration." }
+    else { Write-Output 'MOC_NODE_NOT_ADDED'; Write-Output "New-MocPhysicalNode returned, but $env:COMPUTERNAME is still not listed." }
+}
+```
+
+If it prints `MOC_NODE_NOT_ADDED`, make sure the machine is `Up` in `Get-ClusterNode` and run the block once more. If it prints `MOC_NODE_NOT_ADDED` or `MOC_NODE_STATE_UNKNOWN` again, [contact Microsoft support](#when-to-contact-microsoft-support). You can delete the folder `IgvmAgentUpdateFix` under `$env:LOCALAPPDATA` when you are done.
 
 ## When to contact Microsoft support
 
