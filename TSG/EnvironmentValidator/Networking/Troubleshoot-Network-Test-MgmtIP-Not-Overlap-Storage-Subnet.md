@@ -234,7 +234,10 @@ Both fixes below are for a machine that isn't part of a deployed instance yet. O
         if ($clusterService.Count -gt 0 -and $clusterService[0].State -eq 'Running') {
             $member = @(Get-ClusterNode -ErrorAction Stop | Where-Object { $_.Name -eq $env:COMPUTERNAME }).Count -gt 0
         }
-        $clusterDatabase = Test-Path -LiteralPath (Join-Path $env:SystemRoot 'Cluster\CLUSDB')
+        # Only a missing file counts as no cluster database; any other read error goes to the catch below
+        $clusterDatabase = $true
+        try { $null = Get-Item -LiteralPath (Join-Path $env:SystemRoot 'Cluster\CLUSDB') -Force -ErrorAction Stop }
+        catch [System.Management.Automation.ItemNotFoundException] { $clusterDatabase = $false }
     } catch {
         "MGMT_CHANGE_STATE_UNKNOWN: $($_.Exception.Message)"
         return
@@ -276,7 +279,11 @@ Before you change anything, save the management adapter's current settings so yo
         if ($clusterService.Count -gt 0 -and $clusterService[0].State -eq 'Running') {
             $member = @(Get-ClusterNode -ErrorAction Stop | Where-Object { $_.Name -eq $env:COMPUTERNAME }).Count -gt 0
         }
-        if ($member -or (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'Cluster\CLUSDB'))) {
+        # Only a missing file counts as no cluster database; any other read error goes to the catch below
+        $clusterDatabase = $true
+        try { $null = Get-Item -LiteralPath (Join-Path $env:SystemRoot 'Cluster\CLUSDB') -Force -ErrorAction Stop }
+        catch [System.Management.Automation.ItemNotFoundException] { $clusterDatabase = $false }
+        if ($member -or $clusterDatabase) {
             "MGMT_CHANGE_DEPLOYED_INSTANCE: $env:COMPUTERNAME belongs to a deployed instance, so nothing was saved"
             return
         }
