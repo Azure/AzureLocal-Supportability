@@ -225,7 +225,12 @@ Run this on every machine. It changes nothing. It lists the version folders, fin
         $installPath = [string]$record.IgvmInstallationPath
         $parentPath = [string]$record.IgvmParentPath
     } catch { }
-    $services = @(Get-CimInstance -ClassName Win32_Service -Filter "Name = 'IGVmAgent' OR Name = 'IGVmSystem'" -ErrorAction SilentlyContinue)
+    try { $services = @(Get-CimInstance -ClassName Win32_Service -Filter "Name = 'IGVmAgent' OR Name = 'IGVmSystem'" -ErrorAction Stop) }
+    catch {
+        Write-Output 'IGVM_CHECK_FAILED'
+        Write-Output "Could not read the IgvmAgent services on ${env:COMPUTERNAME}: $($_.Exception.Message)"
+        return
+    }
     $roots = @()
     if ($parentPath) { $roots += $parentPath }
     if ($installPath) { $roots += (Split-Path -Path $installPath -Parent) }
@@ -268,7 +273,12 @@ Run this on every machine. It changes nothing. It lists the version folders, fin
     foreach ($group in @($numbered | Group-Object -Property { $_.Parent.FullName.TrimEnd('\') })) {
         if ((-not $installRoot -or $group.Name -eq $installRoot) -and $group.Count -gt $numberedCount) { $numberedCount = $group.Count }
     }
-    $processes = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath })
+    try { $processes = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop | Where-Object { $_.ExecutablePath }) }
+    catch {
+        Write-Output 'IGVM_CHECK_FAILED'
+        Write-Output "Could not list the running processes on ${env:COMPUTERNAME}: $($_.Exception.Message)"
+        return
+    }
     $locked = @()
     $unchecked = @()
     foreach ($folder in @($folders | Where-Object { $runningFolders -notcontains $_.FullName.TrimEnd('\') })) {
@@ -332,7 +342,7 @@ Run this on every machine. It changes nothing. It lists the version folders, fin
 | `IGVM_LEFTOVER_FOLDERS` | Leftover folders exist but nothing holds their files. | Continue with Step 3. If Step 1 printed `IGVM_UPDATE_FAILED_MATCH`, follow Steps 4 to 9. |
 | `IGVM_FOLDERS_CLEAN` | One active folder, no leftovers, and no file in use on this machine. | Run Step 2 on the other machines. The affected machine is the one that prints `IGVM_VERSION_FOLDERS_EXHAUSTED`, `IGVM_BINARY_LOCKED`, or a `Mismatch:` line. |
 | `IGVM_NOT_PRESENT` | The IgvmAgent is not installed on this machine. | This article does not apply to this machine. |
-| `IGVM_CHECK_FAILED` | The version folders or their files could not be listed, no version folder was found, or a file in a leftover folder could not be checked (the `Not checked:` lines), so the check is not complete. The line after it shows why. | Run the check once more in an administrator console. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `IGVM_CHECK_FAILED` | The IgvmAgent services, the running processes, the version folders, or their files could not be read, no version folder was found, or a file in a leftover folder could not be checked (the `Not checked:` lines), so the check is not complete. The line after it shows why. | Run the check once more in an administrator console. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `WINDOWS_POWERSHELL_REQUIRED` | The script ran in PowerShell 7 and did nothing. | Run it in Windows PowerShell 5.1. |
 
 A `Mismatch:` line marks the machine where the update failed with the access-denied error: the services were installed into a new folder, and `IgvmInstallationPath` still names the folder that could not be removed. After a failed update, the services are often `Stopped` or missing on every machine; the action plan in Step 7 installs and starts them again. `Not checked:` lines name files that the check could not open for another reason, such as permissions. When the check finds neither ten numbered folders nor a file in use, such a file makes it print `IGVM_CHECK_FAILED`, because it cannot tell whether that file is in use. When it prints `IGVM_VERSION_FOLDERS_EXHAUSTED` or `IGVM_BINARY_LOCKED`, the restart in Step 6 covers those files too.
@@ -681,7 +691,8 @@ Run this on every machine. It changes nothing. It confirms that both services ru
 & {
     $installPath = $null
     try { $installPath = [string](Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\AszIGVmAgentRecovery' -ErrorAction Stop).IgvmInstallationPath } catch { }
-    $services = @(Get-CimInstance -ClassName Win32_Service -Filter "Name = 'IGVmAgent' OR Name = 'IGVmSystem'" -ErrorAction SilentlyContinue)
+    try { $services = @(Get-CimInstance -ClassName Win32_Service -Filter "Name = 'IGVmAgent' OR Name = 'IGVmSystem'" -ErrorAction Stop) }
+    catch { Write-Output 'IGVM_VERIFY_FAILED'; Write-Output "Could not read the IgvmAgent services on ${env:COMPUTERNAME}: $($_.Exception.Message)"; return }
     if (-not $installPath -and $services.Count -eq 0) { Write-Output 'IGVM_NOT_PRESENT'; return }
     $problems = @()
     if (-not $installPath) { $problems += 'IgvmInstallationPath is not set.' }
@@ -718,7 +729,7 @@ Run this on every machine. It changes nothing. It confirms that both services ru
 | `IGVM_LEFTOVER_FOLDERS_REMAIN` | The services are healthy, but old version folders remain (the `Leftover folder:` lines). Do not resume the update yet. Go to [Remove the leftover folders](#remove-the-leftover-folders). |
 | `IGVM_SERVICE_STOPPED` | The only problem is a stopped service, named in the `Problem:` lines. Run the block in [Rollback](#rollback) on this machine, then this check once more. |
 | `IGVM_AGENT_NOT_HEALTHY` | Read the `Problem:` lines and [contact Microsoft support](#when-to-contact-microsoft-support). |
-| `IGVM_VERIFY_FAILED` | The version folders could not be listed, so the check is not complete. Run it once more. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `IGVM_VERIFY_FAILED` | The IgvmAgent services or the version folders could not be read; the next line shows why, so the check is not complete. Run it once more. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `IGVM_NOT_PRESENT` | The IgvmAgent is not installed on this machine. [Contact Microsoft support](#when-to-contact-microsoft-support) if Step 2 found it earlier. |
 
 ### Remove the leftover folders
@@ -815,10 +826,16 @@ After it resumes the update, it reads the update and its runs again every 30 sec
     if ($failed.Count -eq 0) { Write-Output 'NO_UPDATE_TO_RESUME'; Write-Output 'No update is InstallationFailed.'; return }
     if ($failed.Count -gt 1) { Write-Output 'SOLUTION_UPDATE_NOT_RESUMED'; Write-Output 'More than one update is InstallationFailed, so none was resumed.'; return }
     $related = $false
+    $runRead = $false
+    $runError = 'No run with progress was found.'
     try {
         $lastRun = @($failed[0] | Get-SolutionUpdateRun -ErrorAction Stop 4>$null | Sort-Object -Property TimeStarted)[-1]
-        $related = ($lastRun.Progress | ConvertTo-Json -Depth 30 -Compress) -match $pattern
-    } catch { }
+        if ($lastRun -and $lastRun.PSObject.Properties['Progress'] -and $null -ne $lastRun.Progress) {
+            $related = ($lastRun.Progress | ConvertTo-Json -Depth 30 -Compress) -match $pattern
+            $runRead = $true
+        }
+    } catch { $runError = $_.Exception.Message }
+    if (-not $runRead) { Write-Output 'UPDATE_CHECK_BUSY'; Write-Output "The last run of $($failed[0].DisplayName) could not be read, so it was not resumed: $runError"; return }
     if (-not $related) { Write-Output 'UPDATE_FAILED_FOR_OTHER_REASON'; Write-Output "$($failed[0].DisplayName) did not fail with the error in this article, so it was not resumed."; return }
     try {
         $null = New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop
@@ -865,7 +882,7 @@ After it resumes the update, it reads the update and its runs again every 30 sec
 | `SOLUTION_UPDATE_RESUMED` | Go to Step 9. |
 | `RESUME_RUN_ON_OTHER_MACHINE` | Nothing ran here. Run this step on the machine it names. |
 | `ALREADY_IN_PROGRESS` | An update is already running. Go to Step 9. |
-| `UPDATE_CHECK_BUSY` | The update service did not answer, or the start time of the running update's run could not be read; the next line shows which. Wait five minutes and run this step again, once. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `UPDATE_CHECK_BUSY` | The update service did not answer, the start time of the running update's run could not be read, or the last run of the failed update could not be read; the next line shows which. Nothing was resumed. Wait five minutes and run this step again, once. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `UPDATE_FAILED_FOR_OTHER_REASON` | The failed update does not show this error any more. Read its error under **Updates** and see [Troubleshoot solution updates for Azure Local](https://learn.microsoft.com/azure/azure-local/update/update-troubleshooting-23h2). |
 | `RESUME_RECORD_NOT_SAVED` | The files for Step 9 could not be written, so nothing was resumed and Step 9 cannot run. Fix the reason on the next line and run this step again, once. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `NO_UPDATE_TO_RESUME` | No update is `InstallationFailed`. Check the update state under **Updates**. |
@@ -897,16 +914,19 @@ Run this on the machine where Step 8 ran, under the same account, after Step 8 p
     $toUtc = { param($t) if ($t.Kind -eq [DateTimeKind]::Local) { $t.ToUniversalTime() } else { [DateTime]::SpecifyKind($t, [DateTimeKind]::Utc) } }
     $result = 'IGVM_UPDATE_STEP_NOT_REACHED'
     $detail = 'The update has not reached the IgvmAgent steps yet.'
+    $readError = $null
     foreach ($poll in 1..60) {
         $runs = @()
         $states = @()
+        $readError = $null
         try {
             $current = @(Get-SolutionUpdate -ErrorAction Stop 4>$null | Where-Object { "$($_.Version)" -eq $target })
             foreach ($update in $current) {
                 $states += "$($update.State)"
                 $runs += @($update | Get-SolutionUpdateRun -ErrorAction Stop 4>$null | Where-Object { $_.TimeStarted -and (& $toUtc ([datetime]$_.TimeStarted)) -ge $since } | Sort-Object -Property TimeStarted)[-1]
             }
-        } catch { $detail = "Could not read the update: $($_.Exception.Message)" }
+        } catch { $readError = $_.Exception.Message }
+        if ($readError) { $detail = "Could not read the update or its runs: $readError"; Start-Sleep -Seconds 60; continue }
         $runs = @($runs | Where-Object { $_ -and $_.PSObject.Properties['Progress'] })
         $igvmSteps = @()
         foreach ($run in $runs) {
@@ -927,6 +947,7 @@ Run this on the machine where Step 8 ran, under the same account, after Step 8 p
         if ($runs.Count -eq 0) { $detail = "No run of the update has started since Step 8 resumed it. The update is $($states -join ', ')." }
         Start-Sleep -Seconds 60
     }
+    if ($result -eq 'IGVM_UPDATE_STEP_NOT_REACHED' -and $readError) { $result = 'RESUME_STATE_UNKNOWN' }
     Write-Output $result
     Write-Output $detail
 }
@@ -936,6 +957,7 @@ Run this on the machine where Step 8 ran, under the same account, after Step 8 p
 | --- | --- |
 | `IGVM_UPDATE_STEP_PASSED` | The problem is fixed. Follow the rest of the update under **Updates**. |
 | `IGVM_UPDATE_STEP_NOT_REACHED` | The update did not reach the IgvmAgent steps within 60 minutes. Run this step again, up to two more times. If the update is still running but never reaches them, follow it under **Updates**. If the second line still says that no run has started since Step 8 resumed it, do not run Step 8 again; [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `RESUME_STATE_UNKNOWN` | The last read of the update or its runs failed, so it is not known whether the update reached the IgvmAgent steps. The next line shows the error. Do not run Step 8 again. Wait five minutes and run this step again, once. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `RESUMED_UPDATE_UNKNOWN` | Nothing was checked. Run this step on the machine where Step 8 ran, under the same account. |
 | `SOLUTION_UPDATE_FAILED_AGAIN` | The update failed again, and this check did not see which step failed. Run [Step 1](#step-1-check-the-failed-update-for-this-error) and follow its result. |
 | `IGVM_UPDATE_STEP_FAILED_AGAIN` | Run [Step 1](#step-1-check-the-failed-update-for-this-error). If it prints `IGVM_UPDATE_FAILED_MATCH` again after you followed Steps 5 to 8 twice, stop and [contact Microsoft support](#when-to-contact-microsoft-support). |
