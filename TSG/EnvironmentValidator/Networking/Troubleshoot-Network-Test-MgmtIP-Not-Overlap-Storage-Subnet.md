@@ -128,14 +128,16 @@ On the affected machine, run the following check in an elevated PowerShell sessi
         $intentName = [string]$intents[0].IntentName
         $source = "management intent $intentName"
         $vnic = "vManagement($intentName)"
+        # NetAdapterNamesAsList can be an array or one comma-joined string; split it into one name per entry
+        $intentAdapters = @(@($intents[0].NetAdapterNamesAsList) | ForEach-Object { "$_" -split '\s*,\s*' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         if ($adapterNames -contains $vnic) {
             $alias = $vnic
         } else {
-            $withAddress = @(@($intents[0].NetAdapterNamesAsList) | Where-Object { $addressAliases -contains $_ })
+            $withAddress = @($intentAdapters | Where-Object { $addressAliases -contains $_ })
             if ($withAddress.Count -eq 1) { $alias = $withAddress[0] }
         }
         if (-not $alias) {
-            "MGMT_ADAPTER_UNKNOWN: management intent $intentName has no adapter $vnic, and not exactly one of its adapters ($(@($intents[0].NetAdapterNamesAsList) -join ', ')) has an IPv4 address"
+            "MGMT_ADAPTER_UNKNOWN: management intent $intentName has no adapter $vnic, and not exactly one of its adapters ($($intentAdapters -join ', ')) has an IPv4 address"
             return
         }
     } elseif ($mgmtAdapterName) {
@@ -256,14 +258,16 @@ Before you change anything, save the management adapter's current settings so yo
             $intentName = [string]$intents[0].IntentName
             $source = "management intent $intentName"
             $vnic = "vManagement($intentName)"
+            # NetAdapterNamesAsList can be an array or one comma-joined string; split it into one name per entry
+            $intentAdapters = @(@($intents[0].NetAdapterNamesAsList) | ForEach-Object { "$_" -split '\s*,\s*' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
             if ($adapterNames -contains $vnic) {
                 $alias = $vnic
             } else {
-                $withAddress = @(@($intents[0].NetAdapterNamesAsList) | Where-Object { $addressAliases -contains $_ })
+                $withAddress = @($intentAdapters | Where-Object { $addressAliases -contains $_ })
                 if ($withAddress.Count -eq 1) { $alias = $withAddress[0] }
             }
             if (-not $alias) {
-                "MGMT_ADAPTER_UNKNOWN: management intent $intentName has no adapter $vnic, and not exactly one of its adapters ($(@($intents[0].NetAdapterNamesAsList) -join ', ')) has an IPv4 address"
+                "MGMT_ADAPTER_UNKNOWN: management intent $intentName has no adapter $vnic, and not exactly one of its adapters ($($intentAdapters -join ', ')) has an IPv4 address"
                 return
             }
         } elseif ($mgmtAdapterName) {
@@ -436,7 +440,7 @@ Then ask each of the management adapter's DNS servers directly for the machine's
 
 Use this when the new settings don't work. Like the change, run it from the machine's local console or its BMC remote console, as the user who saved the settings, in an elevated PowerShell session.
 
-**Changes:** On the management adapter, removes this machine's own static addresses and the default routes that were added after the settings were saved, adds back the saved addresses and default routes, puts back the saved prefix length of an address that was kept with a different one, and sets the saved DNS servers. It doesn't touch addresses owned by cluster `IP Address` resources or marked `SkipAsSource`, so cluster and service addresses that came online on this machine stay where they are, and it doesn't change other adapters. Running it again changes nothing more.
+**Changes:** On the management adapter, removes this machine's own static addresses and the default routes that were added after the settings were saved, adds back the saved addresses and default routes, puts back the saved prefix length of an address that was kept with a different one and the saved metric of a default route that was kept with a different one, and sets the saved DNS servers. It doesn't touch addresses owned by cluster `IP Address` resources or marked `SkipAsSource`, so cluster and service addresses that came online on this machine stay where they are, and it doesn't change other adapters. Running it again changes nothing more.
 
 ```powershell
 & {
@@ -477,11 +481,14 @@ Use this when the new settings don't work. Like the change, run it from the mach
                 Set-NetIPAddress -InterfaceAlias $alias -IPAddress $a.IPAddress -PrefixLength $a.PrefixLength -ErrorAction Stop
             }
         }
-        $currentHops = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
-            Where-Object { $_.InterfaceAlias -eq $alias -and $_.DestinationPrefix -eq '0.0.0.0/0' } | ForEach-Object { $_.NextHop })
+        $currentRoutes = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { $_.InterfaceAlias -eq $alias -and $_.DestinationPrefix -eq '0.0.0.0/0' })
         foreach ($r in @($saved.DefaultRoutes | Where-Object { $_ })) {
-            if ($currentHops -notcontains $r.NextHop) {
+            $current = @($currentRoutes | Where-Object { $_.NextHop -eq $r.NextHop })
+            if ($current.Count -eq 0) {
                 New-NetRoute -InterfaceAlias $alias -DestinationPrefix '0.0.0.0/0' -NextHop $r.NextHop -RouteMetric $r.RouteMetric -ErrorAction Stop | Out-Null
+            } elseif ([int]$current[0].RouteMetric -ne [int]$r.RouteMetric) {
+                Set-NetRoute -InterfaceAlias $alias -DestinationPrefix '0.0.0.0/0' -NextHop $r.NextHop -RouteMetric $r.RouteMetric -ErrorAction Stop
             }
         }
         $servers = @($saved.DnsServers | Where-Object { $_ })
@@ -522,7 +529,7 @@ If it prints `SAVED_SETTINGS_MISSING`, there is nothing to restore from for this
             Where-Object { $_.InterfaceAlias -eq $alias -and "$($_.PrefixOrigin)" -eq 'Manual' -and -not $_.SkipAsSource -and $clusterIPs -notcontains $_.IPAddress })
         $ips = @($nodeAddresses | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" })
         $hops = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
-            Where-Object { $_.InterfaceAlias -eq $alias -and $_.DestinationPrefix -eq '0.0.0.0/0' } | ForEach-Object { $_.NextHop })
+            Where-Object { $_.InterfaceAlias -eq $alias -and $_.DestinationPrefix -eq '0.0.0.0/0' } | ForEach-Object { "$($_.NextHop) metric $([int]$_.RouteMetric)" })
         $dns = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Stop |
             Where-Object { $_.InterfaceAlias -eq $alias } | ForEach-Object { $_.ServerAddresses })
     } catch {
@@ -530,7 +537,7 @@ If it prints `SAVED_SETTINGS_MISSING`, there is nothing to restore from for this
         return
     }
     $missing = @(@($saved.Addresses | Where-Object { $_ } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" }) | Where-Object { $ips -notcontains $_ })
-    $missing += @(@($saved.DefaultRoutes | Where-Object { $_ } | ForEach-Object { $_.NextHop }) | Where-Object { $hops -notcontains $_ } | ForEach-Object { "gateway $_" })
+    $missing += @(@($saved.DefaultRoutes | Where-Object { $_ } | ForEach-Object { "$($_.NextHop) metric $([int]$_.RouteMetric)" }) | Where-Object { $hops -notcontains $_ } | ForEach-Object { "gateway $_" })
     $savedDns = @($saved.DnsServers | Where-Object { $_ }) -join ','
     if ($savedDns -ne (@($dns) -join ',')) { $missing += "DNS servers $savedDns (now $(@($dns) -join ','))" }
     $savedIPs = @($saved.Addresses | Where-Object { $_ } | ForEach-Object { $_.IPAddress })
@@ -548,8 +555,8 @@ If it prints `SAVED_SETTINGS_MISSING`, there is nothing to restore from for this
 
 | First line | Next step |
 |---|---|
-| `SETTINGS_RESTORED` | The management adapter has its saved addresses, default gateways and DNS servers again. Confirm that a remote session to the original address works. |
-| `SETTINGS_DIFFER` | A saved value is still missing, or an address of this machine that was added after the settings were saved is still there; the line names it. Run the rollback block again once. If it still differs, set the value by hand from the saved list. |
+| `SETTINGS_RESTORED` | The management adapter has its saved addresses and prefix lengths, default gateways and route metrics, and DNS servers again. Confirm that a remote session to the original address works. |
+| `SETTINGS_DIFFER` | A saved value is still missing or different (an address with another prefix length, a gateway with another route metric), or an address of this machine that was added after the settings were saved is still there; the line names it. Run the rollback block again once. If it still differs, set the value by hand from the saved list. |
 | `SAVED_SETTINGS_MISSING` | No saved settings for this user. Restore the values from your network plan by hand. |
 | `SETTINGS_READ_ERROR` | The settings couldn't be read. Run the check again once in an elevated session. |
 
@@ -633,14 +640,16 @@ After making changes, run the same check as in Step 1 on every machine you chang
         $intentName = [string]$intents[0].IntentName
         $source = "management intent $intentName"
         $vnic = "vManagement($intentName)"
+        # NetAdapterNamesAsList can be an array or one comma-joined string; split it into one name per entry
+        $intentAdapters = @(@($intents[0].NetAdapterNamesAsList) | ForEach-Object { "$_" -split '\s*,\s*' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         if ($adapterNames -contains $vnic) {
             $alias = $vnic
         } else {
-            $withAddress = @(@($intents[0].NetAdapterNamesAsList) | Where-Object { $addressAliases -contains $_ })
+            $withAddress = @($intentAdapters | Where-Object { $addressAliases -contains $_ })
             if ($withAddress.Count -eq 1) { $alias = $withAddress[0] }
         }
         if (-not $alias) {
-            "MGMT_ADAPTER_UNKNOWN: management intent $intentName has no adapter $vnic, and not exactly one of its adapters ($(@($intents[0].NetAdapterNamesAsList) -join ', ')) has an IPv4 address"
+            "MGMT_ADAPTER_UNKNOWN: management intent $intentName has no adapter $vnic, and not exactly one of its adapters ($($intentAdapters -join ', ')) has an IPv4 address"
             return
         }
     } elseif ($mgmtAdapterName) {
