@@ -26,10 +26,32 @@ The SBE package is in several ways between the end of bootstrap until the end of
      1. Add SBE WDAC policy supplement
      2. Run various partner PowerShell hooks (each of which can do "anything")
      3. Use CAU scan to determine if updates are needed.
-     4. Set SBE version as appropriate:
+     4. Set the SBE version. The deployment does this itself; you don't set it:
         - If updates are needed, set SBE version to 4.0.0.0.  This identifies a SBE was present during deployment, but that all of the drivers or firmware from that SBE are not installed yet and thus **an immediate SBE update to the same version SBE (or newer) is recommended.**
         - If no updates are needed, set the SBE version to the actual version of SBE that was staged and deployed from C:\SBE.
         - If no SBE was present (nothing at C:\SBE), the SBE version will still be at it's default value 2.1.0.0.   
+
+To see the SBE version the deployment set, run this on any machine in the cluster after the deployment finishes. This step changes nothing.
+
+```powershell
+& {
+    try {
+        $environment = @(Get-SolutionUpdateEnvironment -ErrorAction Stop)
+    } catch {
+        'SBE_VERSION_UNKNOWN'
+        "Couldn't read the solution update environment: $($_.Exception.Message)"
+        return
+    }
+    $version = if ($environment.Count -gt 0) { "$($environment[0].CurrentSbeVersion)" } else { '' }
+    if ($version -eq '4.0.0.0') { 'SBE_UPDATE_RECOMMENDED' }
+    elseif ($version -eq '2.1.0.0') { 'NO_SBE_DEPLOYED' }
+    elseif ($version) { 'SBE_VERSION_SET' }
+    else { 'SBE_VERSION_UNKNOWN' }
+    'Current SBE version: {0}; SBE family: {1}; state: {2}' -f $version, "$($environment[0].SbeFamily)", "$($environment[0].State)"
+}
+```
+
+`SBE_VERSION_SET` means the drivers and firmware from the staged SBE were already installed, and the version shown is the version of the SBE that is installed. `SBE_UPDATE_RECOMMENDED` means an SBE was deployed but its drivers or firmware aren't installed yet; install an SBE update to the same SBE version or newer. `NO_SBE_DEPLOYED` means no SBE was staged at `C:\SBE` for the deployment. `SBE_VERSION_UNKNOWN` means the command returned no SBE version or couldn't run; run it again after the deployment finishes.
 
 
 ## Scenario: `ExtractOEMContents.ps1` failures
@@ -72,7 +94,21 @@ If such solution extension implemented tests prior to deployment they should be 
 
 ## Scenario: Deployment failures in action plan
 
-Once the deployment action plan starts, the `C:\CloudDeployment\logs\CloudDeployment.*.log` file(s) on the first node can be consulted if additional information is desired (to have more context around the exception message reported in the portal).
+Once the deployment action plan starts, the `C:\CloudDeployment\logs\CloudDeployment.*.log` file(s) can be consulted if additional information is desired (to have more context around the exception message reported in the portal). These logs are only on the first node, the machine the deployment was started from, so run this there. It shows the last lines of the newest log that mention SBE together with the word error, exception, failed or failure. This step changes nothing.
+
+```powershell
+& {
+    if (-not (Test-Path -LiteralPath 'C:\CloudDeployment\logs')) { 'NO_DEPLOYMENT_LOG'; return }
+    $log = Get-ChildItem -LiteralPath 'C:\CloudDeployment\logs' -Filter 'CloudDeployment.*.log' -ErrorAction Stop | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $log) { 'NO_DEPLOYMENT_LOG'; return }
+    $hits = @(Select-String -LiteralPath $log.FullName -Pattern 'SBE' -SimpleMatch | Where-Object { $_.Line -match '\b(error|exception|failed|failure)\b' } | Select-Object -Last 20)
+    if ($hits.Count -gt 0) { 'SBE_ERRORS_FOUND' } else { 'NO_SBE_ERRORS_FOUND' }
+    'Log: {0}' -f $log.FullName
+    foreach ($hit in $hits) { '{0}: {1}' -f $hit.LineNumber, $hit.Line.Trim() }
+}
+```
+
+`SBE_ERRORS_FOUND` lists the matching lines with their line numbers in the log. `NO_SBE_ERRORS_FOUND` means the newest log has no such line; the failure may not be an SBE step, which the next section helps confirm. `NO_DEPLOYMENT_LOG` means this isn't the machine the deployment was started from; run it on that machine.
 
 ### Identifying deployment failure scenario is SBE related
 First confirm the action plan failed on a SBE step. This can be easily identified by "SBE" or "SBEPartner" being mentioned in the deployment exception as reported by the means being used to monitor the deployment (using the Deployments tool under the Cluster Resource in the portal is recommended).
@@ -117,7 +153,7 @@ Issues seen in this space to date:
 - Scan fails due to exception in partner logic (fix - get a new SBE from partner)
 - Scan fails due to HardwareUpdatePlugin COM server connection error (fix - stop/start the com service as listed below).
 
-**Changes:** restarts the `HardwareComServer` service on the node it runs on. Run it on the node named in the `SBE CAU Scan failed` message (`on node "..."`). Workloads are not affected. The script does nothing if the service doesn't exist.
+**Changes:** restarts the `HardwareComServer` service on the node it runs on. Run it in PowerShell as an administrator on the node named in the `SBE CAU Scan failed` message (`on node "..."`), not on the other nodes. Workloads are not affected. The script does nothing if the service doesn't exist.
 
 ```powershell
 $comServerService = Get-Service -Name HardwareComServer -ErrorAction SilentlyContinue
@@ -128,6 +164,23 @@ if ($comServerService -ne $null)
     $comServerService | Start-Service
 }
 ```
+
+Then run this check on the same node. Done when it prints `HARDWARECOMSERVER_RUNNING`. This step changes nothing.
+
+```powershell
+& {
+    $service = @(Get-Service -Name 'HardwareComServer' -ErrorAction SilentlyContinue)
+    if ($service.Count -eq 0) { 'HARDWARECOMSERVER_NOT_PRESENT' }
+    elseif ("$($service[0].Status)" -eq 'Running') { 'HARDWARECOMSERVER_RUNNING' }
+    else { 'HARDWARECOMSERVER_NOT_RUNNING: {0}' -f $service[0].Status }
+}
+```
+
+| Result | Meaning | Next step |
+| --- | --- | --- |
+| `HARDWARECOMSERVER_RUNNING` | The service restarted and is running. | Retry the deployment, as described in [Retry the deployment](#retry-the-deployment). |
+| `HARDWARECOMSERVER_NOT_RUNNING` | The service didn't start. | Run the restart and this check again, once. If it still prints `HARDWARECOMSERVER_NOT_RUNNING`, stop here and contact the hardware vendor through a support case. |
+| `HARDWARECOMSERVER_NOT_PRESENT` | This node doesn't have the service. | If you're not on the node named in the `SBE CAU Scan failed` message, run the restart and this check there. If you are, this cause doesn't apply: check the `c:\Observability\OEMDiagnostics\*.etl` files as described above, and contact the hardware vendor through a support case. |
 
 # Verify the fix
 
