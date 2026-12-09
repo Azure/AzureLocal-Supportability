@@ -124,7 +124,7 @@ Nodes are not set with Culture/Language settings matching en-US / English (Unite
 
 # Mitigation
 
-Install the fixed LCM extension from the deployment wizard. The date format workaround that this article described before the fixed extension was available is no longer needed; see [Earlier workaround](#earlier-workaround-date-format-change).
+The date format workaround that this article described before the fixed extension was available is no longer needed; see [Earlier workaround](#earlier-workaround-date-format-change).
 
 ## Install the fixed LCM extension from the deployment wizard
 
