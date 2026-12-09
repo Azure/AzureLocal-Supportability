@@ -217,8 +217,9 @@ node and in the same account each time. It finds the solution update whose readi
 asks you to confirm, enter `Y`. When you run the block again, it can also rerun the update it saved
 from `ReadyToInstall`, `DownloadFailed`, or `PreparationFailed`. If the block started a rerun of
 that update and hasn't yet seen it finish, and the update is still running (`State` `Downloading`,
-`Preparing`, or `HealthChecking`), the block waits for it instead of starting another run. It
-doesn't wait on any other run, including a run of the same update that it didn't start. Keep
+`Preparing`, or `HealthChecking`), the block waits for it instead of starting another run; if that
+rerun has finished since, the block prints its result without starting another run. It doesn't
+wait on any other run, including a run of the same update that it didn't start. Keep
 `-PrepareOnly`: without it, the update installs once the checks pass.
 
 **Changes:** starts the update's preparation and readiness checks again with `-PrepareOnly`, and
@@ -237,6 +238,18 @@ and doesn't restart machines or move running VMs.
     $inProgress = 'Downloading', 'Preparing', 'HealthChecking'
     $all = @(Get-SolutionUpdate)
     $running = @($all | Where-Object { $inProgress -contains "$($_.State)" })
+    $savedUpdate = $null
+    if ($savedRunning) { $savedUpdate = @($all | Where-Object { "$($_.ResourceId)" -eq $savedId })[0] }
+    $savedState = "$($savedUpdate.State)"
+    if ($savedUpdate -and @('ReadyToInstall', 'HealthCheckFailed', 'DownloadFailed', 'PreparationFailed') -contains $savedState) {
+        # This block's earlier rerun finished after the block stopped waiting for it
+        Set-Content -LiteralPath $idFile -Value @($savedId, 'done') -Encoding ASCII -ErrorAction SilentlyContinue
+        $name = "$($savedUpdate.DisplayName) $($savedUpdate.Version)"
+        if ($savedState -eq 'ReadyToInstall') { "SBE_UPDATE_CHECKS_PASSED: the readiness checks for $name passed." }
+        elseif ($savedState -eq 'HealthCheckFailed') { "SBE_UPDATE_CHECKS_FAILED: the readiness checks for $name finished and failed." }
+        else { "SBE_UPDATE_PREPARATION_FAILED: $name shows $savedState, so the readiness checks didn't run." }
+        return
+    }
     $candidates = @($all | Where-Object { "$($_.State)" -eq 'HealthCheckFailed' -or ($savedId -and "$($_.ResourceId)" -eq $savedId -and @('ReadyToInstall', 'DownloadFailed', 'PreparationFailed') -contains "$($_.State)") })
     if ($running.Count -gt 0 -and -not ($running.Count -eq 1 -and $savedRunning -and "$($running[0].ResourceId)" -eq $savedId)) {
         'SBE_UPDATE_OTHER_RUNNING: another update run is in progress, so no rerun was started.'
@@ -295,10 +308,9 @@ The block prints one of these:
 - `SBE_UPDATE_CHECKS_PASSED` or `SBE_UPDATE_CHECKS_FAILED`: your rerun finished. Go to step 4 to see
   whether the module check passed. `SBE_UPDATE_CHECKS_FAILED` can come from a different check, so
   step 4, not this result, tells you about the module.
-- `SBE_UPDATE_RERUN_NOT_FINISHED`: the readiness checks are still running. Check the update's
-  `State` with `Get-SolutionUpdate | Format-Table DisplayName, Version, State`: while it shows
-  `Downloading`, `Preparing`, or `HealthChecking`, run the block again; it waits for the same rerun.
-  If it shows `ReadyToInstall` or `HealthCheckFailed`, your rerun has finished: go to step 4.
+- `SBE_UPDATE_RERUN_NOT_FINISHED`: the readiness checks are still running. Run the block again. While
+  your rerun is still running, the block waits for it; once it has finished, the block prints its
+  result without starting another run.
 - `SBE_UPDATE_RERUN_NOT_STARTED`: the rerun didn't start, and the text after the marker says what
   the block saw. Run the step 3 block again on the same nodes, then run this block again. The new
   start time keeps step 4 from counting anything written before it, such as a scheduled health
@@ -387,8 +399,7 @@ if (-not $rerunStart) {
 ```
 
 Your rerun has finished when, during an update, the step 3 block printed `SBE_UPDATE_CHECKS_PASSED`
-or `SBE_UPDATE_CHECKS_FAILED`, or, after `SBE_UPDATE_RERUN_NOT_FINISHED`, the update's `State` shows
-`ReadyToInstall` or `HealthCheckFailed`. During deployment, it has finished when the validation step
+or `SBE_UPDATE_CHECKS_FAILED`. During deployment, it has finished when the validation step
 shows its result.
 The fix worked when your own rerun has finished and the block prints `SBE_MODULE_VALIDATED` or
 `SBE_MODULE_SKIPPED`, and no node prints `SBE_MODULE_STILL_FAILING`. A validated module writes no
