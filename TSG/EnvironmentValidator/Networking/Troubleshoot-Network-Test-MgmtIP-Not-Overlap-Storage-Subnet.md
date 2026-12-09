@@ -241,16 +241,15 @@ First remove the default route from the management adapter with `Remove-NetRoute
 then remove the current address with `Remove-NetIPAddress -InterfaceAlias '<management adapter name>' -IPAddress '<current management IP address>' -Confirm:$false`,
 add the new address and default gateway with `New-NetIPAddress -InterfaceAlias '<management adapter name>' -IPAddress '<new management IP address>' -PrefixLength '<prefix length>' -DefaultGateway '<new default gateway>'`,
 and set the DNS servers with `Set-DnsClientServerAddress -InterfaceAlias '<management adapter name>' -ServerAddresses '<DNS server 1>', '<DNS server 2>'`.
-Done when the check below prints `MGMT_CONNECTIVITY_OK` and the result table confirms remote access. Only then move on to the next machine; when every machine is done, Step 5 confirms `NO_OVERLAP`.
+Done when the check below prints `MGMT_CONNECTIVITY_OK`, the DNS check after it prints `MGMT_DNS_OK`, and the DNS check's result table confirms remote access. Only then move on to the next machine; when every machine is done, Step 5 confirms `NO_OVERLAP`.
 
 ```powershell
 & {
-    # Checks the management adapter after the change: one default route, a gateway that answers, DNS servers that resolve the domain
+    # Checks the management adapter after the change: one default route, DNS servers set, and a gateway that answers
     try {
         $routes = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
             Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' })
         $dnsEntries = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Stop)
-        $computer = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
     } catch {
         "MGMT_CHECK_READ_ERROR: $($_.Exception.Message)"
         return
@@ -268,34 +267,72 @@ Done when the check below prints `MGMT_CONNECTIVITY_OK` and the result table con
         return
     }
     $answering = @($gateways | Where-Object { Test-Connection -ComputerName $_ -Count 2 -Quiet })
-    $resolved = $true
-    $dnsDetail = 'not domain joined, so no domain name was resolved'
-    if ($computer.PartOfDomain) {
-        try {
-            $found = @([System.Net.Dns]::GetHostAddresses($computer.Domain))
-            $dnsDetail = "$($computer.Domain) resolved to $($found.Count) address(es)"
-        } catch {
-            $resolved = $false
-            $dnsDetail = "$($computer.Domain) did not resolve: $($_.Exception.Message)"
-        }
-    }
-    if (-not $resolved) {
-        "MGMT_DNS_FAILED: $dnsDetail"
-    } elseif ($answering.Count -eq 0) {
-        "MGMT_GATEWAY_NO_REPLY: gateway $($gateways -join ', ') did not answer ping; $dnsDetail"
+    if ($answering.Count -eq 0) {
+        "MGMT_GATEWAY_NO_REPLY: gateway $($gateways -join ', ') did not answer ping"
     } else {
-        "MGMT_CONNECTIVITY_OK: $alias, gateway $($gateways -join ', ') answered, DNS servers $($servers -join ', '); $dnsDetail"
+        "MGMT_CONNECTIVITY_OK: $alias, gateway $($gateways -join ', ') answered, DNS servers $($servers -join ', ')"
     }
 }
 ```
 
 | First line | Next step |
 |---|---|
-| `MGMT_CONNECTIVITY_OK` | The new address has one default route, the gateway answers, and DNS works. Open a remote session to the new address from your management machine; if that works, move on to the next machine. If it doesn't, roll back as described below. |
-| `MGMT_GATEWAY_NO_REPLY` | The gateway didn't answer ping. If your gateway is known to ignore ping, confirm the remote session to the new address works instead; otherwise check the gateway and prefix you entered, or roll back. |
-| `MGMT_DNS_FAILED` | The domain name doesn't resolve through the new DNS servers. Check the DNS servers you entered, or roll back. |
+| `MGMT_CONNECTIVITY_OK` | The new address has one default route, DNS servers are set, and the gateway answers. Run the DNS check below. |
+| `MGMT_GATEWAY_NO_REPLY` | The gateway didn't answer ping. If your gateway is known to ignore ping, run the DNS check below and confirm the remote session works; otherwise check the gateway and prefix you entered, or roll back. |
 | `MGMT_CONNECTIVITY_FAILED` | The adapter has no single default route or no DNS servers. Check the values you entered, or roll back. |
 | `MGMT_CHECK_READ_ERROR` | The settings couldn't be read, so nothing was checked. Run the check again once in an elevated session. If it fails again, roll back. |
+
+Then ask each of the management adapter's DNS servers directly for the machine's domain. This doesn't use the DNS cache, the hosts file, or another adapter's DNS servers, so a server that can't answer is reported even when the machine could still resolve the name some other way:
+
+```powershell
+& {
+    # Asks each DNS server of the management adapter directly for the machine's domain, bypassing the cache and the hosts file
+    try {
+        $routes = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' })
+        $dnsEntries = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Stop)
+        $computer = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+    } catch {
+        "MGMT_DNS_CHECK_READ_ERROR: $($_.Exception.Message)"
+        return
+    }
+    $aliases = @($routes | ForEach-Object { $_.InterfaceAlias } | Sort-Object -Unique)
+    if ($aliases.Count -ne 1) {
+        "MGMT_DNS_CHECK_READ_ERROR: expected one adapter with a default route, found $($aliases.Count)"
+        return
+    }
+    $servers = @($dnsEntries | Where-Object { $_.InterfaceAlias -eq $aliases[0] } | ForEach-Object { $_.ServerAddresses })
+    if ($servers.Count -eq 0) {
+        "MGMT_DNS_FAILED: $($aliases[0]) has no DNS servers"
+        return
+    }
+    if (-not $computer.PartOfDomain) {
+        "MGMT_DNS_NOT_CHECKED: this machine isn't domain joined, so there is no domain name to ask DNS servers $($servers -join ', ') for"
+        return
+    }
+    $failed = @(foreach ($server in $servers) {
+        try {
+            $answer = @(Resolve-DnsName -Name $computer.Domain -Server $server -DnsOnly -NoHostsFile -QuickTimeout -ErrorAction Stop |
+                Where-Object { $_.IPAddress })
+            if ($answer.Count -eq 0) { "$server returned no address" }
+        } catch {
+            "$server failed: $($_.Exception.Message)"
+        }
+    })
+    if ($failed.Count -gt 0) {
+        "MGMT_DNS_FAILED: $($computer.Domain) didn't resolve on $($failed.Count) of $($servers.Count) DNS server(s): $($failed -join '; ')"
+    } else {
+        "MGMT_DNS_OK: every DNS server ($($servers -join ', ')) resolved $($computer.Domain)"
+    }
+}
+```
+
+| First line | Next step |
+|---|---|
+| `MGMT_DNS_OK` | Every DNS server answered for the domain. Open a remote session to the new address from your management machine; if that works, move on to the next machine. If it doesn't, roll back as described below. |
+| `MGMT_DNS_FAILED` | At least one DNS server didn't answer for the domain; the line names each one. Check the DNS servers you entered and that they're reachable from the new subnet, or roll back. Don't change the next machine until every server answers. |
+| `MGMT_DNS_NOT_CHECKED` | The machine isn't domain joined, so there is no domain name to ask for. Check by hand that each listed DNS server answers for a name your network uses, then confirm the remote session as for `MGMT_DNS_OK`. |
+| `MGMT_DNS_CHECK_READ_ERROR` | The settings couldn't be read, so nothing was checked. Run the check again once in an elevated session. If it fails again, roll back. |
 
 > [!WARNING]
 > Removing the management address disconnects the machine from the management network until the new address is in place. If a value is wrong, you need the local or BMC console to correct it or to roll back.
@@ -304,7 +341,7 @@ Done when the check below prints `MGMT_CONNECTIVITY_OK` and the result table con
 
 Use this when the new settings don't work. Like the change, run it from the machine's local console or its BMC remote console, as the user who saved the settings, in an elevated PowerShell session.
 
-**Changes:** Removes the addresses and default routes that were added to the management adapter after the settings were saved, adds back the saved addresses and default routes, and sets the saved DNS servers. It doesn't change other adapters. Running it again changes nothing more.
+**Changes:** Removes the addresses and default routes that were added to the management adapter after the settings were saved, adds back the saved addresses and default routes, puts back the saved prefix length of an address that was kept with a different one, and sets the saved DNS servers. It doesn't change other adapters. Running it again changes nothing more.
 
 ```powershell
 & {
@@ -326,12 +363,15 @@ Use this when the new settings don't work. Like the change, run it from the mach
         Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
             Where-Object { $_.InterfaceAlias -eq $alias -and $_.IPAddress -notlike '169.254.*' -and $savedIPs -notcontains $_.IPAddress } |
             Remove-NetIPAddress -Confirm:$false -ErrorAction Stop
-        # Add back the saved addresses and default routes that are missing
+        # Add back the saved addresses and default routes that are missing, and put back a changed prefix length
         $currentIPs = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
-            Where-Object { $_.InterfaceAlias -eq $alias } | ForEach-Object { $_.IPAddress })
+            Where-Object { $_.InterfaceAlias -eq $alias })
         foreach ($a in @($saved.Addresses | Where-Object { $_ })) {
-            if ($currentIPs -notcontains $a.IPAddress) {
+            $current = @($currentIPs | Where-Object { $_.IPAddress -eq $a.IPAddress })
+            if ($current.Count -eq 0) {
                 New-NetIPAddress -InterfaceAlias $alias -IPAddress $a.IPAddress -PrefixLength $a.PrefixLength -ErrorAction Stop | Out-Null
+            } elseif ([int]$current[0].PrefixLength -ne [int]$a.PrefixLength) {
+                Set-NetIPAddress -InterfaceAlias $alias -IPAddress $a.IPAddress -PrefixLength $a.PrefixLength -ErrorAction Stop
             }
         }
         $currentHops = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
