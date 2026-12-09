@@ -73,7 +73,7 @@ It uses Azure CLI, which is installed on Azure Local machines. Azure CLI must be
         } else {
             foreach ($row in $rows) {
                 $id = "/subscriptions/$($row.Subscription)/resourceGroups/$($row.ResourceGroup)/providers/Microsoft.HybridCompute/machines/$($row.Name)/providers/Microsoft.AzureStackHCI/virtualMachineInstances/default"
-                $out = @(& az resource show --ids $id --query id -o tsv --only-show-errors 2>&1 | ForEach-Object { "$_" })
+                $out = @(& az resource show --ids $id --subscription $row.Subscription --query id -o tsv --only-show-errors 2>&1 | ForEach-Object { "$_" })
                 $exitCode = $LASTEXITCODE
                 $text = ($out -join ' ').Trim()
                 if ($exitCode -eq 0 -and $text) {
@@ -121,7 +121,7 @@ It uses Azure CLI, which is installed on Azure Local machines. Azure CLI must be
 | `NO_ARC_VMS_FOUND_ON_CLUSTER` | The cluster runs no Arc VMs, so nothing was checked. |
 | `AZURE_CLI_NOT_SIGNED_IN: <reason>` | No VM was checked in Azure. In the same PowerShell window, run `az login --use-device-code`, finish the sign-in in a browser with an account that can read the VMs' resource groups, and run the check again. Don't read this as "no orphans". |
 | `AZURE_CLI_NOT_FOUND: <reason>` | No VM was checked in Azure, because `az` isn't on the PATH of this PowerShell session. Open a new Windows PowerShell window as an administrator and run the check again. If it prints this again, contact Microsoft Support. |
-| `ORPHAN_CHECK_ACCESS_DENIED: <name> (resource group <rg>, subscription <id>): <error>` | Azure refused to read that VM's resource, so it wasn't checked. Either the account can't read that resource group, or the resource group was deleted together with the access granted on it. Sign in with an account that can read the subscription (for example, Reader on the subscription), as for `AZURE_CLI_NOT_SIGNED_IN`, and run the check again. Don't read this as "no orphans". |
+| `ORPHAN_CHECK_ACCESS_DENIED: <name> (resource group <rg>, subscription <id>): <error>` | Azure refused to read that VM's resource, so it wasn't checked. Either the account can't read that resource group, or the resource group was deleted together with the access granted on it. Sign in with an account that can read the subscription (for example, Reader on the subscription), as for `AZURE_CLI_NOT_SIGNED_IN`, and run the check again. Don't read this as "no orphans". If it prints this again for the same VM, contact Microsoft Support. |
 | `ORPHAN_CHECK_INCOMPLETE: <reason>` | A query failed or returned nothing, so at least one VM wasn't checked. Fix the reason it gives and run the check again. Don't read this as "no orphans". If it keeps printing the same reason, contact Microsoft Support. |
 
 The check reads the cluster-wide list of VMs, so one machine is enough. The resource group on the cluster can be in lowercase; resource group names aren't case-sensitive in Azure.
@@ -206,7 +206,7 @@ The workaround removes the orphaned VM from the cluster for good. Step 5 attache
 
 4. **Operator action.** Do this step only if step 3 printed `RESOURCE_GROUP_MISSING`. In the Azure portal, create the resource group again, with the same name, in the same subscription and region. This needs an account that can create resource groups in that subscription (for example, Contributor on the subscription). If the VM's image was in that resource group, it was deleted with it: add the same image to the resource group again, or stop here and contact Microsoft Support. Step 3 checks this: run its block again. Done when the check in step 3, run again, prints `RESOURCE_GROUP_PRESENT`; then go to step 5.
 
-    **Changes:** Creates an empty resource group, and the image if it was added again, in the subscription. Nothing on the cluster changes.
+    **Changes:** Creates an empty resource group in the subscription. If you add the image again, Azure Local downloads it to a storage path on the cluster, which uses space on the volume that holds that storage path. The orphaned VM doesn't change.
 
 5. **Operator action.** In the Azure portal, recreate the Arc VM using the same values as the original orphaned VM for the below parameters. This needs an account that can create Arc VMs in that resource group. Then run the check below; go to step 6 only when it prints `ARC_VM_RESOURCE_PRESENT`.
 
@@ -250,7 +250,7 @@ The workaround removes the orphaned VM from the cluster for good. Step 5 attache
         return
     }
     $id = "/subscriptions/$subscription/resourceGroups/$resourceGroup/providers/Microsoft.HybridCompute/machines/$vmName/providers/Microsoft.AzureStackHCI/virtualMachineInstances/default"
-    $out = @(& az resource show --ids $id --query properties.provisioningState -o tsv --only-show-errors 2>&1 | ForEach-Object { "$_" })
+    $out = @(& az resource show --ids $id --subscription $subscription --query properties.provisioningState -o tsv --only-show-errors 2>&1 | ForEach-Object { "$_" })
     $exitCode = $LASTEXITCODE
     $text = ($out -join ' ').Trim()
     if ($exitCode -eq 0 -and $text -eq 'Succeeded') {
@@ -278,7 +278,7 @@ The workaround removes the orphaned VM from the cluster for good. Step 5 attache
 | `ARC_VM_RESOURCE_MISSING: <name>` | The recreate hasn't created the resource. If the portal is still creating it, wait a few minutes and run the block again. If the portal reports that the deployment failed, or it still prints this after 30 minutes, contact Microsoft Support and don't go on to step 6. |
 | `ARC_VM_RESOURCE_FAILED: <name> (provisioning state <state>)` | The recreate failed. Stop and contact Microsoft Support. Don't go on to step 6. |
 | `AZURE_CLI_NOT_FOUND: <reason>` | Nothing was checked, because `az` isn't on the PATH of this PowerShell session. Open a new Windows PowerShell window as an administrator, go back to step 2 in that window, and run the block again there. If it prints this again, contact Microsoft Support. Don't go on to step 6 until it prints `ARC_VM_RESOURCE_PRESENT`. |
-| `AZURE_CLI_NOT_SIGNED_IN: <reason>` or `ARC_VM_ACCESS_DENIED: <name>` | Nothing was checked. Go back to step 2, sign in with an account that can read the VM's resource group, and run the block again in that PowerShell window. Don't go on to step 6 until it prints `ARC_VM_RESOURCE_PRESENT`. |
+| `AZURE_CLI_NOT_SIGNED_IN: <reason>` or `ARC_VM_ACCESS_DENIED: <name>` | Nothing was checked. Go back to step 2, sign in with an account that can read the VM's resource group, and run the block again in that PowerShell window. Don't go on to step 6 until it prints `ARC_VM_RESOURCE_PRESENT`. If it prints `ARC_VM_ACCESS_DENIED` again, contact Microsoft Support and don't go on to step 6. |
 | `ARC_VM_CHECK_FAILED: <reason>` | Nothing was confirmed. Fix the reason it gives (for example, set the values) and run the block again. Don't go on to step 6 until it prints `ARC_VM_RESOURCE_PRESENT`. If the same reason keeps coming back, contact Microsoft Support. |
 
 6. **Operator action.** Delete the Arc VM you recreated in step 5 from the Azure portal. Then run the check below; the cleanup is done when it prints `CLEANUP_COMPLETE` for the VM.
@@ -424,7 +424,7 @@ In the PowerShell window from step 2, set `$subscription` and `$resourceGroup` t
 > [!WARNING]
 > Deleting a resource group deletes everything in it, and this can't be undone. It's safe only right after the check printed `ROLLBACK_SAFE`, and only before step 5 has started.
 
-**Operator action.** Only after the check above printed `ROLLBACK_SAFE`, delete the resource group in the Azure portal. This needs an account that can delete resource groups in that subscription. Step 3 checks this: run its block again. Done when the check in step 3, run again, prints `RESOURCE_GROUP_MISSING`; the rollback is then complete.
+**Operator action.** Only after the check above printed `ROLLBACK_SAFE`, delete the resource group in the Azure portal. This needs an account that can delete resource groups in that subscription. Step 3 checks this: run its block again. Done when the check in step 3, run again, prints `RESOURCE_GROUP_MISSING`; the rollback is then complete. While it prints `RESOURCE_GROUP_PRESENT`, the delete hasn't finished or has failed: don't go on to step 5. Wait five minutes and run it again. If it still prints `RESOURCE_GROUP_PRESENT` after 30 minutes, or the portal reports that the delete failed, contact Microsoft Support.
 
 ## Verify the workaround
 
