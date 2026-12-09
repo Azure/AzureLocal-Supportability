@@ -431,7 +431,7 @@ Run Step 6 under the same account, because the file is saved for your account on
 
 ### Step 6: Restart each machine, one at a time
 
-**Operator action.** A person restarts every machine of the cluster, one at a time, from the machine's console or a remote session. For each machine: pause and drain it (`Suspend-ClusterNode -Name <machine name> -Drain`), wait until its VMs have moved, remove it from the Azure Local VM configuration so that no new VM is placed on it (`Remove-MocPhysicalNode -NodeName <machine name>`), and run the first check below on it, which must print `MOC_NODE_REMOVED`. Then restart it, wait until it is back and shows `Up` or `Paused` in `Get-ClusterNode`, resume it (`Resume-ClusterNode -Name <machine name> -Failback Immediate`), add it back to the Azure Local VM configuration (`New-MocPhysicalNode -NodeName <machine name>`, which fails while the machine is `Paused`), and only then move to the next machine. These are the steps in [Suspend and resume Azure Local machines for planned maintenance operations](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance). Restart every machine, because the update step runs on all of them. If the drain fails or a VM cannot move, stop: do not restart that machine until you know why its VMs could not move. On a single-machine system, skip the pause, the drain, the Azure Local VM configuration commands, and the first check: in a maintenance window, shut down its VMs gracefully, restart the machine, and start the other VMs again when it is back. Trusted launch VMs may not start until Step 7 prints `IGVM_PLAN_SUCCEEDED`, because the failed update can leave the machine without the IgvmAgent services; start them after Step 7. Done when the check after the restart prints `RESTART_CONFIRMED` on every machine.
+**Operator action.** A person restarts every machine of the cluster, one at a time, from the machine's console or a remote session. For each machine: run the first check below, which must print `STORAGE_HEALTHY`; pause and drain the machine (`Suspend-ClusterNode -Name <machine name> -Drain`), wait until its VMs have moved, remove it from the Azure Local VM configuration so that no new VM is placed on it (`Remove-MocPhysicalNode -NodeName <machine name>`), and run the second check below on it, which must print `MOC_NODE_REMOVED`. Then restart it, wait until it is back and shows `Up` or `Paused` in `Get-ClusterNode`, resume it (`Resume-ClusterNode -Name <machine name> -Failback Immediate`), add it back to the Azure Local VM configuration (`New-MocPhysicalNode -NodeName <machine name>`, which fails while the machine is `Paused`), and only then move to the next machine. These are the steps in [Suspend and resume Azure Local machines for planned maintenance operations](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance). Restart every machine, because the update step runs on all of them. If the drain fails or a VM cannot move, stop: do not restart that machine until you know why its VMs could not move. On a single-machine system, skip the pause, the drain, the Azure Local VM configuration commands, and the second check: in a maintenance window, shut down its VMs gracefully, restart the machine, and start the other VMs again when it is back. Trusted launch VMs may not start until Step 7 prints `IGVM_PLAN_SUCCEEDED`, because the failed update can leave the machine without the IgvmAgent services; start them after Step 7. Done when the check after the restart prints `RESTART_CONFIRMED` on every machine.
 
 **Changes:** restarts each machine once, and removes it from the Azure Local VM configuration until it is back, so no new VM is placed on it meanwhile. Its VMs move to the other machines while it restarts and can move back when you resume it. On a single-machine system there is no other machine to move to, so the restart stops all its VMs, and its Trusted launch VMs stay stopped until Step 7 prints `IGVM_PLAN_SUCCEEDED`.
 
@@ -440,7 +440,39 @@ Run Step 6 under the same account, because the file is saved for your account on
 > [!WARNING]
 > Do not restart a machine while another machine is drained, restarting, or down, or while storage is repairing. The check after the restart prints `STORAGE_REPAIR_RUNNING` until storage has finished repairing after a restart. On a single-machine system, every VM is unavailable until the machine is back up and the VMs are started again, and Trusted launch VMs until Step 7 prints `IGVM_PLAN_SUCCEEDED`.
 
-Before you restart a machine, run this check on it. On a single-machine system, skip it. It changes nothing. It confirms that the machine is no longer in the Azure Local VM configuration.
+Before you pause and drain a machine, run this check on it. It changes nothing. It confirms that no storage repair job is unfinished and that every volume is `Healthy` and `OK`, so that storage stays available while the machine is down.
+
+```powershell
+& {
+    $jobs = $null
+    $disks = $null
+    try {
+        $jobs = @(Get-StorageJob -ErrorAction Stop | Where-Object { "$($_.Name)" -match 'Repair|Regeneration' -and 'Completed', 'Failed' -notcontains "$($_.JobState)" })
+        $disks = @(Get-VirtualDisk -ErrorAction Stop)
+    } catch {
+        Write-Output 'STORAGE_STATE_UNKNOWN'
+        Write-Output "Could not read the storage jobs or volumes: $($_.Exception.Message)"
+        return
+    }
+    $unhealthy = @($disks | Where-Object { "$($_.HealthStatus)" -ne 'Healthy' -or "$($_.OperationalStatus)" -ne 'OK' })
+    if ($disks.Count -eq 0) {
+        Write-Output 'STORAGE_STATE_UNKNOWN'
+        Write-Output 'No volume was returned, so storage health could not be confirmed.'
+        return
+    }
+    if ($jobs.Count -eq 0 -and $unhealthy.Count -eq 0) { Write-Output 'STORAGE_HEALTHY' } else { Write-Output 'STORAGE_NOT_HEALTHY' }
+    $jobs | ForEach-Object { "Storage job: $($_.Name) is $($_.JobState), $($_.PercentComplete) percent complete" }
+    $unhealthy | ForEach-Object { "Volume: $($_.FriendlyName) is $($_.HealthStatus), $($_.OperationalStatus)" }
+}
+```
+
+| Result | What to do |
+| --- | --- |
+| `STORAGE_HEALTHY` | Continue with the operator action above for this machine. |
+| `STORAGE_NOT_HEALTHY` | Stop here: keep every machine running and in the cluster. The `Storage job:` and `Volume:` lines show what is not finished or not healthy. Run this check every 10 minutes, up to 12 times. If it still prints this after two hours, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `STORAGE_STATE_UNKNOWN` | The check could not confirm that storage is healthy, which is not evidence that it is. Stop here: keep every machine running and in the cluster. Run the check once more. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
+
+After the drain, before you restart the machine, run this check on it. On a single-machine system, skip it. It changes nothing. It confirms that the machine is no longer in the Azure Local VM configuration.
 
 ```powershell
 & {
@@ -459,7 +491,7 @@ Before you restart a machine, run this check on it. On a single-machine system, 
 
 | Result | What to do |
 | --- | --- |
-| `MOC_NODE_REMOVED` | Restart this machine, then run the check below on it. |
+| `MOC_NODE_REMOVED` | Restart this machine, then run the check after the restart on it. |
 | `MOC_NODE_STILL_LISTED` | Do not restart this machine. Run `Remove-MocPhysicalNode -NodeName $env:COMPUTERNAME` on it once more, then this check. If it prints this again, run the last two blocks in [Rollback](#rollback) on this machine, which resume it and confirm that it is in the Azure Local VM configuration, and [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `MOC_NODE_STATE_UNKNOWN` | Do not restart this machine. Run the check once more. If it prints this again, run the last two blocks in [Rollback](#rollback) on this machine, which resume it and add it back to the Azure Local VM configuration, and [contact Microsoft support](#when-to-contact-microsoft-support). |
 
@@ -722,7 +754,7 @@ Run this on any machine after [Verify the fix](#verify-the-fix) printed `IGVM_AG
 
 **Changes:** resumes the failed solution update from the step that failed, and saves its version and the time it was resumed to `IgvmAgentUpdateFix\ResumedUpdateVersion.txt` and `ResumeStartedUtc.txt` under `$env:LOCALAPPDATA` for Step 9. Nothing else changes.
 
-After it resumes the update, it reads the update again every 30 seconds for up to 5 minutes, and prints `SOLUTION_UPDATE_RESUMED` only when the update is no longer `InstallationFailed`.
+After it resumes the update, it reads the update and its runs again every 30 seconds for up to 5 minutes. It prints `SOLUTION_UPDATE_RESUMED` only when the update is no longer `InstallationFailed`. If the update is still `InstallationFailed` but a run started after the resume, the resumed run has already failed, and it prints `SOLUTION_UPDATE_FAILED_AFTER_RESUME` instead of reporting that nothing started.
 
 **Plan for:** the rest of the update installation, including any machine restarts that the update performs, as when you first started it.
 
@@ -777,20 +809,36 @@ After it resumes the update, it reads the update again every 30 seconds for up t
     try {
         $null = New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop
         Set-Content -LiteralPath $versionFile -Value "$($failed[0].Version)" -Encoding ASCII -ErrorAction Stop
-        Set-Content -LiteralPath $timeFile -Value ([DateTime]::UtcNow.ToString('o', [Globalization.CultureInfo]::InvariantCulture)) -Encoding ASCII -ErrorAction Stop
+        $resumeAt = [DateTime]::UtcNow
+        Set-Content -LiteralPath $timeFile -Value $resumeAt.ToString('o', [Globalization.CultureInfo]::InvariantCulture) -Encoding ASCII -ErrorAction Stop
     } catch { Write-Output 'RESUME_RECORD_NOT_SAVED'; Write-Output "The files for Step 9 could not be written, so the update was not resumed: $($_.Exception.Message)"; return }
     $run = $null
     try { $run = $failed[0] | Start-SolutionUpdate -ErrorAction Stop 4>$null }
     catch { Write-Output 'SOLUTION_UPDATE_NOT_RESUMED'; Write-Output "Start-SolutionUpdate did not resume the update: $($_.Exception.Message)"; return }
     $state = 'InstallationFailed'
+    $newRun = $false
+    $runsRead = $false
     foreach ($poll in 1..10) {
         Start-Sleep -Seconds 30
-        try { $state = "$(@(Get-SolutionUpdate -ErrorAction Stop 4>$null | Where-Object { "$($_.Version)" -eq "$($failed[0].Version)" })[0].State)" } catch { }
+        $runsRead = $false
+        try {
+            $current = @(Get-SolutionUpdate -ErrorAction Stop 4>$null | Where-Object { "$($_.Version)" -eq "$($failed[0].Version)" })
+            if ($current.Count -eq 0) { throw 'The update is no longer listed.' }
+            $state = "$($current[0].State)"
+            $newRun = @($current[0] | Get-SolutionUpdateRun -ErrorAction Stop 4>$null | Where-Object { $_.TimeStarted -and (& $toUtc ([datetime]$_.TimeStarted)) -ge $resumeAt }).Count -gt 0
+            $runsRead = $true
+        } catch { }
         if ($state -and $state -ne 'InstallationFailed') { break }
     }
     if ($state -and $state -ne 'InstallationFailed') {
         Write-Output 'SOLUTION_UPDATE_RESUMED'
         Write-Output "Resumed $($failed[0].DisplayName) $($failed[0].Version); it is now $state. Update run: $run"
+    } elseif ($newRun) {
+        Write-Output 'SOLUTION_UPDATE_FAILED_AFTER_RESUME'
+        Write-Output "$($failed[0].DisplayName) started a new run after it was resumed, and it is InstallationFailed again."
+    } elseif (-not $runsRead) {
+        Write-Output 'RESUME_STATE_UNKNOWN'
+        Write-Output "Start-SolutionUpdate returned, but the runs of $($failed[0].DisplayName) could not be read, so it is not known whether a new run started."
     } else {
         Write-Output 'SOLUTION_UPDATE_NOT_RESUMED'
         Write-Output "Start-SolutionUpdate returned, but $($failed[0].DisplayName) is still InstallationFailed after 5 minutes. Another action plan, such as a readiness run, may be running."
@@ -807,12 +855,14 @@ After it resumes the update, it reads the update again every 30 seconds for up t
 | `UPDATE_FAILED_FOR_OTHER_REASON` | The failed update does not show this error any more. Read its error under **Updates** and see [Troubleshoot solution updates for Azure Local](https://learn.microsoft.com/azure/azure-local/update/update-troubleshooting-23h2). |
 | `RESUME_RECORD_NOT_SAVED` | The files for Step 9 could not be written, so nothing was resumed and Step 9 cannot run. Fix the reason on the next line and run this step again, once. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `NO_UPDATE_TO_RESUME` | No update is `InstallationFailed`. Check the update state under **Updates**. |
-| `SOLUTION_UPDATE_NOT_RESUMED` | The update did not start again; the next line shows why. Another action plan, such as the readiness run that can follow the restarts, can hold it back. Wait 10 minutes and run this step again, up to six times. If it still prints this, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `SOLUTION_UPDATE_FAILED_AFTER_RESUME` | The update ran again and failed again. Do not run this step again. Go to Step 9, which reports whether the IgvmAgent step failed again. |
+| `RESUME_STATE_UNKNOWN` | The update was resumed, but its runs could not be read, so it is not known whether it ran again. Do not run this step again. Go to Step 9, which reads the runs that started after the resume. |
+| `SOLUTION_UPDATE_NOT_RESUMED` | The update did not start again, and no run started after the resume; the next line shows why. Another action plan, such as the readiness run that can follow the restarts, can hold it back. Wait 10 minutes and run this step again, up to six times. If it still prints this, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `WINDOWS_POWERSHELL_REQUIRED` | Run it in Windows PowerShell 5.1. |
 
 ### Step 9: Confirm the update passed the IgvmAgent step
 
-Run this on the machine where Step 8 ran, under the same account, after Step 8 printed `SOLUTION_UPDATE_RESUMED` or `ALREADY_IN_PROGRESS`. It changes nothing. It reads the update version and resume time that Step 8 saved, watches only the runs of that update that started at or after that time, for up to 60 minutes, and reports whether its IgvmAgent steps passed. A resumed run first shows a copy of the failed run, so it counts an IgvmAgent step as failed only when that step ended after the resume time.
+Run this on the machine where Step 8 ran, under the same account, after Step 8 printed `SOLUTION_UPDATE_RESUMED`, `ALREADY_IN_PROGRESS`, `SOLUTION_UPDATE_FAILED_AFTER_RESUME`, or `RESUME_STATE_UNKNOWN`. It changes nothing. It reads the update version and resume time that Step 8 saved, watches only the runs of that update that started at or after that time, for up to 60 minutes, and reports whether its IgvmAgent steps passed. A resumed run first shows a copy of the failed run, so it counts an IgvmAgent step as failed only when that step ended after the resume time.
 
 ```powershell
 & {
