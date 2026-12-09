@@ -98,17 +98,32 @@ Once the deployment action plan starts, the `C:\CloudDeployment\logs\CloudDeploy
 
 ```powershell
 & {
-    if (-not (Test-Path -LiteralPath 'C:\CloudDeployment\logs')) { 'NO_DEPLOYMENT_LOG'; return }
-    $log = Get-ChildItem -LiteralPath 'C:\CloudDeployment\logs' -Filter 'CloudDeployment.*.log' -ErrorAction Stop | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if (-not $log) { 'NO_DEPLOYMENT_LOG'; return }
-    $hits = @(Select-String -LiteralPath $log.FullName -Pattern 'SBE' -SimpleMatch | Where-Object { $_.Line -match '\b(error|exception|failed|failure)\b' } | Select-Object -Last 20)
+    $log = $null
+    try {
+        $null = Get-Item -LiteralPath 'C:\CloudDeployment\logs' -ErrorAction Stop
+        $log = Get-ChildItem -LiteralPath 'C:\CloudDeployment\logs' -Filter 'CloudDeployment.*.log' -ErrorAction Stop | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if (-not $log) { 'NO_DEPLOYMENT_LOG'; return }
+        $hits = @(Select-String -LiteralPath $log.FullName -Pattern 'SBE' -SimpleMatch -ErrorAction Stop | Where-Object { $_.Line -match '\b(error|exception|failed|failure)\b' } | Select-Object -Last 20)
+    } catch [System.Management.Automation.ItemNotFoundException] {
+        'NO_DEPLOYMENT_LOG'
+        return
+    } catch {
+        'SBE_LOG_UNREADABLE'
+        "Couldn't read $(if ($log) { $log.FullName } else { 'C:\CloudDeployment\logs' }): $($_.Exception.Message)"
+        return
+    }
     if ($hits.Count -gt 0) { 'SBE_ERRORS_FOUND' } else { 'NO_SBE_ERRORS_FOUND' }
     'Log: {0}' -f $log.FullName
     foreach ($hit in $hits) { '{0}: {1}' -f $hit.LineNumber, $hit.Line.Trim() }
 }
 ```
 
-`SBE_ERRORS_FOUND` lists the matching lines with their line numbers in the log. `NO_SBE_ERRORS_FOUND` means the newest log has no such line; the failure may not be an SBE step, which the next section helps confirm. `NO_DEPLOYMENT_LOG` means this isn't the machine the deployment was started from; run it on that machine.
+| Result | Meaning | Next step |
+| --- | --- | --- |
+| `SBE_ERRORS_FOUND` | The newest log has SBE lines with an error, exception or failure; the check lists them with their line numbers. | Use the lines to match one of the scenarios below. |
+| `NO_SBE_ERRORS_FOUND` | The newest log has no such line. | The failure may not be an SBE step; the next section helps confirm. |
+| `NO_DEPLOYMENT_LOG` | This isn't the machine the deployment was started from. | Run the check on that machine. |
+| `SBE_LOG_UNREADABLE` | The check couldn't read the deployment log, so it can't tell whether the log contains SBE errors. | Run PowerShell as an administrator and run the check again, once. If it still prints `SBE_LOG_UNREADABLE`, stop here and open the log or folder named in the message, or contact Microsoft Support. |
 
 ### Identifying deployment failure scenario is SBE related
 First confirm the action plan failed on a SBE step. This can be easily identified by "SBE" or "SBEPartner" being mentioned in the deployment exception as reported by the means being used to monitor the deployment (using the Deployments tool under the Cluster Resource in the portal is recommended).
