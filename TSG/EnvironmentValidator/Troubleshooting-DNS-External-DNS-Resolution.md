@@ -730,7 +730,7 @@ and `SERVER_QUERY_FAILED` can appear together when different servers fail in dif
 | Result | Meaning | Next |
 | --- | --- | --- |
 | `ALL_SERVERS_RESOLVE` | Every server returned A records, whatever `Tcp53Reachability` shows. | This node passes; continue with [Verify the fix](#verify-the-fix) (before deployment, with the deployment validation). |
-| `SERVER_ANSWERS_WITHOUT_NAME` | The listed servers answered but returned no A record (`No A records`) or said the name doesn't exist (`Name does not exist`). | Step 3 decides whether the node uses the deployment's servers; if it does, fix the zone on that server that answers for the name (step 4). |
+| `SERVER_ANSWERS_WITHOUT_NAME` | The listed servers answered but returned no A record (`No A records`) or said the name doesn't exist (`Name does not exist`). | Step 3 decides whether the node uses the deployment's servers; if it does, the server's owner traces where the answer comes from and fixes it (step 4). |
 | `SERVER_ANSWERS_WITH_ERROR` | The listed servers answered, with an error instead of the name. `Server failure` (SERVFAIL) means the server couldn't complete the lookup through its forwarders or root hints. `Refused` (REFUSED) means the server doesn't allow recursive lookups for the node. The path to the server works. | Step 3 decides whether the node uses the deployment's servers; if it does, the server's owner fixes its forwarders, root hints, or recursion settings (step 4). |
 | `SERVER_QUERY_FAILED` | The query to the listed servers failed. This points first to routing, firewall, service availability, or a timeout on the path to that server; it is not evidence that the server answered and returned zero A records. | Go to step 3 first: a stale or wrong DNS server address on the node also times out. If step 3 confirms the node should use that server, have the owner of the path to it check it (step 4, `SERVER_QUERY_FAILED`), then run this step once more. If it still prints `SERVER_QUERY_FAILED` for that server, contact Microsoft support with this output. |
 | `NO_DNS_SERVER_CONFIGURED` | No up adapter has a DNS server. | Step 3. |
@@ -949,7 +949,7 @@ line is the result, and one line per adapter follows. This step changes nothing:
 
 | Result | Meaning | Next |
 | --- | --- | --- |
-| `ONE_ADAPTER_CHANGED` | Only the named adapter differs from the record. | If it is the adapter you changed, with the new servers, and another adapter still needs a change, rename the record and run the record block once more (see `RECORD_ALREADY_EXISTS` above) before you change it. Otherwise confirm the fix with step 2 and [Verify the fix](#verify-the-fix) (before deployment, with step 2 and the deployment validation). If domain or cluster name lookups start to fail, undo the change as below. |
+| `ONE_ADAPTER_CHANGED` | Only the named adapter differs from the record. | Check that the named adapter is the one you meant to change and that its new DNS servers are the ones you meant to set. If either is not, stop and undo the change as below. If both are, and another adapter still needs a change, rename the record and run the record block once more (see `RECORD_ALREADY_EXISTS` above) before you change it; otherwise confirm the fix with step 2 and [Verify the fix](#verify-the-fix) (before deployment, with step 2 and the deployment validation). If domain or cluster name lookups start to fail, undo the change as below. |
 | `NO_ADAPTER_CHANGED` | Every adapter matches the record. | Before a change, this is expected. After a change, the change didn't apply: read the error from the change block. After an undo, the node is back to the record. |
 | `ADAPTERS_DIFFER` | More than one adapter changed, or an adapter is missing (`MISSING`) or its source can't be read (`UNKNOWN`). | Stop and undo the change as below. |
 | `RECORD_EMPTY` | The record file was read but lists no adapter, so nothing was compared. This doesn't confirm a change or an undo. | Don't make another change. If you already changed an adapter, set it by hand to the servers the record block printed before the change, and contact Microsoft support. |
@@ -1033,12 +1033,16 @@ management machine, on that server or on the network firewall, not on the Azure 
 node. Choose the fix by the result, as below. Done when step 2, run again on each affected
 node, prints `ALL_SERVERS_RESOLVE`.
 
-- `SERVER_ANSWERS_WITHOUT_NAME`: the server hosts a zone for the external name, such as
-  a split-horizon zone or a private root zone, and that zone has no A record for it. An
-  internal-only server without such a zone answers `Server failure`, or `Refused` when
-  recursion is off, instead. Correct or remove the zone that shadows the name, so the
-  server resolves it through a forwarder or conditional forwarder to a resolver that can
-  answer external queries.
+- `SERVER_ANSWERS_WITHOUT_NAME`: the answer can come from a zone the server hosts for
+  the external name, such as a split-horizon zone or a private root zone, with no A record
+  for it. It can also come from the server's forwarders or conditional forwarders, or
+  from its cache, so the answer alone doesn't prove the server hosts such a zone. Trace
+  where the answer comes from: check the server's zones, conditional forwarders, and
+  forwarders for the name, and clear the server's cache for it before you query again.
+  Only when a zone on that server shadows the name, correct or remove that zone, so the
+  server resolves the name through a forwarder or conditional forwarder to a resolver that
+  can answer external queries. If the answer comes from a forwarder, have that
+  resolver's owner fix it there instead.
 - `SERVER_ANSWERS_WITH_ERROR`, `Server failure` (SERVFAIL): the server can't complete the
   lookup through its forwarders or root hints. Confirm that its forwarders answer external
   queries and that the server can reach them, or the root servers, through the firewall.
