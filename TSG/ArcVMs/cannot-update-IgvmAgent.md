@@ -376,6 +376,8 @@ These steps follow the documented workaround for this error. Each step says how 
 
 **Stop here and confirm.** The owner of the Azure Local system decides, from the results of Steps 1 to 3, how to continue. If Step 1 printed `IGVM_UPDATE_FAILED_MATCH`, the update already failed during installation: fix it with Steps 5 to 9, in a window when each machine can be restarted once. An update that failed during installation is normally resumed, not replaced, so ask Microsoft support before you start a different update while one is `InstallationFailed`. If no update has started yet and Step 3 lists release 2506 or later as available, updating straight to that release avoids the access-denied error; run Step 2 on every machine first, because the folder-limit error can still occur. Done when the owner has chosen to run Steps 5 to 9 now, to wait for a window, or to update to release 2506 or later.
 
+Each path starts with a script that prints a result line. To run Steps 5 to 9, start with Step 5 and continue when it prints `RESTART_START_RECORDED`. To wait for a window, start again from Step 1 when the window begins, because the update state can change while you wait. To update to release 2506 or later, first run Step 2 on every machine and follow [Prevention](#prevention) for its result.
+
 ### Step 5: Record the time before the restarts
 
 Run this on every machine, just before you start the restarts in Step 6. It saves the current time so that Step 6 can confirm that each machine restarted afterwards.
@@ -403,7 +405,12 @@ Run this on every machine, just before you start the restarts in Step 6. It save
 }
 ```
 
-If it prints `RESTART_START_NOT_RECORDED`, fix the reason it shows and run it again, once. Run Step 6 under the same account, because the file is saved for your account only.
+Run Step 6 under the same account, because the file is saved for your account only.
+
+| Result | What to do |
+| --- | --- |
+| `RESTART_START_RECORDED` | The time is saved on this machine. When every machine that you are about to restart prints this, go to Step 6. |
+| `RESTART_START_NOT_RECORDED` | Nothing was saved. Fix the reason on the next line and run this step again, once. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 
 ### Step 6: Restart each machine, one at a time
 
@@ -617,11 +624,50 @@ Run this on every machine. It changes nothing. It confirms that both services ru
 | Result | What to do |
 | --- | --- |
 | `IGVM_AGENT_HEALTHY` | This machine is fixed. When every machine prints this, go to [Resume the update](#resume-the-update). |
-| `IGVM_LEFTOVER_FOLDERS_REMAIN` | The services are healthy, but old version folders remain (the `Leftover folder:` lines). Do not resume the update yet. Run [Step 7](#step-7-run-the-igvmagent-deployment-action-plan-again) once more with the line at the top of its block changed to `$startNewPlan = $true`; a second plan removes old folders that the first one left. If the same folder is still listed, run [Step 2](#step-2-check-the-version-folders-on-each-machine) on this machine, restart it as in Steps 5 and 6, and run Step 7 again with `$startNewPlan = $true`. After each of these runs, set the line back to `$startNewPlan = $false` before you run Step 7 again. If it is still listed after that, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `IGVM_LEFTOVER_FOLDERS_REMAIN` | The services are healthy, but old version folders remain (the `Leftover folder:` lines). Do not resume the update yet. Go to [Remove the leftover folders](#remove-the-leftover-folders). |
 | `IGVM_SERVICE_STOPPED` | The only problem is a stopped service, named in the `Problem:` lines. Run the block in [Rollback](#rollback) on this machine, then this check once more. |
 | `IGVM_AGENT_NOT_HEALTHY` | Read the `Problem:` lines and [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `IGVM_VERIFY_FAILED` | The version folders could not be listed, so the check is not complete. Run it once more. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `IGVM_NOT_PRESENT` | The IgvmAgent is not installed on this machine. [Contact Microsoft support](#when-to-contact-microsoft-support) if Step 2 found it earlier. |
+
+### Remove the leftover folders
+
+Follow this only on a machine where the check above printed `IGVM_LEFTOVER_FOLDERS_REMAIN`. Do not resume the update yet.
+
+Run [Step 7](#step-7-run-the-igvmagent-deployment-action-plan-again) once more with the line at the top of its block changed to `$startNewPlan = $true`; a second plan removes old folders that the first one left. Then set the line back to `$startNewPlan = $false`. Continue when Step 7 prints `IGVM_PLAN_SUCCEEDED`; for any other result, follow its table.
+
+Then run this check on the machine that printed `IGVM_LEFTOVER_FOLDERS_REMAIN`. It changes nothing. It lists the version folders other than the active one.
+
+```powershell
+& {
+    $installPath = $null
+    try { $installPath = [string](Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\AszIGVmAgentRecovery' -ErrorAction Stop).IgvmInstallationPath } catch { }
+    if (-not $installPath) {
+        Write-Output 'IGVM_VERIFY_FAILED'
+        Write-Output "IgvmInstallationPath is not set on $env:COMPUTERNAME."
+        return
+    }
+    $parent = Split-Path -Path $installPath.TrimEnd('\') -Parent
+    $leftovers = @()
+    try { $leftovers = @(Get-ChildItem -LiteralPath $parent -Directory -Force -ErrorAction Stop | Where-Object { $_.FullName.TrimEnd('\') -ne $installPath.TrimEnd('\') }) }
+    catch {
+        Write-Output 'IGVM_VERIFY_FAILED'
+        Write-Output "Could not list the version folders in ${parent}: $($_.Exception.Message)"
+        return
+    }
+    if ($leftovers.Count -eq 0) { Write-Output 'IGVM_LEFTOVER_FOLDERS_REMOVED' }
+    else { Write-Output 'IGVM_LEFTOVER_FOLDER_STILL_PRESENT' }
+    Write-Output "Machine: $env:COMPUTERNAME"
+    Write-Output "Active folder: $installPath"
+    $leftovers | ForEach-Object { "Leftover folder: $($_.FullName)" }
+}
+```
+
+| Result | What to do |
+| --- | --- |
+| `IGVM_LEFTOVER_FOLDERS_REMOVED` | The second plan removed the leftover folders. Run the check in [Verify the fix](#verify-the-fix) on this machine again and follow its result. |
+| `IGVM_LEFTOVER_FOLDER_STILL_PRESENT` | A leftover folder is still listed (the `Leftover folder:` lines). Run [Step 2](#step-2-check-the-version-folders-on-each-machine) on this machine and keep its output; its `In use:` lines show what still holds the folder. Then run Step 5 and Step 6 for this machine only, run Step 7 once more with `$startNewPlan = $true`, set the line back to `$startNewPlan = $false`, and run this check once more. If it prints `IGVM_LEFTOVER_FOLDER_STILL_PRESENT` again after that restart, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `IGVM_VERIFY_FAILED` | The version folders could not be listed, so the check is not complete. Run it once more. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
 
 ## Resume the update
 
@@ -840,7 +886,7 @@ Open a support request if any of these is true:
 - Step 7 prints `IGVM_PLAN_FAILED_SAME_ERROR` a second time, after the machine that Step 2 found restarted again.
 - Step 7 prints `IGVM_PLAN_FAILED`, or `IGVM_PLAN_STILL_RUNNING` twice.
 - Step 9 prints `IGVM_UPDATE_STEP_FAILED_AGAIN` after you followed Steps 5 to 8 twice.
-- [Verify the fix](#verify-the-fix) still lists the same leftover folder after that machine restarted again and Step 7 ran again.
+- [Remove the leftover folders](#remove-the-leftover-folders) prints `IGVM_LEFTOVER_FOLDER_STILL_PRESENT` again after that machine restarted again and Step 7 ran again.
 - Step 3 prints `VERSION_AFTER_FIX` and Step 1 prints `IGVM_UPDATE_FAILED_MATCH` with the error form "a file is still in use".
 - The error says `Cannot find path '...\IgvmAgent\...' because it does not exist`, `IgvmSystem failed to remove`, or `GetCloudDefinition failed`. These happen after folders, services, or package files were removed by hand and need guided recovery.
 
