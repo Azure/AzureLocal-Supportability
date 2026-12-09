@@ -26,12 +26,12 @@ The SBE package is in several ways between the end of bootstrap until the end of
      1. Add SBE WDAC policy supplement
      2. Run various partner PowerShell hooks (each of which can do "anything")
      3. Use CAU scan to determine if updates are needed.
-     4. Set the SBE version. The deployment does this itself; you don't set it:
-        - If updates are needed, set SBE version to 4.0.0.0.  This identifies a SBE was present during deployment, but that all of the drivers or firmware from that SBE are not installed yet and thus **an immediate SBE update to the same version SBE (or newer) is recommended.**
-        - If no updates are needed, set the SBE version to the actual version of SBE that was staged and deployed from C:\SBE.
-        - If no SBE was present (nothing at C:\SBE), the SBE version will still be at it's default value 2.1.0.0.   
+     4. Record the SBE version. The deployment does this itself; you don't set it:
+        - If updates are needed, the deployment records the SBE version as 4.0.0.0. This shows that an SBE was present during deployment, but that not all of the drivers or firmware from that SBE are installed yet, and thus **an immediate SBE update to the same version SBE (or newer) is recommended.**
+        - If no updates are needed, the deployment records the actual version of the SBE that was staged and deployed from C:\SBE.
+        - If no SBE was present (nothing at C:\SBE), the SBE version stays at its default value, 2.1.0.0.
 
-To see the SBE version the deployment set, run this on any machine in the cluster after the deployment finishes. This step changes nothing.
+To see the SBE version the deployment recorded, run this on any machine in the cluster after the deployment finishes. This step changes nothing.
 
 ```powershell
 & {
@@ -153,7 +153,11 @@ Issues seen in this space to date:
 - Scan fails due to exception in partner logic (fix - get a new SBE from partner)
 - Scan fails due to HardwareUpdatePlugin COM server connection error (fix - stop/start the com service as listed below).
 
-**Changes:** restarts the `HardwareComServer` service on the node it runs on. Run it in PowerShell as an administrator on the node named in the `SBE CAU Scan failed` message (`on node "..."`), not on the other nodes. Workloads are not affected. The script does nothing if the service doesn't exist.
+#### Fix: restart the HardwareComServer service
+
+Run this script only on the node named in the `SBE CAU Scan failed` message (`on node "..."`), in PowerShell as an administrator, not on the other nodes.
+
+**Changes:** restarts the `HardwareComServer` service on that node. Workloads are not affected. The script does nothing if the service doesn't exist.
 
 ```powershell
 $comServerService = Get-Service -Name HardwareComServer -ErrorAction SilentlyContinue
@@ -165,7 +169,7 @@ if ($comServerService -ne $null)
 }
 ```
 
-Then run this check on the same node. Done when it prints `HARDWARECOMSERVER_RUNNING`. This step changes nothing.
+**Operator action.** Sign in to the node named in the `SBE CAU Scan failed` message, which can be a different machine from the one you're working on, and run the script above there. Done when the check below, run on the same node, prints `HARDWARECOMSERVER_RUNNING`.
 
 ```powershell
 & {

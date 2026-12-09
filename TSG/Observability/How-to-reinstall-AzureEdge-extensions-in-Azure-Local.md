@@ -27,41 +27,59 @@ To correctly reinstall any of the extensions listed above to an Azure Local node
 
 ### Step 1: Remove locks and delete the extension
 
-**Operator action.** In the Azure portal, navigate to the node with the failed extension. Expand **Settings** in the left menu and select **Locks**. Make a note of any locks present, because you recreate them in Step 4, then delete them: locks prevent deleting a failed extension. If a later step fails or you stop before the end, do Step 4 so the node gets its locks back. Then select **Extensions**, and uninstall or delete the failed extension or the extension that needs to be reinstalled. Deleting can take several minutes. Done when the extension no longer appears on the node's **Extensions** page, and the check below, run on that node, prints `EXTENSION_REMOVED` and lists that extension as `removed`.
+**Operator action.** In the Azure portal, navigate to the node with the failed extension. Expand **Settings** in the left menu and select **Locks**. Make a note of any locks present, because you recreate them in Step 4, then delete them: locks prevent deleting a failed extension. If a later step fails or you stop before the end, do Step 4 so the node gets its locks back. Then select **Extensions**, and uninstall or delete the failed extension or the extension that needs to be reinstalled. Deleting can take several minutes. Done when the extension no longer appears on the node's **Extensions** page, and the check below, run on that node, prints `EXTENSION_REMOVED`.
 
 **Changes:** removes the node's delete locks and this node's copy of the extension. The feature that the extension provides stops on this node until Step 3 shows the extension enabled. Other nodes are not affected.
 
-To confirm the delete reached the node, run this on the node whose extension you deleted. It lists an extension as `present` while the Arc agent still has it on the node, and as `removed` once the agent has uninstalled it. This step changes nothing.
+To confirm the delete reached the node, run this in PowerShell as an administrator on the node whose extension you deleted. At the top of the block, set `$extensionName` to the name of the extension you deleted, exactly as it appears in the list under [Affected extensions](#affected-extensions), for example `'AzureEdgeRemoteSupport'`. This step changes nothing.
 
 ```powershell
 & {
+    $extensionName = ''
     $wanted = 'AzureEdgeRemoteSupport', 'AzureEdgeTelemetryAndDiagnostics', 'AzureEdgeDeviceManagement', 'AzureEdgeLifecycleManager'
-    $present = @{}
-    try {
-        foreach ($folder in Get-ChildItem -LiteralPath 'C:\ProgramData\GuestConfig\extension_logs' -Directory -ErrorAction Stop) {
-            $stateFile = Join-Path $folder.FullName 'state.json'
-            if (-not (Test-Path -LiteralPath $stateFile)) { continue }
-            $state = Get-Content -LiteralPath $stateFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-            $installed = Join-Path (Join-Path 'C:\Packages\Plugins' $folder.Name) "$($state.ExtensionVersion)"
-            if ($wanted -contains $state.ExtensionName -and "$($state.ExtensionVersion)" -and (Test-Path -LiteralPath $installed)) { $present[$state.ExtensionName] = $true }
-        }
-    } catch {
-        'EXTENSION_CHECK_FAILED'
-        "Couldn't read the extension state on this node: $($_.Exception.Message)"
+    if ($wanted -notcontains $extensionName) {
+        'EXTENSION_NAME_NOT_VALID'
+        'Set $extensionName at the top of this block to one of: {0}' -f ($wanted -join ', ')
         return
     }
-    $removed = @($wanted | Where-Object { -not $present.ContainsKey($_) })
-    if ($removed.Count -gt 0) { 'EXTENSION_REMOVED' } else { 'NO_EXTENSION_REMOVED' }
-    foreach ($name in $wanted) { if ($present.ContainsKey($name)) { '{0}: present' -f $name } else { '{0}: removed' -f $name } }
+    try {
+        $folders = @(Get-ChildItem -LiteralPath 'C:\ProgramData\GuestConfig\extension_logs' -Directory -ErrorAction Stop)
+    } catch {
+        'EXTENSION_CHECK_FAILED'
+        "Couldn't list the extension state on this node: $($_.Exception.Message)"
+        return
+    }
+    $unreadable = @()
+    $states = foreach ($folder in $folders) {
+        $stateFile = Join-Path $folder.FullName 'state.json'
+        if (-not (Test-Path -LiteralPath $stateFile)) { continue }
+        try {
+            $state = Get-Content -LiteralPath $stateFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            if (-not $state -or -not "$($state.ExtensionName)") { throw 'The state file is empty or incomplete.' }
+            [pscustomobject]@{ Name = "$($state.ExtensionName)"; Version = "$($state.ExtensionVersion)"; Folder = $folder.Name }
+        } catch { $unreadable += $folder.Name }
+    }
+    $named = @($states | Where-Object { $_.Name -eq $extensionName })
+    $onNode = @($named | Where-Object { $_.Version -and (Test-Path -LiteralPath (Join-Path (Join-Path 'C:\Packages\Plugins' $_.Folder) $_.Version)) })
+    if ($named.Count -eq 0 -and $unreadable.Count -gt 0) {
+        'EXTENSION_CHECK_FAILED'
+        "Couldn't read the extension state in: $($unreadable -join ', ')"
+    } elseif ($onNode.Count -eq 0) {
+        'EXTENSION_REMOVED'
+        '{0}: no longer on this node' -f $extensionName
+    } else {
+        'EXTENSION_STILL_PRESENT'
+        '{0}: still on this node, version {1}' -f $extensionName, $onNode[0].Version
+    }
 }
 ```
 
 | Result | Meaning | Next step |
 | --- | --- | --- |
-| `EXTENSION_REMOVED`, and the extension you deleted is listed as `removed` | The Arc agent uninstalled the extension from this node. | Go to [Step 2](#step-2-start-the-automated-remediation). |
-| `EXTENSION_REMOVED`, but the extension you deleted is listed as `present` | Another extension is missing from this node, and the one you deleted is still being uninstalled. | Wait a few minutes and run the check again, up to 30 minutes after you deleted the extension. If it's still `present`, do [Step 4](#step-4-recreate-locks), then see the note at the end of this article. |
-| `NO_EXTENSION_REMOVED` | All four extensions are still on this node; the uninstall hasn't finished. | Same as the row above. |
-| `EXTENSION_CHECK_FAILED` | The check couldn't read the extension state, for example because the agent was writing it. | Wait a minute and run the check again. If it fails again, use the node's **Extensions** page in the Azure portal as the check, and go to [Step 2](#step-2-start-the-automated-remediation) once the extension no longer appears there. |
+| `EXTENSION_REMOVED` | The Arc agent uninstalled the extension from this node. | Go to [Step 2](#step-2-start-the-automated-remediation). |
+| `EXTENSION_STILL_PRESENT` | The extension is still on this node; the uninstall hasn't finished. | Wait a few minutes and run the check again, up to 30 minutes after you deleted the extension. If it still prints `EXTENSION_STILL_PRESENT`, stop here: do [Step 4](#step-4-recreate-locks), then see the note at the end of this article. |
+| `EXTENSION_CHECK_FAILED` | The check couldn't read the extension state it needs, for example because the agent was writing it. | Stop here. Check that the extension no longer appears on the node's **Extensions** page in the Azure portal, wait a minute, then run this check again. If it still prints `EXTENSION_CHECK_FAILED` after three tries, do [Step 4](#step-4-recreate-locks), then see the note at the end of this article. |
+| `EXTENSION_NAME_NOT_VALID` | `$extensionName` isn't set to one of the four extension names. | Set it to the name of the extension you deleted and run the check again. |
 
 ### Step 2: Start the automated remediation
 

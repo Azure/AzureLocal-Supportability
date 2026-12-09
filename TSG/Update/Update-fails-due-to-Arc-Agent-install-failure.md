@@ -27,7 +27,7 @@ Azure Local update may fail during Arc agent installation due to a file locking 
 
 ### Check your Arc Agent version
 
-Run the following command on the affected node(s) to confirm the installed Arc Agent version:
+Run the following command on each node to confirm the installed Arc Agent version:
 
 ```powershell
 azcmagent version
@@ -55,37 +55,90 @@ Check `C:\ImageComposition\ArcAgent\arcInstallLog.txt` on the affected node(s) f
 
 - Remote PowerShell access or local console access to the affected cluster node(s).
 
-### Step 1: Diagnose the issue
+### Step 1: Find the affected nodes
 
-Review the Arc agent install log on each affected node to confirm the lockdown error.
-
-```powershell
-Get-Content "C:\ImageComposition\ArcAgent\arcInstallLog.txt" | Select-String -Pattern "lockdown"
-```
-
-### Step 2: Move the existing log file
-
-Move the `azcmagent.log` file to a backup location outside of the `C:\ProgramData\AzureConnectedMachineAgent` directory. This allows the Arc agent installer to create a fresh log file without encountering the locking issue. Run this on each affected node.
-
-**Changes:** moves the Arc agent's log file to `C:\ArcAgentLogBackup`. The Arc agent creates a new log file the next time it writes one. Workloads are not affected. To undo, move the file back.
+Run this in PowerShell as an administrator on every node in the cluster. It reads the node's Arc agent version and its Arc agent install log, and prints `LOG_LOCKED` on a node that has this issue. This step changes nothing.
 
 ```powershell
 & {
-    $log = 'C:\ProgramData\AzureConnectedMachineAgent\Log\azcmagent.log'
-    $backup = 'C:\ArcAgentLogBackup'
-    if (-not (Test-Path -LiteralPath $log)) { 'LOG_NOT_PRESENT'; return }
-    New-Item -ItemType Directory -Path $backup -Force | Out-Null
-    $name = 'azcmagent-{0}.log' -f (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss', [Globalization.CultureInfo]::InvariantCulture)
-    Move-Item -LiteralPath $log -Destination (Join-Path $backup $name) -ErrorAction Stop
-    if (Test-Path -LiteralPath (Join-Path $backup $name)) { 'LOG_MOVED' } else { 'LOG_MOVE_UNCONFIRMED' }
+    $installLog = 'C:\ImageComposition\ArcAgent\arcInstallLog.txt'
+    $agentLog = 'C:\ProgramData\AzureConnectedMachineAgent\Log\azcmagent.log'
+    $agent = 'C:\Program Files\AzureConnectedMachineAgent\azcmagent.exe'
+    $version = $null
+    if (Test-Path -LiteralPath $agent) { $version = ("$((Get-Item -LiteralPath $agent).VersionInfo.ProductVersion)" -replace '^(\d+\.\d+).*$', '$1') -as [version] }
+    if ($version -and $version -ge [version]'1.62') { 'LOG_OK'; 'Arc agent version {0} is not affected.' -f $version; return }
+    if (-not (Test-Path -LiteralPath $installLog)) { 'LOG_OK'; 'There is no Arc agent install log on this node.'; return }
+    try {
+        $hits = @(Select-String -LiteralPath $installLog -Pattern 'lockdown' -SimpleMatch -ErrorAction Stop)
+    } catch {
+        'LOG_CHECK_FAILED'
+        "Couldn't read the Arc agent install log: $($_.Exception.Message)"
+        return
+    }
+    if ($hits.Count -eq 0) { 'LOG_OK'; 'The Arc agent install log has no lockdown error.'; return }
+    if (-not (Test-Path -LiteralPath $agentLog)) { 'LOG_OK'; 'The install log has a lockdown error, but there is no azcmagent.log on this node to move.'; return }
+    'LOG_LOCKED'
+    'Arc agent version: {0}; lockdown errors in the install log: {1}' -f $(if ($version) { $version } else { 'unknown' }), $hits.Count
 }
 ```
 
-`LOG_MOVED` means the file is now in `C:\ArcAgentLogBackup`; the agent may create a new `azcmagent.log` right away, which is expected. `LOG_NOT_PRESENT` means there was no log file to move. If `Move-Item` reports that the file is in use, or the output is `LOG_MOVE_UNCONFIRMED`, stop and contact Microsoft Support.
+| Result | Meaning | Next step |
+| --- | --- | --- |
+| `LOG_LOCKED` | The node has this issue: its Arc agent is older than 1.62, or its version couldn't be read, and its install log has the lockdown error. | Do [Step 2](#step-2-move-the-existing-log-file) on this node. |
+| `LOG_OK` | The node doesn't have this issue, or there's no log file to move. | Nothing to do on this node. |
+| `LOG_CHECK_FAILED` | The check couldn't read the install log. | Fix the error it prints, for example by running PowerShell as an administrator, and run the check again. |
+
+### Step 2: Move the existing log file
+
+Move the `azcmagent.log` file to a backup location outside of the `C:\ProgramData\AzureConnectedMachineAgent` directory. This allows the Arc agent installer to create a fresh log file without encountering the locking issue.
+
+Run this in PowerShell as an administrator on every node in the cluster. It runs the Step 1 check first and moves the file only on a node where that check finds the issue; on any other node it prints `LOG_OK` and changes nothing.
+
+**Changes:** on a node with this issue, moves the Arc agent's log file to `C:\ArcAgentLogBackup`. The Arc agent creates a new log file the next time it writes one. Workloads are not affected. To undo, move the file back.
+
+```powershell
+& {
+    $installLog = 'C:\ImageComposition\ArcAgent\arcInstallLog.txt'
+    $agentLog = 'C:\ProgramData\AzureConnectedMachineAgent\Log\azcmagent.log'
+    $agent = 'C:\Program Files\AzureConnectedMachineAgent\azcmagent.exe'
+    $version = $null
+    if (Test-Path -LiteralPath $agent) { $version = ("$((Get-Item -LiteralPath $agent).VersionInfo.ProductVersion)" -replace '^(\d+\.\d+).*$', '$1') -as [version] }
+    if ($version -and $version -ge [version]'1.62') { 'LOG_OK'; 'Arc agent version {0} is not affected.' -f $version; return }
+    if (-not (Test-Path -LiteralPath $installLog)) { 'LOG_OK'; 'There is no Arc agent install log on this node.'; return }
+    try {
+        $hits = @(Select-String -LiteralPath $installLog -Pattern 'lockdown' -SimpleMatch -ErrorAction Stop)
+    } catch {
+        'LOG_CHECK_FAILED'
+        "Couldn't read the Arc agent install log: $($_.Exception.Message)"
+        return
+    }
+    if ($hits.Count -eq 0) { 'LOG_OK'; 'The Arc agent install log has no lockdown error.'; return }
+    if (-not (Test-Path -LiteralPath $agentLog)) { 'LOG_OK'; 'The install log has a lockdown error, but there is no azcmagent.log on this node to move.'; return }
+    $backup = 'C:\ArcAgentLogBackup'
+    $name = 'azcmagent-{0}.log' -f (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss', [Globalization.CultureInfo]::InvariantCulture)
+    try {
+        New-Item -ItemType Directory -Path $backup -Force -ErrorAction Stop | Out-Null
+        Move-Item -LiteralPath $agentLog -Destination (Join-Path $backup $name) -ErrorAction Stop
+    } catch {
+        'LOG_MOVE_FAILED'
+        "Couldn't move the log file: $($_.Exception.Message)"
+        return
+    }
+    if (Test-Path -LiteralPath (Join-Path $backup $name)) { 'LOG_MOVED'; 'Moved to {0}' -f (Join-Path $backup $name) } else { 'LOG_MOVE_UNCONFIRMED' }
+}
+```
+
+| Result | Meaning | Next step |
+| --- | --- | --- |
+| `LOG_MOVED` | The file is now in `C:\ArcAgentLogBackup`. The agent may create a new `azcmagent.log` right away, which is expected. | Run this on the remaining nodes, then go to [Step 3](#step-3-retry-the-update). |
+| `LOG_OK` | This node doesn't have the issue, or there's no log file to move. Nothing was changed. | Run this on the remaining nodes, then go to [Step 3](#step-3-retry-the-update). |
+| `LOG_MOVE_FAILED` | The file couldn't be moved, for example because it's in use. | Stop here and contact Microsoft Support. |
+| `LOG_MOVE_UNCONFIRMED` | The move reported no error, but the backup file isn't there. | Stop here and contact Microsoft Support. |
+| `LOG_CHECK_FAILED` | The check couldn't read the install log. | Fix the error it prints and run this again. |
 
 ### Step 3: Retry the update
 
-**Operator action.** After the log file is moved on every affected node, retry the update from the cluster's **Updates** page in the Azure portal. Done when the update shows as in progress in the Azure portal and passes the Arc agent installation step.
+**Operator action.** After Step 2 prints `LOG_MOVED` or `LOG_OK` on every node, retry the update from the cluster's **Updates** page in the Azure portal. Done when the update shows as in progress in the Azure portal and passes the Arc agent installation step.
 
 ### Step 4: Verify the fix
 
@@ -116,6 +169,6 @@ While the update is `Installing`, run this to list the steps that are in progres
 
 `NO_UPDATE_RUN_IN_PROGRESS` means no update is installing right now; check **State** with the first command.
 
-Then run `azcmagent version` on each node. A version of 1.62 or later is expected to include the fix for this issue, so it shouldn't occur again. If `azcmagent version` still reports a version below 1.62, repeat Step 2 before the next update, or contact Microsoft Support. If the update fails at the same step again, run the Step 1 check again and contact Microsoft Support if the lockdown error is still logged.
+Then run `azcmagent version` on each node. A version of 1.62 or later is expected to include the fix for this issue, so it shouldn't occur again. If `azcmagent version` still reports a version below 1.62, this issue can occur again on the next update; if it does, follow this article again. If the retry in Step 3 fails at the same step again, contact Microsoft Support.
 
 ---
