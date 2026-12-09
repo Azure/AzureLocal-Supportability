@@ -206,11 +206,9 @@ Then re-run SBE health validation once. Start only one rerun, so step 4 can tie 
   `HealthChecking`, and after that until it shows `ReadyToInstall` (the checks passed) or
   `HealthCheckFailed` (the checks failed). If `State` still shows what it showed before you
   started the command (for example `HealthCheckFailed` or `ReadyToInstall`) a few minutes later,
-  the rerun may not have started. Before you start it again, run the step 4 block on each node
-  where you ran the step 3 block: if any node prints something other than `SBE_NO_RESULTS_YET`,
-  the rerun did run and finished between your checks, so don't start another. If every node
-  prints `SBE_NO_RESULTS_YET`, the rerun didn't start: start it again, which is still your one
-  rerun. `DownloadFailed` or `PreparationFailed` means preparation stopped before the readiness
+  the rerun may not have started. Run the step 3 block again on the same nodes, then start the rerun again. The new start
+  time keeps step 4 from counting anything written before it, such as a scheduled health check's
+  results or a run that already finished, so this is still your one rerun. `DownloadFailed` or `PreparationFailed` means preparation stopped before the readiness
   checks ran, so this rerun didn't check the module: resolve that failure first (see **Update via
   PowerShell** under **Related**), then repeat this step. Keep `-PrepareOnly`: without it, the update installs once
   the checks pass. After a `-PrepareOnly` run, start the update install from PowerShell, not the
