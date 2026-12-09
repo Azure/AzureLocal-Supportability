@@ -174,10 +174,9 @@ the exact per-solution steps, see the Solution Builder Extension guidance under 
 ### 3. Record the rerun start time and re-run the check
 
 When the re-stage is complete (if someone else did it, once they confirm it's done), run this block
-right before you start the rerun, on the node that will run the check, in the account you'll use
-for step 4. If you don't know which node will run it, run the block on every node. It records the
-start time for step 4 and prints it. The file stays in place if you sign out or the node restarts,
-so you can run step 4 from a new session.
+on every node right before you start the rerun, in the account you'll use for step 4. It records
+the start time for step 4 and prints it. The file stays in place if you sign out or the node
+restarts, so you can run step 4 from a new session.
 
 **Changes:** writes one small file, `sbe-rerun-start.txt`, in your local application data folder
 (`$env:LOCALAPPDATA`). Nothing else changes.
@@ -194,12 +193,21 @@ catch {
 }
 ```
 
-Start the rerun only when the block prints `SBE_RERUN_START_RECORDED`. If it prints
-`SBE_RERUN_START_NOT_RECORDED`, don't start the rerun yet: the file may still hold an
-older start time, and step 4 would read it. Fix the file as the message says and run the block
-again.
+| Result | Next step |
+| --- | --- |
+| `SBE_RERUN_START_RECORDED` | The start time is recorded on this node. When every node prints this, start the rerun below. |
+| `SBE_RERUN_START_NOT_RECORDED` | Don't start the rerun yet: the file may still hold an older start time, and step 4 would read it. Follow the operator action below, then run this block again on this node. |
 
-Then re-run SBE health validation once. Start only one rerun, so step 4 can tie the results to it.
+#### Fix: the start time wasn't recorded
+
+**Operator action.** In a console or Remote Desktop session on each node that printed
+`SBE_RERUN_START_NOT_RECORDED`, signed in with the same account, make `sbe-rerun-start.txt` in
+`$env:LOCALAPPDATA` writable, or delete it, as the message says. Done when
+the block above, run again on that node, prints `SBE_RERUN_START_RECORDED`.
+
+#### Re-run the check
+
+Re-run SBE health validation once. Start only one rerun, so step 4 can tie the results to it.
 
 **During an update:** re-run the update's readiness check with the block below. Run it on the same
 node and in the same account each time. It finds the solution update whose readiness check failed
@@ -322,8 +330,7 @@ validated module writes no result of its own, and a benign skip writes **SUCCESS
 ### 4. Verify the fix
 
 After your step 3 rerun finishes, and before you start another one, run this read-only block on
-the node that ran the check, in the same account. If you ran the step 3 block on every node, run
-this block on every node too. It reads the start time that step 3 recorded and reads the built-in
+every node, in the same account that ran the step 3 start-time block. It reads the start time that step 3 recorded and reads the built-in
 and partner SBE health results (Event ID 17205) written since then, so a result from an earlier
 run can't count. It lists the results that show whether the module check ran and passed, and prints
 one result line. If the start time wasn't recorded, it prints `SBE_NO_RERUN_START` and stops. If
@@ -405,9 +412,8 @@ field the product keeps current; partner results have no other status field. The
   update, also from `ReadyToInstall`); during deployment, re-run the deployment validation step.
 - `SBE_NO_RESULTS_YET` or `SBE_MODULE_RESULT_NOT_FOUND` while your rerun is still running: it hasn't
   written its results yet. Wait for it to finish and run the block again.
-- `SBE_NO_RESULTS_YET` after your rerun has finished: this node didn't run the check. Run this block
-  on the other nodes where you ran the step 3 block; if you ran the step 3 block only on this node,
-  run it on every node before the next rerun.
+- `SBE_NO_RESULTS_YET` after your rerun has finished: this node didn't run the check. The results
+  of another node show whether the module check passed.
 - `SBE_MODULE_RESULT_NOT_FOUND` after your rerun has finished, or no node shows a result: see
   [When to escalate](#when-to-escalate).
 
