@@ -86,7 +86,20 @@ manifest), not with the cluster hardware itself.
 
 ## Where this failure appears
 
-You can see this failure in two places, the Azure portal and the node itself.
+How this failure looks in each administrator tool. A `shown` row names the signal and where to find it, a `not-evident` row states the scoped check that found nothing, and an `absent` row is not characterized yet.
+
+| Surface | Status | Evidence |
+| --- | --- | --- |
+| PowerShell on an Azure Local node | shown | On the node that ran the check, the Event ID 17205 query in this section (or `Get-SolutionUpdateEnvironment -FullHealthCheckDetails` after a system health check) returns `AzStackHci_SBEHealth_Test-SolutionExtensionModule_<node>` with `Status` `FAILURE` and `Detail` "The SolutionExtension module could not be validated. An exception occurred while validating the SolutionExtension module: SBE content integrity check failed. ...". |
+| Azure portal | shown | In the Azure portal > your Azure Local instance > Settings > Updates, the system health check results list `SBE Test SolutionExtensionModule Health Check` as failed, with the detail "The SolutionExtension module could not be validated. An exception occurred while validating the SolutionExtension module: SBE content integrity check failed." The portal renders the update service's health check record; on a node, `Get-SolutionUpdateEnvironment -FullHealthCheckDetails` returns the same result. |
+| Windows event logs | shown | Event Viewer > Applications and Services Logs > AzStackHciEnvironmentChecker (provider AzStackHciEnvironmentChecker/Telemetry), on the node that ran the check: Event ID 17205 at level Warning for the result, plus Event ID 17201 at level Error ("Invoke-AzStackHciSBEHealthValidation failed ... The SolutionExtension module could not be validated") and Event ID 17203 errors with the exception. Filter on `Name` = `AzStackHci_SBEHealth_Test-SolutionExtensionModule_<node>`: Event ID 17205 is written for every check, at level Warning for a failure and Information for a pass. If you are not sure which node ran the check, check each one. |
+| Cluster logs using Get-ClusterLog | not-evident | Not evident in the cluster logs: Get-ClusterLog for the period the failure was present contains no entry for it. Scope checked: `Get-ClusterLog` from every node for the period the failure is present. The check reads the SBE files on the infrastructure volume and writes an Environment Checker result; it doesn't change a cluster resource or write a failover clustering event, so the cluster log has nothing to record. |
+| Windows Failover Cluster Manager | absent | Not characterized. |
+| Windows Admin Center (standalone host) | shown | In Windows Admin Center, connect to the node that ran the check and open Events: the AzStackHciEnvironmentChecker log shows the Event ID 17201 error "Invoke-AzStackHciSBEHealthValidation failed ... The SolutionExtension module could not be validated" and the Event ID 17205 warning for the check. This comes from the data Windows Admin Center's own tool scripts return on a node, not from a view of the rendered page. |
+| Windows Admin Center in the Azure portal | absent | Not characterized. |
+| Component / tool log files (on disk) | shown | The system health check writes `HealthCheckResult.EnvironmentChecker.<timestamp>.json` to the infrastructure share's `Updates\HealthCheck\System` folder, listing `AzStackHci_SBEHealth_Test-SolutionExtensionModule_<node>` with the failure; the integrity check writes `SBEContentIntegrityErrors_<node>_<timestamp>.txt` to the SBE metadata folder (`$env:SBEInstalledMetadata`), naming the files that differ from the manifest. |
+
+The two subsections below show the most common ways to confirm it: the Azure portal and the node itself.
 
 ### In the Azure portal
 
