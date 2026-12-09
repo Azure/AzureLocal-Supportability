@@ -186,6 +186,12 @@ the exact per-solution steps, see the Solution Builder Extension guidance under 
 
 ### 3. Record the rerun start time and re-run the check
 
+Before you run the start-time block for a new failed update, check on every node whether
+`sbe-rerun-update.txt` is still in `$env:LOCALAPPDATA` from an earlier incident whose fix you
+already verified in step 4. If it is, remove it, and `sbe-rerun-start.txt` with it, as described
+in [Clean up](#clean-up). Do this first: the clean-up also removes the start time, so cleaning up
+after the start-time block would leave step 4 without one.
+
 When the re-stage is complete (if someone else did it, once they confirm it's done), run this block
 on every node right before you start the rerun, in the account you'll use for step 4. It records
 the start time for step 4 and prints it. The file stays in place if you sign out or the node
@@ -248,11 +254,8 @@ content its readiness check reads, so the block can't rerun it, and the only upd
 block also starts nothing when the update it saved shows `Ready`, or when the only update in
 `HealthCheckFailed` isn't the one it saved.
 
-The saved ID keeps retries within one incident on the same update. Before you run the block for a
-new failed update, check whether `sbe-rerun-update.txt` is still in `$env:LOCALAPPDATA` from an
-earlier incident whose fix you already verified in step 4. If it is, remove it, and
-`sbe-rerun-start.txt` with it, as described in [Clean up](#clean-up). Don't remove it while you're
-still fixing the update it saved.
+The rerun block saves the update's ID, so retries within one incident stay on the same update.
+Don't remove the saved files while you're still fixing the update they saved.
 
 **Changes:** starts the update's preparation and readiness checks again with `-PrepareOnly`, and
 writes the update's ID, whether the block's rerun of it is still running, the update's `State` and
@@ -263,8 +266,17 @@ and doesn't restart machines or move running VMs.
 ```powershell
 & {
     $idFile = Join-Path $env:LOCALAPPDATA 'sbe-rerun-update.txt'
-    $saved = @()
-    if (Test-Path -LiteralPath $idFile) { $saved = @(Get-Content -LiteralPath $idFile -ErrorAction SilentlyContinue) }
+    try {
+        $saved = @(Get-Content -LiteralPath $idFile -ErrorAction Stop)
+    }
+    catch [System.Management.Automation.ItemNotFoundException] {
+        $saved = @()
+    }
+    catch {
+        # A saved file that can't be read isn't the same as no saved update
+        "SBE_UPDATE_SAVED_ID_UNREADABLE: couldn't read $idFile ($($_.Exception.Message)), so no rerun was started."
+        return
+    }
     $savedId = "$($saved | Select-Object -First 1)".Trim()
     # Line 2 is 'running' only between a successful start of this block's rerun and its result.
     # Lines 3 and 4 hold the update's HealthCheckDate (UTC) and State from before that start,
@@ -423,6 +435,10 @@ The block prints one of these:
   `State`. If the saved update is from an earlier incident whose fix you already verified in step 4,
   remove the saved files as described in [Clean up](#clean-up), then run both step 3 blocks again.
   Otherwise, don't start a rerun by hand; contact Microsoft Support with the list.
+- `SBE_UPDATE_SAVED_ID_UNREADABLE`: `sbe-rerun-update.txt` exists but couldn't be read, so the block
+  can't tell which update it saved and started nothing. Restore read access to the file for the
+  account you're using (for example, close any program that has it open, or fix its permissions),
+  then run this block again. Don't delete the file while you're still fixing the update it saved.
 - `SBE_UPDATE_NOT_FOUND` or `SBE_UPDATE_MORE_THAN_ONE`: the block started nothing and lists the
   solution updates and their `State`. The rerun needs exactly one update in `HealthCheckFailed`, or
   the update this block started before. Don't start a rerun by hand; contact Microsoft Support with
