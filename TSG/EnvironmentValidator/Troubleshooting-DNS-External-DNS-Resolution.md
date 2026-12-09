@@ -634,7 +634,7 @@ step changes nothing:
 ### Step 2: Separate reachability from name resolution
 
 Separate DNS-server reachability from name resolution. For each DNS server on an up
-adapter, the block reports `Tcp53Reachability`, a TCP/53 routing or firewall clue only,
+adapter, the block reports `Tcp53Reachability`, whether a TCP connection to port 53 succeeded (information only),
 and `Resolution`, the actual A-record result, which is what this check tests. Do not
 treat a server that can't be queried and a server that answers with no A records as the
 same failure. The block finds the external name as the
@@ -727,10 +727,11 @@ The first lines are the result. Both `SERVER_ANSWERS_WITHOUT_NAME` and
 | `EXTERNAL_NAME_UNKNOWN` | The agent didn't report a registration cloud this check maps to, so nothing was tested. | See the same row in the [Fast read-only check](#fast-read-only-check) results. |
 
 The name lookup here, like the Environment Checker's check, is sent over UDP port 53. A
-server can answer over UDP while TCP/53 is blocked, so `Tcp53Reachability` is
+server can answer over UDP while a TCP connection to port 53 fails, so `Tcp53Reachability` is
 information only; don't change DNS based on that field alone. `Unreachable` with
-`A records returned` is healthy for this check; it only means TCP port 53 is blocked on
-the path to that server. Keep both fields in the incident record.
+`A records returned` is healthy for this check; it only means the TCP connection to port 53
+didn't succeed, either because something on the path blocks it or because the server doesn't
+accept DNS over TCP. Keep both fields in the incident record.
 
 ### Step 3: Set the node back to the deployment's DNS servers
 
