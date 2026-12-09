@@ -140,7 +140,7 @@ Use the `ExecutionDetail` from Step 1 to identify and resolve the real issue. Co
 
 Refer to the specific validator's TSG based on the validator name shown in the `Command` field.
 
-**Operator action.** In a console or Remote Desktop session on the node that ran the step, follow the article for the validator named in the `Command` field and fix the cause in its `ExecutionDetail`. Done when that article's own check passes and Step 4 prints `HEALTH_CHECK_CLEAN`. Step 4 checks this, after the next step reruns the health check.
+**Operator action.** In a console or Remote Desktop session on the node that ran the step, follow the article for the validator named in the `Command` field and fix the cause in its `ExecutionDetail`. Done when that article's own check passes and Step 4 prints `HEALTH_CHECK_CLEAN` (results with Severity Informational may remain; they don't block the update). Step 4 checks this, after the next step reruns the health check.
 
 ### Step 3: Verify the fix and re-run readiness checks
 
@@ -152,6 +152,11 @@ After resolving the underlying validator issue, re-run the system health check. 
 & {
     $stampFile = Join-Path $env:LOCALAPPDATA 'AllResultsHealthCheckStart.txt'
     try {
+        $current = @(Get-SolutionUpdateEnvironment -ErrorAction Stop)[0]
+        if ($current -and "$($current.HealthState)" -eq 'InProgress') {
+            'HEALTH_CHECK_ALREADY_RUNNING: a health check is already in progress; nothing was started'
+            return
+        }
         (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture) |
             Set-Content -LiteralPath $stampFile -ErrorAction Stop
         $started = Invoke-SolutionUpdatePrecheck -SystemHealth -ErrorAction Stop
@@ -163,7 +168,7 @@ After resolving the underlying validator issue, re-run the system health check. 
 }
 ```
 
-If it prints `HEALTH_CHECK_START_FAILED`, fix the reason on that line (for example, open an elevated session on a machine of the instance) and run it again once; if it fails again, contact Microsoft Support with the message. After `HEALTH_CHECK_STARTED`, wait a few minutes, then check the result. The check takes about half an hour:
+If it prints `HEALTH_CHECK_ALREADY_RUNNING`, a health check started earlier (the daily check, or one started from the portal) is still running. A new check isn't started while one runs, and the running one may have begun before your fix, so its result doesn't show whether the fix worked. The block didn't record a start time. Wait until that check finishes (about half an hour), then run this block again. If it prints `HEALTH_CHECK_START_FAILED`, fix the reason on that line (for example, open an elevated session on a machine of the instance) and run it again once; if it fails again, contact Microsoft Support with the message. After `HEALTH_CHECK_STARTED`, wait a few minutes, then check the result. The check takes about half an hour:
 
 ```powershell
 & {
@@ -241,24 +246,33 @@ After the health check finishes, confirm the previously failing validator is no 
     }
     $exceptions = @($results | Where-Object { $_.Title -eq 'Environment Validator Exception' })
     $notSuccess = @($results | Where-Object { "$($_.Status)" -ne 'SUCCESS' })
-    if ($notSuccess.Count -eq 0 -and -not $full) {
-        'HEALTH_CHECK_CLEAN: no failed health check results (this build returns only failed results)'
-    } elseif ($notSuccess.Count -eq 0) {
-        "HEALTH_CHECK_CLEAN: all $($results.Count) health check result(s) are SUCCESS"
-    } elseif ($exceptions.Count -gt 0) {
+    # Failed results with Severity INFORMATIONAL don't block an update
+    $informational = @($notSuccess | Where-Object { "$($_.Severity)" -eq 'INFORMATIONAL' })
+    $blocking = @($notSuccess | Where-Object { "$($_.Severity)" -ne 'INFORMATIONAL' })
+    if ($exceptions.Count -gt 0) {
         "VALIDATOR_EXCEPTION_REMAINS: $($exceptions.Count) Environment Validator Exception result(s)"
+    } elseif ($blocking.Count -eq 0 -and -not $full) {
+        "HEALTH_CHECK_CLEAN: no failed health check results other than $($informational.Count) informational one(s) (this build returns only failed results)"
+    } elseif ($blocking.Count -eq 0) {
+        "HEALTH_CHECK_CLEAN: none of the $($results.Count) health check result(s) failed with Severity Critical or Warning ($($informational.Count) informational)"
     } else {
-        "HEALTH_CHECK_ITEMS_NOT_SUCCESS: $($notSuccess.Count) of $($results.Count) result(s) are not SUCCESS"
+        "HEALTH_CHECK_ITEMS_NOT_SUCCESS: $($blocking.Count) of $($results.Count) result(s) failed with Severity Critical or Warning"
     }
-    $notSuccess | Format-List Title, Status, Severity, Description, Remediation | Out-String
+    if ($blocking.Count -gt 0) {
+        $blocking | Format-List Title, Status, Severity, Description, Remediation | Out-String
+    }
+    if ($informational.Count -gt 0) {
+        'Informational results (these don''t block the update):'
+        $informational | Format-List Title, Status, Severity, Description | Out-String
+    }
 }
 ```
 
 | First line | Meaning | Next step |
 |---|---|---|
-| `HEALTH_CHECK_CLEAN` | Every health check result is SUCCESS. | The update can proceed. |
+| `HEALTH_CHECK_CLEAN` | No validator throws, and every result that isn't SUCCESS has Severity Informational. Informational results are listed but don't block the update. | The update can proceed. |
 | `VALIDATOR_EXCEPTION_REMAINS` | A validator still throws. | Go back to Step 1 once to read its new exception. If the same exception remains after you fixed it, contact Microsoft Support. |
-| `HEALTH_CHECK_ITEMS_NOT_SUCCESS` | No validator throws any more, but the listed results aren't SUCCESS. Each names its own remediation. A result with Severity Critical blocks the update. | Fix the listed results with their articles, then run Step 3 again. |
+| `HEALTH_CHECK_ITEMS_NOT_SUCCESS` | No validator throws any more, but the listed results failed with Severity Critical or Warning. Each names its own remediation. A Critical result blocks the update, and a Warning result can. | Fix the listed results with their articles, then run Step 3 again. If the same results remain after one more run of Step 3, contact Microsoft Support with the output. |
 | `HEALTH_RESULT_READ_ERROR` | The results couldn't be read, so nothing was checked. | Run this block again once in an elevated session on a machine of the instance. If it fails again, contact Microsoft Support with the message. |
 
 ## Related Issues

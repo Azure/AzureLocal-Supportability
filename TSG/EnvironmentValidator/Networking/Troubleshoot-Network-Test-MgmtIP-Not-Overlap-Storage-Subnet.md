@@ -102,8 +102,9 @@ On the affected machine, run the following check in an elevated PowerShell sessi
     try {
         $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
             Where-Object { $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -ne '127.0.0.1' })
+        # A default route through a link-local next hop (for example, a BMC exposed as a USB network adapter) is left out
         $routes = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
-            Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' })
+            Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' -and $_.NextHop -notlike '169.254.*' })
         $adapterNames = @(Get-NetAdapter -ErrorAction Stop | ForEach-Object { $_.Name })
     } catch {
         $readError = $_.Exception.Message
@@ -194,9 +195,9 @@ On the affected machine, run the following check in an elevated PowerShell sessi
 | First line | Meaning | Next step |
 |---|---|---|
 | `OVERLAP` | The management subnet overlaps the subnet of the adapter named on that line. There is one line per overlapping pair. | Run the check at the end of Step 2, then fix it with Option A (Step 3) or Option B (Step 4) if it allows. |
-| `NO_OVERLAP` | The management subnet doesn't overlap any other adapter's subnet on this machine. | Nothing to fix on this machine. Run the check on every machine of the instance. |
+| `NO_OVERLAP` | The management subnet doesn't overlap any other adapter's subnet on this machine. The check compares only adapters that have an address, and the validator compares the storage subnets in the deployment configuration. | If a storage adapter is in the table, there is nothing to fix on this machine; run the check on every machine of the instance. If no storage adapter is in the table (for example, before deployment the storage adapters have no addresses), compare the management subnet with the storage subnets in your deployment configuration (Step 2) before you conclude there is nothing to fix. |
 | `NOTHING_TO_COMPARE` | Only the management adapter has an IPv4 address, so there is nothing to compare. This is normal before deployment assigns the storage addresses. | Compare the management subnet with the storage subnets in your deployment configuration (Step 2), then run the deployment validation again. |
-| `MGMT_ADAPTER_MISMATCH` | A default route is on an adapter other than the management adapter (the line names both), so the check compares nothing. A storage adapter shouldn't have a default route. | Follow [Storage adapter has default route configured](Troubleshoot-Network-Test-StorageAdapterReadiness.md) for the adapter named on the line, then run this check again once. |
+| `MGMT_ADAPTER_MISMATCH` | A default route that doesn't go through a link-local (169.254.x.x) next hop is on an adapter other than the management adapter (the line names both), so the check compares nothing. A storage adapter shouldn't have a default route. | If the check at the end of Step 2 prints `MGMT_CHANGE_NOT_DEPLOYED` and the adapter named on the line is a storage adapter, follow [Storage adapter has default route configured](Troubleshoot-Network-Test-StorageAdapterReadiness.md) for it; if it's another adapter, follow [AzureLocal_Network_Test_NetworkDefaultGatewayRequirement](Troubleshoot-Network-Test-NetworkDefaultGatewayRequirement.md). Then run this check again once. If that check prints `MGMT_CHANGE_DEPLOYED_INSTANCE`, or this line repeats, don't remove any route; contact Microsoft Support with the line. |
 | `MGMT_ADAPTER_NOT_GIVEN` | The machine has no Network ATC management intent, so the check doesn't know which adapter is the management adapter. | Put the management adapter's name between the quotes of `$mgmtAdapterName` at the top of the block, then run it again. `Get-NetAdapter` lists the adapter names. |
 | `MGMT_ADAPTER_UNKNOWN` | The management intent or the name you gave doesn't lead to one adapter with an IPv4 address; the line says why. | Check the intent (`Get-NetIntent`) or the name you gave, then run the check again once. If it still prints this, contact Microsoft Support with the line. |
 | `ADDRESS_READ_ERROR` | The check couldn't read the addresses or routes, so it checked nothing. The line gives the reason. | Run it again once in an elevated PowerShell session on the machine. If it fails again, contact Microsoft Support with the message. |
@@ -287,8 +288,9 @@ Before you change anything, save the management adapter's current settings so yo
             "MGMT_CHANGE_DEPLOYED_INSTANCE: $env:COMPUTERNAME belongs to a deployed instance, so nothing was saved"
             return
         }
+        # A default route through a link-local next hop (for example, a BMC exposed as a USB network adapter) is left out
         $routes = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
-            Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' })
+            Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' -and $_.NextHop -notlike '169.254.*' })
         $allAddresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop)
         $addressAliases = @($allAddresses | Where-Object { $_.IPAddress -notlike '169.254.*' } | ForEach-Object { $_.InterfaceAlias } | Sort-Object -Unique)
         $adapterNames = @(Get-NetAdapter -ErrorAction Stop | ForEach-Object { $_.Name })
@@ -384,7 +386,7 @@ Before you change anything, save the management adapter's current settings so yo
 
 **Changes:** Removes the current management IP address and default route from the management adapter, adds the new address and default gateway, and sets the DNS servers on that adapter. It doesn't change the storage adapters.
 
-**Plan for:** The machine loses management connectivity from the moment the old address is removed until the new one is set, and every remote session to the old address ends. On a deployed instance, also plan the follow-up changes in the **Important** list below.
+**Plan for:** The machine loses management connectivity from the moment the old address is removed until the new one is set, and every remote session to the old address ends.
 
 **Operator action.** Only after the block above printed `SETTINGS_SAVED`, make this change from the machine's local console or its BMC remote console, not from a Remote Desktop or remote PowerShell session to the management address, because removing the address ends that session.
 Change one machine at a time, in an elevated PowerShell window, with your values in place of each `<...>`; the management adapter is the one the save block printed.
@@ -392,7 +394,7 @@ First remove the default route from the management adapter with `Remove-NetRoute
 then remove the current address with `Remove-NetIPAddress -InterfaceAlias '<management adapter name>' -IPAddress '<current management IP address>' -Confirm:$false`,
 add the new address and default gateway with `New-NetIPAddress -InterfaceAlias '<management adapter name>' -IPAddress '<new management IP address>' -PrefixLength '<prefix length>' -DefaultGateway '<new default gateway>'`,
 and set the DNS servers with `Set-DnsClientServerAddress -InterfaceAlias '<management adapter name>' -ServerAddresses '<DNS server 1>', '<DNS server 2>'`.
-Done when the check below prints `MGMT_CONNECTIVITY_OK`, the DNS check after it prints `MGMT_DNS_OK`, and the DNS check's result table confirms remote access. Only then move on to the next machine; when every machine is done, Step 5 confirms `NO_OVERLAP`.
+Done when the check below prints `MGMT_CONNECTIVITY_OK`, the DNS check after it prints `MGMT_DNS_OK` (or `MGMT_DNS_NOT_CHECKED` on a machine that isn't domain joined yet, with the manual check from its row), and the DNS check's result table confirms remote access. Only then move on to the next machine. When every machine is done, run Step 5: it prints `NO_OVERLAP` once storage addresses are assigned, and before deployment it prints `NOTHING_TO_COMPARE`, in which case the deployment validation confirms the fix.
 
 ```powershell
 & {
@@ -401,8 +403,9 @@ Done when the check below prints `MGMT_CONNECTIVITY_OK`, the DNS check after it 
     try {
         # The management adapter is the one the save block confirmed
         $alias = [string](Get-Content -LiteralPath $savePath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).Adapter
+        # A default route through a link-local next hop (for example, a BMC exposed as a USB network adapter) is left out
         $routes = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
-            Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' })
+            Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' -and $_.NextHop -notlike '169.254.*' })
         $dnsEntries = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Stop)
     } catch {
         "MGMT_CHECK_READ_ERROR: $($_.Exception.Message)"
@@ -431,7 +434,7 @@ Done when the check below prints `MGMT_CONNECTIVITY_OK`, the DNS check after it 
 | First line | Next step |
 |---|---|
 | `MGMT_CONNECTIVITY_OK` | The new address has one default route, DNS servers are set, and the gateway answers. Run the DNS check below. |
-| `MGMT_GATEWAY_NO_REPLY` | The gateway didn't answer ping. If your gateway is known to ignore ping, run the DNS check below and confirm the remote session works; otherwise check the gateway and prefix you entered, or roll back. |
+| `MGMT_GATEWAY_NO_REPLY` | The gateway didn't answer ping. Deployment validation pings the management gateway, so the gateway has to answer ping (ICMP) from the management subnet. Check the gateway and prefix you entered, or have the network team allow ICMP from the management subnet on the gateway, then run this check again; otherwise roll back. |
 | `MGMT_CONNECTIVITY_FAILED` | The default route isn't only on the management adapter, or the adapter has no DNS servers. Check the values you entered, or roll back. |
 | `MGMT_CHECK_READ_ERROR` | The settings, or the file the save block wrote, couldn't be read, so nothing was checked. Run the check again once in an elevated session. If it fails again, roll back. |
 
@@ -664,8 +667,9 @@ After making changes, run the same check as in Step 1 on every machine you chang
     try {
         $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
             Where-Object { $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -ne '127.0.0.1' })
+        # A default route through a link-local next hop (for example, a BMC exposed as a USB network adapter) is left out
         $routes = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
-            Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' })
+            Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' -and $_.NextHop -notlike '169.254.*' })
         $adapterNames = @(Get-NetAdapter -ErrorAction Stop | ForEach-Object { $_.Name })
     } catch {
         $readError = $_.Exception.Message
@@ -758,7 +762,7 @@ After making changes, run the same check as in Step 1 on every machine you chang
 | `NO_OVERLAP` | The fix worked on this machine. When every machine prints it, run the readiness check or the deployment validation again. |
 | `OVERLAP` | The management subnet still overlaps the adapter on that line. Go back to Step 3 or Step 4 for that adapter. |
 | `NOTHING_TO_COMPARE` | Storage addresses aren't assigned yet. Run the deployment validation again; it compares the configuration itself. |
-| `MGMT_ADAPTER_MISMATCH` | A default route is on an adapter other than the management adapter. Follow [Storage adapter has default route configured](Troubleshoot-Network-Test-StorageAdapterReadiness.md) for the adapter named on the line, then run this check again once. |
+| `MGMT_ADAPTER_MISMATCH` | A default route is on an adapter other than the management adapter. If the check at the end of Step 2 prints `MGMT_CHANGE_NOT_DEPLOYED` and the adapter named on the line is a storage adapter, follow [Storage adapter has default route configured](Troubleshoot-Network-Test-StorageAdapterReadiness.md) for it; if it's another adapter, follow [AzureLocal_Network_Test_NetworkDefaultGatewayRequirement](Troubleshoot-Network-Test-NetworkDefaultGatewayRequirement.md). Then run this check again once. If that check prints `MGMT_CHANGE_DEPLOYED_INSTANCE`, or this line repeats, don't remove any route; contact Microsoft Support with the line. |
 | `MGMT_ADAPTER_NOT_GIVEN` | Put the management adapter's name between the quotes of `$mgmtAdapterName` at the top of the block, then run it again. |
 | `MGMT_ADAPTER_UNKNOWN` | Check the intent or the name you gave, then run the check again once; if it still prints this, contact Microsoft Support with the line. |
 | `ADDRESS_READ_ERROR` | Run the check again once in an elevated session. If it fails again, contact Microsoft Support with the message. |
