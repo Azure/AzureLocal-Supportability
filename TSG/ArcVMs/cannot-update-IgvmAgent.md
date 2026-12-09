@@ -509,15 +509,22 @@ Run this check on each machine after its restart. It changes nothing.
     $boot = $null
     $node = $null
     $repairs = $null
+    $disks = $null
     try {
         $boot = (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
         $node = Get-ClusterNode -Name $env:COMPUTERNAME -ErrorAction Stop
         $repairs = @(Get-StorageJob -ErrorAction Stop | Where-Object { "$($_.Name)" -match 'Repair|Regeneration' -and 'Completed', 'Failed' -notcontains "$($_.JobState)" })
-        $repairs += @(Get-VirtualDisk -ErrorAction Stop | Where-Object { "$($_.HealthStatus)" -ne 'Healthy' -or "$($_.OperationalStatus)" -ne 'OK' })
+        $disks = @(Get-VirtualDisk -ErrorAction Stop)
+        $repairs += @($disks | Where-Object { "$($_.HealthStatus)" -ne 'Healthy' -or "$($_.OperationalStatus)" -ne 'OK' })
         $mocNodes = @((Get-MocNode -location (Get-MocConfig -ErrorAction Stop).cloudLocation -ErrorAction Stop).name)
     } catch {
         Write-Output 'RESTART_STATE_UNKNOWN'
         Write-Output "Could not read the restart, cluster, storage, or Azure Local VM configuration state: $($_.Exception.Message)"
+        return
+    }
+    if ($disks.Count -eq 0) {
+        Write-Output 'RESTART_STATE_UNKNOWN'
+        Write-Output 'No volume was returned, so storage health could not be confirmed.'
         return
     }
     if ($null -eq $started) {
@@ -549,7 +556,7 @@ Run this check on each machine after its restart. It changes nothing.
 | `RESTART_NOT_DONE` | This machine still needs the operator action above. |
 | `RESTART_DONE_NODE_NOT_UP` | Resume the machine, then run the check once more. If it prints this again, the machine did not rejoin the cluster; see [When to contact Microsoft support](#when-to-contact-microsoft-support). |
 | `RESTART_DONE_NOT_IN_VM_CONFIG` | The machine is back and `Up`, but no new VM can be placed on it yet. Run `New-MocPhysicalNode -NodeName $env:COMPUTERNAME` on it, then this check once more. If it prints this again, [contact Microsoft support](#when-to-contact-microsoft-support). |
-| `RESTART_STATE_UNKNOWN` | The check could not read the cluster, storage, or Azure Local VM configuration state, so it cannot confirm that it is safe to continue. Do not restart the next machine. Run the check again in a few minutes, up to three times. If it still prints this, [contact Microsoft support](#when-to-contact-microsoft-support). |
+| `RESTART_STATE_UNKNOWN` | The check could not read the cluster, storage, or Azure Local VM configuration state, or no volume was returned, so it cannot confirm that it is safe to continue. Do not restart the next machine. Run the check again in a few minutes, up to three times. If it still prints this, [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `RESTART_START_TIME_MISSING` | Run Step 5 on this machine, then the operator action above for this machine, then this check, once. |
 
 ### Step 7: Run the IgvmAgent deployment action plan again
@@ -909,8 +916,8 @@ Run this on the machine where Step 8 ran, under the same account, after Step 8 p
         $failedSteps = @($igvmSteps | Where-Object { ('Error', 'Failed' -contains "$($_.Status)") -and $_.PSObject.Properties['EndTimeUtc'] -and $_.EndTimeUtc -and ((& $toUtc ([datetime]$_.EndTimeUtc)) -gt $since) })
         if ($failedSteps.Count -gt 0) { $result = 'IGVM_UPDATE_STEP_FAILED_AGAIN'; $detail = 'An IgvmAgent step failed again after the update was resumed.'; break }
         if ($igvmSteps.Count -gt 0 -and @($igvmSteps | Where-Object { "$($_.Status)" -ne 'Success' }).Count -eq 0) { $result = 'IGVM_UPDATE_STEP_PASSED'; $detail = "$($igvmSteps.Count) IgvmAgent steps passed."; break }
-        if ($states -contains 'InstallationFailed') { $result = 'SOLUTION_UPDATE_FAILED_AGAIN'; $detail = 'The update is InstallationFailed again.'; break }
-        if ($runs.Count -eq 0) { $detail = 'No run of the update has started since Step 8 resumed it.' }
+        if ($runs.Count -gt 0 -and $states -contains 'InstallationFailed') { $result = 'SOLUTION_UPDATE_FAILED_AGAIN'; $detail = 'The update is InstallationFailed again.'; break }
+        if ($runs.Count -eq 0) { $detail = "No run of the update has started since Step 8 resumed it. The update is $($states -join ', ')." }
         Start-Sleep -Seconds 60
     }
     Write-Output $result
@@ -921,7 +928,7 @@ Run this on the machine where Step 8 ran, under the same account, after Step 8 p
 | Result | What to do |
 | --- | --- |
 | `IGVM_UPDATE_STEP_PASSED` | The problem is fixed. Follow the rest of the update under **Updates**. |
-| `IGVM_UPDATE_STEP_NOT_REACHED` | The update did not reach the IgvmAgent steps within 60 minutes. Run this step again, up to two more times. If the update is still running but never reaches them, follow it under **Updates**. |
+| `IGVM_UPDATE_STEP_NOT_REACHED` | The update did not reach the IgvmAgent steps within 60 minutes. Run this step again, up to two more times. If the update is still running but never reaches them, follow it under **Updates**. If the second line still says that no run has started since Step 8 resumed it, do not run Step 8 again; [contact Microsoft support](#when-to-contact-microsoft-support). |
 | `RESUMED_UPDATE_UNKNOWN` | Nothing was checked. Run this step on the machine where Step 8 ran, under the same account. |
 | `SOLUTION_UPDATE_FAILED_AGAIN` | The update failed again, and this check did not see which step failed. Run [Step 1](#step-1-check-the-failed-update-for-this-error) and follow its result. |
 | `IGVM_UPDATE_STEP_FAILED_AGAIN` | Run [Step 1](#step-1-check-the-failed-update-for-this-error). If it prints `IGVM_UPDATE_FAILED_MATCH` again after you followed Steps 5 to 8 twice, stop and [contact Microsoft support](#when-to-contact-microsoft-support). |
