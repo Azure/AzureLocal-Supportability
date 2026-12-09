@@ -97,7 +97,7 @@ How this failure looks in each administrator tool. A `shown` row names the signa
 | Windows Failover Cluster Manager | absent | Not characterized. |
 | Windows Admin Center (standalone host) | shown | In Windows Admin Center, connect to the node that ran the check and open Events: the AzStackHciEnvironmentChecker log shows the Event ID 17201 error "Invoke-AzStackHciSBEHealthValidation failed ... The SolutionExtension module could not be validated" and the Event ID 17205 warning for the check. This comes from the data Windows Admin Center's own tool scripts return on a node, not from a view of the rendered page. |
 | Windows Admin Center in the Azure portal | absent | Not characterized. |
-| Component / tool log files (on disk) | shown | The system health check writes `HealthCheckResult.EnvironmentChecker.<timestamp>.json` to the infrastructure share's `Updates\HealthCheck\System` folder, listing `AzStackHci_SBEHealth_Test-SolutionExtensionModule_<node>` with the failure; the integrity check writes `SBEContentIntegrityErrors_<node>_<timestamp>.txt` to the SBE metadata folder (`$env:SBEInstalledMetadata`), naming the files that differ from the manifest. |
+| Component / tool log files (on disk) | shown | The system health check writes `HealthCheckResult.EnvironmentChecker.<timestamp>.json` to the infrastructure share's `Updates\HealthCheck\System` folder, listing `AzStackHci_SBEHealth_Test-SolutionExtensionModule_<node>` with the failure; the integrity check writes `SBEContentIntegrityErrors_<node>_<timestamp>.txt` next to the metadata of the SBE package it checked, naming the files that differ from the manifest. During an update that is the SBE in the update package on the infrastructure share, not the installed SBE in `$env:SBEInstalledMetadata`, so use the full path that the failure `Detail` names ("SBE content integrity check failed. See '<path>' for details."). |
 
 The two subsections below show the most common ways to confirm it: the Azure portal and the node itself.
 
@@ -239,6 +239,15 @@ wait on any other run, including a run of the same update that it didn't start, 
 nothing while any update is installing (`State` `Installing`). Keep
 `-PrepareOnly`: without it, the update installs once the checks pass.
 
+Before every run of the block, including after `SBE_UPDATE_OTHER_RUNNING` and
+`SBE_UPDATE_RERUN_NOT_FINISHED`, check the update you're fixing with
+`Get-SolutionUpdate | Format-Table DisplayName, Version, State`. This changes nothing. If that update
+shows `Ready`, don't run the block: another update's preparation cleared its preparation and the
+content its readiness check reads, so the block can't rerun it, and the only update in
+`HealthCheckFailed` may be a different one. Contact Microsoft Support with the list instead. The
+block also starts nothing when the update it saved shows `Ready`, or when the only update in
+`HealthCheckFailed` isn't the one it saved.
+
 **Changes:** starts the update's preparation and readiness checks again with `-PrepareOnly`, and
 writes the update's ID, whether the block's rerun of it is still running, the update's `State` and
 `HealthCheckDate` (UTC) from before the rerun, and whether the block saw the rerun in progress, to
@@ -279,6 +288,9 @@ and doesn't restart machines or move running VMs.
     $running = @($all | Where-Object { $inProgress -contains "$($_.State)" })
     # An installing update is never this block's rerun, so it always blocks a new one
     $installing = @($all | Where-Object { "$($_.State)" -eq 'Installing' })
+    # The update this block saved, whatever its saved status
+    $savedAny = $null
+    if ($savedId) { $savedAny = @($all | Where-Object { "$($_.ResourceId)" -eq $savedId })[0] }
     $savedUpdate = $null
     if ($savedRunning) { $savedUpdate = @($all | Where-Object { "$($_.ResourceId)" -eq $savedId })[0] }
     # This block started a rerun earlier and stopped waiting before it saw the result
@@ -287,8 +299,13 @@ and doesn't restart machines or move running VMs.
     $update = $null
     if ($recover) {
         $update = $savedUpdate
+    } elseif ($savedAny -and "$($savedAny.State)" -eq 'Ready') {
+        # Another update's preparation cleared this one's, so its readiness check can't be rerun
+        "SBE_UPDATE_PREPARATION_CLEARED: $($savedAny.DisplayName) $($savedAny.Version) shows Ready, so no rerun was started."
     } elseif ($installing.Count -gt 0 -or ($running.Count -gt 0 -and -not ($running.Count -eq 1 -and $savedRunning -and "$($running[0].ResourceId)" -eq $savedId))) {
         'SBE_UPDATE_OTHER_RUNNING: another update run is in progress, so no rerun was started.'
+    } elseif ($running.Count -eq 0 -and $candidates.Count -eq 1 -and $savedId -and "$($candidates[0].ResourceId)" -ne $savedId) {
+        "SBE_UPDATE_NOT_SAVED_UPDATE: $($candidates[0].DisplayName) $($candidates[0].Version) is in HealthCheckFailed but isn't the update this block saved, so no rerun was started."
     } elseif ($running.Count -eq 0 -and $candidates.Count -eq 0) {
         'SBE_UPDATE_NOT_FOUND: no solution update is in HealthCheckFailed, so no rerun was started.'
     } elseif ($running.Count -eq 0 -and $candidates.Count -gt 1) {
@@ -373,7 +390,8 @@ The block prints one of these:
 - `SBE_UPDATE_CHECKS_PASSED` or `SBE_UPDATE_CHECKS_FAILED`: your rerun finished. Go to step 4 to see
   whether the module check passed. `SBE_UPDATE_CHECKS_FAILED` can come from a different check, so
   step 4, not this result, tells you about the module.
-- `SBE_UPDATE_RERUN_NOT_FINISHED`: the readiness checks are still running. Run the block again. While
+- `SBE_UPDATE_RERUN_NOT_FINISHED`: the readiness checks are still running. Check the update you're
+  fixing as described above the block, then run the block again. While
   your rerun is still running, the block waits for it; once it has finished, the block prints its
   result without starting another run.
 - `SBE_UPDATE_RERUN_NOT_STARTED`: the rerun didn't start, and the text after the marker says what
@@ -391,8 +409,12 @@ The block prints one of these:
 - `SBE_UPDATE_OTHER_RUNNING`: an update run that this block didn't start is in progress, for example
   a preparation started from the Azure portal, of this update or another one, or an update in
   `Installing`. The block started
-  nothing and lists the solution updates and their `State`. Wait for that run to finish, then run
-  both step 3 blocks again.
+  nothing and lists the solution updates and their `State`. Wait for that run to finish, check the
+  update you're fixing as described above the block, then run both step 3 blocks again.
+- `SBE_UPDATE_PREPARATION_CLEARED` or `SBE_UPDATE_NOT_SAVED_UPDATE`: the update this block saved shows
+  `Ready`, or the only update in `HealthCheckFailed` isn't the one it saved, so a rerun wouldn't
+  check the update you're fixing. The block started nothing and lists the solution updates and their
+  `State`. Don't start a rerun by hand; contact Microsoft Support with the list.
 - `SBE_UPDATE_NOT_FOUND` or `SBE_UPDATE_MORE_THAN_ONE`: the block started nothing and lists the
   solution updates and their `State`. The rerun needs exactly one update in `HealthCheckFailed`, or
   the update this block started before. Don't start a rerun by hand; contact Microsoft Support with
