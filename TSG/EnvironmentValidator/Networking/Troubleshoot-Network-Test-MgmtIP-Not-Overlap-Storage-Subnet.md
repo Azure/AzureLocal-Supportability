@@ -91,24 +91,68 @@ Management IP 10.71.1.10 on subnet 10.71.1.0/24 overlaps with storage subnet(s):
 
 ##### Step 1: Identify Current Network Configuration
 
-On the affected machine, run the following check in an elevated PowerShell session. It finds the management adapter (the only adapter that holds the default route; it stops if more than one does) and compares the address range of each of its IPv4 subnets with the subnet of every other adapter, so a larger management subnet that contains a storage subnet (for example a /16 management subnet that contains one of the 10.71.x.0/24 storage subnets) is reported too, as the validator does. Two storage adapters that share a subnet are not reported. The first line of the output is the result:
+On the affected machine, run the following check in an elevated PowerShell session. It takes the management adapter from the Network ATC management intent: the intent's `vManagement(<intent name>)` adapter, or else the one adapter of the intent that has an IPv4 address. On a machine that has no management intent yet (before deployment), put the management adapter's name between the quotes of `$mgmtAdapterName` at the top of the block. The check then confirms that the default route is on that adapter and on no other, and compares the address range of each of its IPv4 subnets with the subnet of every other adapter, so a larger management subnet that contains a storage subnet (for example a /16 management subnet that contains one of the 10.71.x.0/24 storage subnets) is reported too, as the validator does. Two storage adapters that share a subnet are not reported. The first line of the output is the result:
 
 ```powershell
 & {
-    # Compares the management adapter's IPv4 networks with every other adapter's networks.
-    # The management adapter is the one that holds the default route (0.0.0.0/0); it stops if more than one does.
+    # Only on a machine without a Network ATC management intent (before deployment): put the management adapter's name between the quotes
+    $mgmtAdapterName = ''
+    # Compares the management adapter's IPv4 networks with every other adapter's networks
     $readError = $null
     try {
         $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
             Where-Object { $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -ne '127.0.0.1' })
-        $mgmtAliases = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
-            Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' } |
-            ForEach-Object { $_.InterfaceAlias } | Sort-Object -Unique)
+        $routes = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' })
+        $adapterNames = @(Get-NetAdapter -ErrorAction Stop | ForEach-Object { $_.Name })
     } catch {
         $readError = $_.Exception.Message
     }
     if ($readError) {
         "ADDRESS_READ_ERROR: $readError"
+        return
+    }
+    $addressAliases = @($addresses | ForEach-Object { $_.InterfaceAlias } | Sort-Object -Unique)
+    # Find the management adapter: from the Network ATC management intent, else from the name at the top of this block
+    $intentNote = ''
+    $intents = @()
+    if (Get-Command -Name Get-NetIntent -ErrorAction SilentlyContinue) {
+        try {
+            $intents = @(Get-NetIntent -ErrorAction Stop | Where-Object { $_.IsManagementIntentSet })
+        } catch {
+            $intentNote = " (Get-NetIntent failed: $($_.Exception.Message))"
+        }
+    }
+    $alias = $null
+    if ($intents.Count -gt 0) {
+        $intentName = [string]$intents[0].IntentName
+        $source = "management intent $intentName"
+        $vnic = "vManagement($intentName)"
+        if ($adapterNames -contains $vnic) {
+            $alias = $vnic
+        } else {
+            $withAddress = @(@($intents[0].NetAdapterNamesAsList) | Where-Object { $addressAliases -contains $_ })
+            if ($withAddress.Count -eq 1) { $alias = $withAddress[0] }
+        }
+        if (-not $alias) {
+            "MGMT_ADAPTER_UNKNOWN: management intent $intentName has no adapter $vnic, and not exactly one of its adapters ($(@($intents[0].NetAdapterNamesAsList) -join ', ')) has an IPv4 address"
+            return
+        }
+    } elseif ($mgmtAdapterName) {
+        $source = 'the name at the top of this block'
+        if ($adapterNames -notcontains $mgmtAdapterName) {
+            "MGMT_ADAPTER_UNKNOWN: there is no adapter named $mgmtAdapterName"
+            return
+        }
+        $alias = $mgmtAdapterName
+    } else {
+        "MGMT_ADAPTER_NOT_GIVEN: no Network ATC management intent was found$intentNote; put the management adapter's name in `$mgmtAdapterName at the top of this block"
+        return
+    }
+    # Cross-check: the default route belongs on the management adapter and on no other adapter
+    $elsewhere = @($routes | ForEach-Object { $_.InterfaceAlias } | Where-Object { $_ -ne $alias } | Sort-Object -Unique)
+    if ($elsewhere.Count -gt 0) {
+        "MGMT_ADAPTER_MISMATCH: the management adapter is $alias (from $source), but a default route is on $($elsewhere -join ', ')"
         return
     }
     $networks = @($addresses | ForEach-Object {
@@ -118,7 +162,7 @@ On the affected machine, run the following check in an elevated PowerShell sessi
         $network = [uint32]($address -band $mask)
         [PSCustomObject]@{
             Adapter    = $_.InterfaceAlias
-            Management = ($mgmtAliases -contains $_.InterfaceAlias)
+            Management = ($_.InterfaceAlias -eq $alias)
             Subnet     = ('{0}.{1}.{2}.{3}/{4}' -f (($network -shr 24) -band 255), (($network -shr 16) -band 255), (($network -shr 8) -band 255), ($network -band 255), $_.PrefixLength)
             Network    = $network
             Mask       = $mask
@@ -126,10 +170,8 @@ On the affected machine, run the following check in an elevated PowerShell sessi
     } | Sort-Object Adapter, Subnet -Unique)
     $mgmt = @($networks | Where-Object { $_.Management })
     $others = @($networks | Where-Object { -not $_.Management })
-    if ($mgmtAliases.Count -gt 1) {
-        "MGMT_ADAPTER_AMBIGUOUS: more than one adapter holds a default route: $($mgmtAliases -join ', ')"
-    } elseif ($mgmt.Count -eq 0) {
-        'MGMT_ADAPTER_UNKNOWN: no adapter with an IPv4 address holds a default route, so the management adapter is unknown'
+    if ($mgmt.Count -eq 0) {
+        "MGMT_ADAPTER_UNKNOWN: the management adapter $alias (from $source) has no IPv4 address"
     } elseif ($others.Count -eq 0) {
         'NOTHING_TO_COMPARE: only the management adapter has an IPv4 address; storage addresses are not assigned yet'
     } else {
@@ -152,8 +194,9 @@ On the affected machine, run the following check in an elevated PowerShell sessi
 | `OVERLAP` | The management subnet overlaps the subnet of the adapter named on that line. There is one line per overlapping pair. | Fix it with Option A (Step 3) or Option B (Step 4). |
 | `NO_OVERLAP` | The management subnet doesn't overlap any other adapter's subnet on this machine. | Nothing to fix on this machine. Run the check on every machine of the instance. |
 | `NOTHING_TO_COMPARE` | Only the management adapter has an IPv4 address, so there is nothing to compare. This is normal before deployment assigns the storage addresses. | Compare the management subnet with the storage subnets in your deployment configuration (Step 2), then run the deployment validation again. |
-| `MGMT_ADAPTER_AMBIGUOUS` | More than one adapter holds a default route, so the check can't tell which one is the management adapter and compares nothing. A storage adapter shouldn't have a default route. | Follow [Storage adapter has default route configured](Troubleshoot-Network-Test-StorageAdapterReadiness.md) for the storage adapter, then run this check again once. |
-| `MGMT_ADAPTER_UNKNOWN` | No adapter holds a default route, so the check can't tell which adapter is the management adapter. The table lists every adapter it found. | Find the adapter that carries the management IP address in the table and compare its subnet with the others by hand. |
+| `MGMT_ADAPTER_MISMATCH` | A default route is on an adapter other than the management adapter (the line names both), so the check compares nothing. A storage adapter shouldn't have a default route. | Follow [Storage adapter has default route configured](Troubleshoot-Network-Test-StorageAdapterReadiness.md) for the adapter named on the line, then run this check again once. |
+| `MGMT_ADAPTER_NOT_GIVEN` | The machine has no Network ATC management intent, so the check doesn't know which adapter is the management adapter. | Put the management adapter's name between the quotes of `$mgmtAdapterName` at the top of the block, then run it again. `Get-NetAdapter` lists the adapter names. |
+| `MGMT_ADAPTER_UNKNOWN` | The management intent or the name you gave doesn't lead to one adapter with an IPv4 address; the line says why. | Check the intent (`Get-NetIntent`) or the name you gave, then run the check again once. If it still prints this, contact Microsoft Support with the line. |
 | `ADDRESS_READ_ERROR` | The check couldn't read the addresses or routes, so it checked nothing. The line gives the reason. | Run it again once in an elevated PowerShell session on the machine. If it fails again, contact Microsoft Support with the message. |
 
 Example output showing the problem:
@@ -182,23 +225,64 @@ Check your deployment configuration and network plan:
 
 Move the management network to a different subnet.
 
-Before you change anything, save the management adapter's current settings so you can put them back. The block saves only this machine's own static address(es) on the adapter: it skips any address that a cluster `IP Address` resource owns (it asks the cluster when the cluster service is running) and any address marked `SkipAsSource`, so cluster and service addresses that move between machines are never saved or put back. Run this block on the machine, in an elevated PowerShell session, as the same user who will run the rollback.
+Before you change anything, save the management adapter's current settings so you can put them back. The block finds the management adapter the same way as Step 1 (set `$mgmtAdapterName` at its top too if the machine has no management intent), and the checks and the rollback below use the adapter it saved. It saves only this machine's own static address(es) on the adapter: it skips any address that a cluster `IP Address` resource owns (it asks the cluster when the cluster service is running) and any address marked `SkipAsSource`, so cluster and service addresses that move between machines are never saved or put back. Run this block on the machine, in an elevated PowerShell session, as the same user who will run the rollback.
 
 **Changes:** Writes one file, `MgmtIpOriginalSettings.json`, to your local application data folder. It changes no network setting.
 
 ```powershell
 & {
+    # Only on a machine without a Network ATC management intent (before deployment): put the management adapter's name between the quotes
+    $mgmtAdapterName = ''
     # Saves this machine's own static management address(es), default routes and DNS servers before Option A
     $savePath = Join-Path $env:LOCALAPPDATA 'MgmtIpOriginalSettings.json'
     try {
         $routes = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
             Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' })
-        $aliases = @($routes | ForEach-Object { $_.InterfaceAlias } | Sort-Object -Unique)
-        if ($aliases.Count -ne 1) {
-            "MGMT_ADAPTER_AMBIGUOUS: expected one adapter with a default route, found $($aliases.Count): $($aliases -join ', ')"
+        $allAddresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop)
+        $addressAliases = @($allAddresses | Where-Object { $_.IPAddress -notlike '169.254.*' } | ForEach-Object { $_.InterfaceAlias } | Sort-Object -Unique)
+        $adapterNames = @(Get-NetAdapter -ErrorAction Stop | ForEach-Object { $_.Name })
+        # Find the management adapter: from the Network ATC management intent, else from the name at the top of this block
+        $intentNote = ''
+        $intents = @()
+        if (Get-Command -Name Get-NetIntent -ErrorAction SilentlyContinue) {
+            try {
+                $intents = @(Get-NetIntent -ErrorAction Stop | Where-Object { $_.IsManagementIntentSet })
+            } catch {
+                $intentNote = " (Get-NetIntent failed: $($_.Exception.Message))"
+            }
+        }
+        $alias = $null
+        if ($intents.Count -gt 0) {
+            $intentName = [string]$intents[0].IntentName
+            $source = "management intent $intentName"
+            $vnic = "vManagement($intentName)"
+            if ($adapterNames -contains $vnic) {
+                $alias = $vnic
+            } else {
+                $withAddress = @(@($intents[0].NetAdapterNamesAsList) | Where-Object { $addressAliases -contains $_ })
+                if ($withAddress.Count -eq 1) { $alias = $withAddress[0] }
+            }
+            if (-not $alias) {
+                "MGMT_ADAPTER_UNKNOWN: management intent $intentName has no adapter $vnic, and not exactly one of its adapters ($(@($intents[0].NetAdapterNamesAsList) -join ', ')) has an IPv4 address"
+                return
+            }
+        } elseif ($mgmtAdapterName) {
+            $source = 'the name at the top of this block'
+            if ($adapterNames -notcontains $mgmtAdapterName) {
+                "MGMT_ADAPTER_UNKNOWN: there is no adapter named $mgmtAdapterName"
+                return
+            }
+            $alias = $mgmtAdapterName
+        } else {
+            "MGMT_ADAPTER_NOT_GIVEN: no Network ATC management intent was found$intentNote; put the management adapter's name in `$mgmtAdapterName at the top of this block"
             return
         }
-        $alias = $aliases[0]
+        # Cross-check: the default route belongs on the management adapter and on no other adapter
+        $elsewhere = @($routes | ForEach-Object { $_.InterfaceAlias } | Where-Object { $_ -ne $alias } | Sort-Object -Unique)
+        if ($elsewhere.Count -gt 0) {
+            "MGMT_ADAPTER_MISMATCH: the management adapter is $alias (from $source), but a default route is on $($elsewhere -join ', ')"
+            return
+        }
         # Addresses owned by cluster IP Address resources belong to the cluster, not to this machine
         $clusterIPs = @()
         $clusterService = @(Get-CimInstance -ClassName Win32_Service -Filter "Name='ClusSvc'" -ErrorAction Stop)
@@ -207,7 +291,7 @@ Before you change anything, save the management adapter's current settings so yo
                 Get-ClusterParameter -Name Address -ErrorAction Stop | ForEach-Object { [string]$_.Value })
         }
         # Only static addresses that this machine uses as a source address and that no cluster resource owns
-        $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
+        $addresses = @($allAddresses |
             Where-Object { $_.InterfaceAlias -eq $alias -and "$($_.PrefixOrigin)" -eq 'Manual' -and -not $_.SkipAsSource -and $clusterIPs -notcontains $_.IPAddress } |
             ForEach-Object { [PSCustomObject]@{ IPAddress = $_.IPAddress; PrefixLength = [int]$_.PrefixLength } })
         if ($addresses.Count -eq 0) {
@@ -229,7 +313,7 @@ Before you change anything, save the management adapter's current settings so yo
         "SETTINGS_SAVE_FAILED: $($_.Exception.Message)"
         return
     }
-    "SETTINGS_SAVED: $savePath"
+    "SETTINGS_SAVED: $savePath (management adapter $alias, from $source)"
     $settings | Format-List Adapter,
         @{ n = 'Addresses'; e = { ($_.Addresses | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" }) -join ', ' } },
         @{ n = 'DefaultGateways'; e = { ($_.DefaultRoutes | ForEach-Object { $_.NextHop }) -join ', ' } },
@@ -241,7 +325,7 @@ Before you change anything, save the management adapter's current settings so yo
 |---|---|
 | `SETTINGS_SAVED` | The machine's own addresses on the adapter, its default gateways and DNS servers are listed below the line. Check that the listed address is the one you're changing, then continue with the change. |
 | `NODE_ADDRESS_NOT_FOUND` | The adapter has no static address of its own (for example, it gets its address from DHCP). This procedure changes a static address only; don't continue with it. |
-| `MGMT_ADAPTER_AMBIGUOUS` | More than one adapter holds a default route, so the management adapter isn't certain. Don't change anything yet; see the `MGMT_ADAPTER_AMBIGUOUS` row of the Step 1 table first. |
+| `MGMT_ADAPTER_MISMATCH`, `MGMT_ADAPTER_NOT_GIVEN` or `MGMT_ADAPTER_UNKNOWN` | The management adapter isn't confirmed, so nothing was saved. Don't change anything yet; do what the row for that result in the Step 1 table says, then run this block again. |
 | `SETTINGS_SAVE_FAILED` | Nothing was saved, for example because the cluster service is running but its resources couldn't be read. Fix the reason on that line (for example, open an elevated session) and run the block again once. Don't make the change without saved settings. |
 
 **Changes:** Removes the current management IP address and default route from the management adapter, adds the new address and default gateway, and sets the DNS servers on that adapter. It doesn't change the storage adapters.
@@ -249,7 +333,7 @@ Before you change anything, save the management adapter's current settings so yo
 **Plan for:** The machine loses management connectivity from the moment the old address is removed until the new one is set, and every remote session to the old address ends. On a deployed instance, also plan the follow-up changes in the **Important** list below.
 
 **Operator action.** Only after the block above printed `SETTINGS_SAVED`, make this change from the machine's local console or its BMC remote console, not from a Remote Desktop or remote PowerShell session to the management address, because removing the address ends that session.
-Change one machine at a time, in an elevated PowerShell window, with your values in place of each `<...>`; the management adapter is the one marked `True` in the `Management` column of the Step 1 table.
+Change one machine at a time, in an elevated PowerShell window, with your values in place of each `<...>`; the management adapter is the one the save block printed.
 First remove the default route from the management adapter with `Remove-NetRoute -InterfaceAlias '<management adapter name>' -DestinationPrefix '0.0.0.0/0' -Confirm:$false`,
 then remove the current address with `Remove-NetIPAddress -InterfaceAlias '<management adapter name>' -IPAddress '<current management IP address>' -Confirm:$false`,
 add the new address and default gateway with `New-NetIPAddress -InterfaceAlias '<management adapter name>' -IPAddress '<new management IP address>' -PrefixLength '<prefix length>' -DefaultGateway '<new default gateway>'`,
@@ -259,7 +343,10 @@ Done when the check below prints `MGMT_CONNECTIVITY_OK`, the DNS check after it 
 ```powershell
 & {
     # Checks the management adapter after the change: one default route, DNS servers set, and a gateway that answers
+    $savePath = Join-Path $env:LOCALAPPDATA 'MgmtIpOriginalSettings.json'
     try {
+        # The management adapter is the one the save block confirmed
+        $alias = [string](Get-Content -LiteralPath $savePath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).Adapter
         $routes = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
             Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' })
         $dnsEntries = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Stop)
@@ -268,11 +355,10 @@ Done when the check below prints `MGMT_CONNECTIVITY_OK`, the DNS check after it 
         return
     }
     $aliases = @($routes | ForEach-Object { $_.InterfaceAlias } | Sort-Object -Unique)
-    if ($aliases.Count -ne 1) {
-        "MGMT_CONNECTIVITY_FAILED: expected one adapter with a default route, found $($aliases.Count): $($aliases -join ', ')"
+    if ($aliases.Count -ne 1 -or $aliases[0] -ne $alias) {
+        "MGMT_CONNECTIVITY_FAILED: the default route should be only on $alias, but it is on: $($aliases -join ', ')"
         return
     }
-    $alias = $aliases[0]
     $gateways = @($routes | ForEach-Object { $_.NextHop } | Sort-Object -Unique)
     $servers = @($dnsEntries | Where-Object { $_.InterfaceAlias -eq $alias } | ForEach-Object { $_.ServerAddresses })
     if ($servers.Count -eq 0) {
@@ -292,31 +378,27 @@ Done when the check below prints `MGMT_CONNECTIVITY_OK`, the DNS check after it 
 |---|---|
 | `MGMT_CONNECTIVITY_OK` | The new address has one default route, DNS servers are set, and the gateway answers. Run the DNS check below. |
 | `MGMT_GATEWAY_NO_REPLY` | The gateway didn't answer ping. If your gateway is known to ignore ping, run the DNS check below and confirm the remote session works; otherwise check the gateway and prefix you entered, or roll back. |
-| `MGMT_CONNECTIVITY_FAILED` | The adapter has no single default route or no DNS servers. Check the values you entered, or roll back. |
-| `MGMT_CHECK_READ_ERROR` | The settings couldn't be read, so nothing was checked. Run the check again once in an elevated session. If it fails again, roll back. |
+| `MGMT_CONNECTIVITY_FAILED` | The default route isn't only on the management adapter, or the adapter has no DNS servers. Check the values you entered, or roll back. |
+| `MGMT_CHECK_READ_ERROR` | The settings, or the file the save block wrote, couldn't be read, so nothing was checked. Run the check again once in an elevated session. If it fails again, roll back. |
 
 Then ask each of the management adapter's DNS servers directly for the machine's domain. This doesn't use the DNS cache, the hosts file, or another adapter's DNS servers, so a server that can't answer is reported even when the machine could still resolve the name some other way:
 
 ```powershell
 & {
     # Asks each DNS server of the management adapter directly for the machine's domain, bypassing the cache and the hosts file
+    $savePath = Join-Path $env:LOCALAPPDATA 'MgmtIpOriginalSettings.json'
     try {
-        $routes = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
-            Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' })
+        # The management adapter is the one the save block confirmed
+        $alias = [string](Get-Content -LiteralPath $savePath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).Adapter
         $dnsEntries = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Stop)
         $computer = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
     } catch {
         "MGMT_DNS_CHECK_READ_ERROR: $($_.Exception.Message)"
         return
     }
-    $aliases = @($routes | ForEach-Object { $_.InterfaceAlias } | Sort-Object -Unique)
-    if ($aliases.Count -ne 1) {
-        "MGMT_DNS_CHECK_READ_ERROR: expected one adapter with a default route, found $($aliases.Count)"
-        return
-    }
-    $servers = @($dnsEntries | Where-Object { $_.InterfaceAlias -eq $aliases[0] } | ForEach-Object { $_.ServerAddresses })
+    $servers = @($dnsEntries | Where-Object { $_.InterfaceAlias -eq $alias } | ForEach-Object { $_.ServerAddresses })
     if ($servers.Count -eq 0) {
-        "MGMT_DNS_FAILED: $($aliases[0]) has no DNS servers"
+        "MGMT_DNS_FAILED: $alias has no DNS servers"
         return
     }
     if (-not $computer.PartOfDomain) {
@@ -518,20 +600,64 @@ After making changes, run the same check as in Step 1 on every machine you chang
 
 ```powershell
 & {
-    # Compares the management adapter's IPv4 networks with every other adapter's networks.
-    # The management adapter is the one that holds the default route (0.0.0.0/0); it stops if more than one does.
+    # Only on a machine without a Network ATC management intent (before deployment): put the management adapter's name between the quotes
+    $mgmtAdapterName = ''
+    # Compares the management adapter's IPv4 networks with every other adapter's networks
     $readError = $null
     try {
         $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
             Where-Object { $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -ne '127.0.0.1' })
-        $mgmtAliases = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
-            Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' } |
-            ForEach-Object { $_.InterfaceAlias } | Sort-Object -Unique)
+        $routes = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' })
+        $adapterNames = @(Get-NetAdapter -ErrorAction Stop | ForEach-Object { $_.Name })
     } catch {
         $readError = $_.Exception.Message
     }
     if ($readError) {
         "ADDRESS_READ_ERROR: $readError"
+        return
+    }
+    $addressAliases = @($addresses | ForEach-Object { $_.InterfaceAlias } | Sort-Object -Unique)
+    # Find the management adapter: from the Network ATC management intent, else from the name at the top of this block
+    $intentNote = ''
+    $intents = @()
+    if (Get-Command -Name Get-NetIntent -ErrorAction SilentlyContinue) {
+        try {
+            $intents = @(Get-NetIntent -ErrorAction Stop | Where-Object { $_.IsManagementIntentSet })
+        } catch {
+            $intentNote = " (Get-NetIntent failed: $($_.Exception.Message))"
+        }
+    }
+    $alias = $null
+    if ($intents.Count -gt 0) {
+        $intentName = [string]$intents[0].IntentName
+        $source = "management intent $intentName"
+        $vnic = "vManagement($intentName)"
+        if ($adapterNames -contains $vnic) {
+            $alias = $vnic
+        } else {
+            $withAddress = @(@($intents[0].NetAdapterNamesAsList) | Where-Object { $addressAliases -contains $_ })
+            if ($withAddress.Count -eq 1) { $alias = $withAddress[0] }
+        }
+        if (-not $alias) {
+            "MGMT_ADAPTER_UNKNOWN: management intent $intentName has no adapter $vnic, and not exactly one of its adapters ($(@($intents[0].NetAdapterNamesAsList) -join ', ')) has an IPv4 address"
+            return
+        }
+    } elseif ($mgmtAdapterName) {
+        $source = 'the name at the top of this block'
+        if ($adapterNames -notcontains $mgmtAdapterName) {
+            "MGMT_ADAPTER_UNKNOWN: there is no adapter named $mgmtAdapterName"
+            return
+        }
+        $alias = $mgmtAdapterName
+    } else {
+        "MGMT_ADAPTER_NOT_GIVEN: no Network ATC management intent was found$intentNote; put the management adapter's name in `$mgmtAdapterName at the top of this block"
+        return
+    }
+    # Cross-check: the default route belongs on the management adapter and on no other adapter
+    $elsewhere = @($routes | ForEach-Object { $_.InterfaceAlias } | Where-Object { $_ -ne $alias } | Sort-Object -Unique)
+    if ($elsewhere.Count -gt 0) {
+        "MGMT_ADAPTER_MISMATCH: the management adapter is $alias (from $source), but a default route is on $($elsewhere -join ', ')"
         return
     }
     $networks = @($addresses | ForEach-Object {
@@ -541,7 +667,7 @@ After making changes, run the same check as in Step 1 on every machine you chang
         $network = [uint32]($address -band $mask)
         [PSCustomObject]@{
             Adapter    = $_.InterfaceAlias
-            Management = ($mgmtAliases -contains $_.InterfaceAlias)
+            Management = ($_.InterfaceAlias -eq $alias)
             Subnet     = ('{0}.{1}.{2}.{3}/{4}' -f (($network -shr 24) -band 255), (($network -shr 16) -band 255), (($network -shr 8) -band 255), ($network -band 255), $_.PrefixLength)
             Network    = $network
             Mask       = $mask
@@ -549,10 +675,8 @@ After making changes, run the same check as in Step 1 on every machine you chang
     } | Sort-Object Adapter, Subnet -Unique)
     $mgmt = @($networks | Where-Object { $_.Management })
     $others = @($networks | Where-Object { -not $_.Management })
-    if ($mgmtAliases.Count -gt 1) {
-        "MGMT_ADAPTER_AMBIGUOUS: more than one adapter holds a default route: $($mgmtAliases -join ', ')"
-    } elseif ($mgmt.Count -eq 0) {
-        'MGMT_ADAPTER_UNKNOWN: no adapter with an IPv4 address holds a default route, so the management adapter is unknown'
+    if ($mgmt.Count -eq 0) {
+        "MGMT_ADAPTER_UNKNOWN: the management adapter $alias (from $source) has no IPv4 address"
     } elseif ($others.Count -eq 0) {
         'NOTHING_TO_COMPARE: only the management adapter has an IPv4 address; storage addresses are not assigned yet'
     } else {
@@ -575,8 +699,9 @@ After making changes, run the same check as in Step 1 on every machine you chang
 | `NO_OVERLAP` | The fix worked on this machine. When every machine prints it, run the readiness check or the deployment validation again. |
 | `OVERLAP` | The management subnet still overlaps the adapter on that line. Go back to Step 3 or Step 4 for that adapter. |
 | `NOTHING_TO_COMPARE` | Storage addresses aren't assigned yet. Run the deployment validation again; it compares the configuration itself. |
-| `MGMT_ADAPTER_AMBIGUOUS` | More than one adapter holds a default route. Follow [Storage adapter has default route configured](Troubleshoot-Network-Test-StorageAdapterReadiness.md) for the storage adapter, then run this check again once. |
-| `MGMT_ADAPTER_UNKNOWN` | Compare the management adapter's subnet with the others in the table by hand. |
+| `MGMT_ADAPTER_MISMATCH` | A default route is on an adapter other than the management adapter. Follow [Storage adapter has default route configured](Troubleshoot-Network-Test-StorageAdapterReadiness.md) for the adapter named on the line, then run this check again once. |
+| `MGMT_ADAPTER_NOT_GIVEN` | Put the management adapter's name between the quotes of `$mgmtAdapterName` at the top of the block, then run it again. |
+| `MGMT_ADAPTER_UNKNOWN` | Check the intent or the name you gave, then run the check again once; if it still prints this, contact Microsoft Support with the line. |
 | `ADDRESS_READ_ERROR` | Run the check again once in an elevated session. If it fails again, contact Microsoft Support with the message. |
 
 ---
