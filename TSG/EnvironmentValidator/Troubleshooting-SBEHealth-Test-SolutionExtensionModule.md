@@ -225,19 +225,23 @@ Re-run SBE health validation once. Start only one rerun, so step 4 can tie the r
 **During an update:** re-run the update's readiness check with the block below. Run it on the same
 node and in the same account each time. It finds the solution update whose readiness check failed
 (`State` `HealthCheckFailed`) and starts only when there is exactly one. It runs
-`Start-SolutionUpdate -PrepareOnly` for that update, saves the update's ID, and then checks its
-`State` every 30 seconds, for up to 120 minutes, until the readiness checks finish. If PowerShell
+`Start-SolutionUpdate -PrepareOnly` for that update, saves the update's ID with its `State` and
+`HealthCheckDate` from before the rerun, and then checks its `State` every 30 seconds, for up to 120 minutes, until the readiness checks finish. If PowerShell
 asks you to confirm, enter `Y`. When you run the block again, it can also rerun the update it saved
 from `ReadyToInstall`, `DownloadFailed`, or `PreparationFailed`. If the block started a rerun of
 that update and hasn't yet seen it finish, and the update is still running (`State` `Downloading`,
-`Preparing`, or `HealthChecking`), the block waits for it instead of starting another run; if that
-rerun has finished since, the block prints its result without starting another run. It doesn't
+`Preparing`, or `HealthChecking`), the block waits for it instead of starting another run. If the
+update has left those states, the block prints the rerun's result without starting another run, but
+only when it shows the rerun ran: a `HealthCheckDate` later than the saved one, a `State` other than
+the saved one, or the rerun seen in progress. Otherwise the update may still show its state from
+before the rerun, so the block waits for the rerun, for up to 120 minutes. It doesn't
 wait on any other run, including a run of the same update that it didn't start, and it starts
 nothing while any update is installing (`State` `Installing`). Keep
 `-PrepareOnly`: without it, the update installs once the checks pass.
 
 **Changes:** starts the update's preparation and readiness checks again with `-PrepareOnly`, and
-writes the update's ID, and whether the block's rerun of it is still running, to
+writes the update's ID, whether the block's rerun of it is still running, the update's `State` and
+`HealthCheckDate` (UTC) from before the rerun, and whether the block saw the rerun in progress, to
 `sbe-rerun-update.txt` next to `sbe-rerun-start.txt` in `$env:LOCALAPPDATA`. It installs nothing
 and doesn't restart machines or move running VMs.
 
@@ -247,8 +251,29 @@ and doesn't restart machines or move running VMs.
     $saved = @()
     if (Test-Path -LiteralPath $idFile) { $saved = @(Get-Content -LiteralPath $idFile -ErrorAction SilentlyContinue) }
     $savedId = "$($saved | Select-Object -First 1)".Trim()
-    # The second line is 'running' only between a successful start of this block's rerun and its result
+    # Line 2 is 'running' only between a successful start of this block's rerun and its result.
+    # Lines 3 and 4 hold the update's HealthCheckDate (UTC) and State from before that start,
+    # and line 5 is 'seen' once the block has seen the rerun in progress.
     $savedRunning = $saved.Count -gt 1 -and "$($saved[1])".Trim() -eq 'running'
+    $hasBaseline = $saved.Count -gt 3
+    $savedBefore = ''
+    $savedInitial = ''
+    if ($hasBaseline) { $savedBefore = "$($saved[2])".Trim(); $savedInitial = "$($saved[3])".Trim() }
+    $savedSeen = $saved.Count -gt 4 -and "$($saved[4])".Trim() -eq 'seen'
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $stamp = { param($d) if ($d -is [datetime]) { $d.ToUniversalTime().ToString('o', $culture) } elseif ($d) { "$d".Trim() } else { '' } }
+    # True when the update's health check date is later than the one from before the rerun
+    $isNewer = {
+        param($d, $base)
+        $now = & $stamp $d
+        if (-not $now) { return $false }
+        if (-not $base) { return $true }
+        $a = [datetime]::MinValue
+        $b = [datetime]::MinValue
+        $style = [Globalization.DateTimeStyles]::RoundtripKind
+        if ([datetime]::TryParse($now, $culture, $style, [ref]$a) -and [datetime]::TryParse($base, $culture, $style, [ref]$b)) { return $a.ToUniversalTime() -gt $b.ToUniversalTime() }
+        $now -ne $base
+    }
     $inProgress = 'Downloading', 'Preparing', 'HealthChecking'
     $all = @(Get-SolutionUpdate)
     $running = @($all | Where-Object { $inProgress -contains "$($_.State)" })
@@ -256,31 +281,37 @@ and doesn't restart machines or move running VMs.
     $installing = @($all | Where-Object { "$($_.State)" -eq 'Installing' })
     $savedUpdate = $null
     if ($savedRunning) { $savedUpdate = @($all | Where-Object { "$($_.ResourceId)" -eq $savedId })[0] }
-    $savedState = "$($savedUpdate.State)"
-    if ($savedUpdate -and @('ReadyToInstall', 'HealthCheckFailed', 'DownloadFailed', 'PreparationFailed') -contains $savedState) {
-        # This block's earlier rerun finished after the block stopped waiting for it
-        Set-Content -LiteralPath $idFile -Value @($savedId, 'done') -Encoding ASCII -ErrorAction SilentlyContinue
-        $name = "$($savedUpdate.DisplayName) $($savedUpdate.Version)"
-        if ($savedState -eq 'ReadyToInstall') { "SBE_UPDATE_CHECKS_PASSED: the readiness checks for $name passed." }
-        elseif ($savedState -eq 'HealthCheckFailed') { "SBE_UPDATE_CHECKS_FAILED: the readiness checks for $name finished and failed." }
-        else { "SBE_UPDATE_PREPARATION_FAILED: $name shows $savedState, so the readiness checks didn't run." }
-        return
-    }
+    # This block started a rerun earlier and stopped waiting before it saw the result
+    $recover = $null -ne $savedUpdate -and @('ReadyToInstall', 'HealthCheckFailed', 'DownloadFailed', 'PreparationFailed') -contains "$($savedUpdate.State)"
     $candidates = @($all | Where-Object { "$($_.State)" -eq 'HealthCheckFailed' -or ($savedId -and "$($_.ResourceId)" -eq $savedId -and @('ReadyToInstall', 'DownloadFailed', 'PreparationFailed') -contains "$($_.State)") })
-    if ($installing.Count -gt 0 -or ($running.Count -gt 0 -and -not ($running.Count -eq 1 -and $savedRunning -and "$($running[0].ResourceId)" -eq $savedId))) {
+    $update = $null
+    if ($recover) {
+        $update = $savedUpdate
+    } elseif ($installing.Count -gt 0 -or ($running.Count -gt 0 -and -not ($running.Count -eq 1 -and $savedRunning -and "$($running[0].ResourceId)" -eq $savedId))) {
         'SBE_UPDATE_OTHER_RUNNING: another update run is in progress, so no rerun was started.'
     } elseif ($running.Count -eq 0 -and $candidates.Count -eq 0) {
         'SBE_UPDATE_NOT_FOUND: no solution update is in HealthCheckFailed, so no rerun was started.'
     } elseif ($running.Count -eq 0 -and $candidates.Count -gt 1) {
         "SBE_UPDATE_MORE_THAN_ONE: $($candidates.Count) solution updates can be rerun, so no rerun was started."
+    } elseif ($running.Count -eq 1) {
+        $update = $running[0]
     } else {
-        if ($running.Count -eq 1) { $update = $running[0] } else { $update = $candidates[0] }
+        $update = $candidates[0]
+    }
+    if ($null -ne $update) {
         $id = "$($update.ResourceId)"
         $name = "$($update.DisplayName) $($update.Version)"
-        $before = "$($update.HealthCheckDate)"
-        $initial = "$($update.State)"
-        $sawRun = $inProgress -contains $initial
-        if (-not $sawRun) {
+        if ($savedRunning -and $id -eq $savedId -and $hasBaseline) {
+            $before = $savedBefore
+            $initial = $savedInitial
+            $sawRun = $savedSeen -or $inProgress -contains "$($update.State)"
+        } else {
+            $before = & $stamp $update.HealthCheckDate
+            $initial = "$($update.State)"
+            $sawRun = $inProgress -contains $initial
+        }
+        $persist = { param($status) $seen = ''; if ($sawRun) { $seen = 'seen' }; Set-Content -LiteralPath $idFile -Value @($id, $status, $before, $initial, $seen) -Encoding ASCII -ErrorAction SilentlyContinue }
+        if (-not $recover -and -not $sawRun) {
             try {
                 Set-Content -LiteralPath $idFile -Value @($id, 'done') -Encoding ASCII -ErrorAction Stop
                 $null = $update | Start-SolutionUpdate -PrepareOnly -ErrorAction Stop
@@ -289,26 +320,44 @@ and doesn't restart machines or move running VMs.
                 "SBE_UPDATE_RERUN_NOT_STARTED: the rerun of $name didn't start ($($_.Exception.Message))."
                 return
             }
-            Set-Content -LiteralPath $idFile -Value @($id, 'running') -Encoding ASCII -ErrorAction SilentlyContinue
+            & $persist 'running'
+        } elseif ($sawRun -and $savedRunning -and $id -eq $savedId -and $hasBaseline -and -not $savedSeen) {
+            & $persist 'running'
         }
         $startedAt = Get-Date
-        $state = $initial
+        $current = $update
+        $state = "$($update.State)"
+        $ran = $false
         $result = $null
-        while (-not $result -and (Get-Date) -lt $startedAt.AddMinutes(120)) {
-            Start-Sleep -Seconds 30
-            $current = @(Get-SolutionUpdate -Id $id)[0]
-            if ($null -eq $current) { continue }
+        # A recovery checks the update once before it waits
+        $checkNow = $recover
+        while (-not $result) {
+            if (-not $checkNow) {
+                if ((Get-Date) -ge $startedAt.AddMinutes(120)) { break }
+                Start-Sleep -Seconds 30
+                $current = @(Get-SolutionUpdate -Id $id)[0]
+                if ($null -eq $current) { continue }
+            }
+            $checkNow = $false
             $state = "$($current.State)"
-            if ($inProgress -contains $state) { $sawRun = $true; continue }
-            # The first checks can still show the state the update had before the rerun
-            $ran = $sawRun -or $state -ne $initial -or "$($current.HealthCheckDate)" -ne $before
+            if ($inProgress -contains $state) {
+                if (-not $sawRun) { $sawRun = $true; & $persist 'running' }
+                continue
+            }
+            # The update can still show the state and health check date it had before the rerun
+            $ran = $sawRun -or ($initial -and $state -ne $initial) -or (& $isNewer $current.HealthCheckDate $before)
             if ($ran -and $state -eq 'ReadyToInstall') { $result = "SBE_UPDATE_CHECKS_PASSED: the readiness checks for $name passed." }
             elseif ($ran -and $state -eq 'HealthCheckFailed') { $result = "SBE_UPDATE_CHECKS_FAILED: the readiness checks for $name finished and failed." }
             elseif ($ran -and ($state -eq 'DownloadFailed' -or $state -eq 'PreparationFailed')) { $result = "SBE_UPDATE_PREPARATION_FAILED: $name shows $state, so the readiness checks didn't run." }
-            elseif (-not $ran -and (Get-Date) -gt $startedAt.AddMinutes(10)) { $result = "SBE_UPDATE_RERUN_NOT_STARTED: $name still shows $state 10 minutes later." }
+            elseif (-not $ran -and -not $recover -and (Get-Date) -gt $startedAt.AddMinutes(10)) { $result = "SBE_UPDATE_RERUN_NOT_STARTED: $name still shows $state 10 minutes later." }
         }
         if (-not $result) {
-            "SBE_UPDATE_RERUN_NOT_FINISHED: $name shows $state after 120 minutes."
+            if ($recover -and -not ($ran -or $sawRun)) {
+                Set-Content -LiteralPath $idFile -Value @($id, 'done') -Encoding ASCII -ErrorAction SilentlyContinue
+                "SBE_UPDATE_RERUN_NOT_CONFIRMED: $name still shows $state and the health check date from before the rerun after 120 minutes."
+            } else {
+                "SBE_UPDATE_RERUN_NOT_FINISHED: $name shows $state after 120 minutes."
+            }
             return
         }
         Set-Content -LiteralPath $idFile -Value @($id, 'done') -Encoding ASCII -ErrorAction SilentlyContinue
@@ -331,6 +380,10 @@ The block prints one of these:
   the block saw. Run the step 3 block again on the same nodes, then run this block again. The new
   start time keeps step 4 from counting anything written before it, such as a scheduled health
   check's results or a run that already finished, so this is still your one rerun.
+- `SBE_UPDATE_RERUN_NOT_CONFIRMED`: the block started a rerun in an earlier session, but after 120
+  minutes the update still shows the `State` and `HealthCheckDate` it had before that rerun, so
+  nothing shows that the rerun ran. The block stops waiting for it. Run the step 3 block again on the
+  same nodes, then run this block again; it starts a new rerun.
 - `SBE_UPDATE_PREPARATION_FAILED`: preparation stopped before the readiness checks ran, so this
   rerun didn't check the module. Resolve that failure first (see **Update via PowerShell** under
   **Related**), then run both step 3 blocks again. The rerun block reruns the same update from
