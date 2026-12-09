@@ -14,7 +14,7 @@ The check below finds orphaned Arc VMs from the cluster. Run it on any machine i
 
 It lists the VMs that Arc VM management runs on the cluster (the MOC VMs). Each of them carries the Azure resource it belongs to in its tags: `Subscription`, `ResourceGroup` and `ResourceName`. For each VM, the check asks Azure whether that resource still exists. It changes nothing.
 
-It uses Azure CLI, which is installed on Azure Local machines. Sign in first with an account that can read the VMs' resource groups. If a VM's resource group might have been deleted too, use an account that can read the subscription (for example, Reader on the subscription): access granted only on a resource group is deleted with it, and Azure then answers `AuthorizationFailed` instead of reporting that the resource group is gone. If `az account show` reports that you aren't signed in, run `az login --use-device-code` and finish the sign-in in a browser.
+It uses Azure CLI, which is installed on Azure Local machines. Azure CLI must be signed in, in the same PowerShell window, with an account that can read the VMs' resource groups. If a VM's resource group might have been deleted too, the account needs to read the subscription (for example, Reader on the subscription): access granted only on a resource group is deleted with it, and Azure then answers `AuthorizationFailed` instead of reporting that the resource group is gone. The check prints which of these it hit; the table after it says what to do.
 
 ```powershell
 & {
@@ -62,15 +62,14 @@ It uses Azure CLI, which is installed on Azure Local machines. Sign in first wit
             }
         }
     }
+    $azIssue = $null
     if ($rows.Count) {
         $azFound = [bool](Get-Command az -ErrorAction SilentlyContinue)
         if ($azFound) { $null = & az account show --only-show-errors -o none 2>&1 }
         if (-not $azFound) {
-            $problems += 'Azure CLI (az) was not found in this PowerShell session, so no VM was checked in Azure.'
-            foreach ($row in $rows) { $row.Detail = 'not checked, because Azure CLI was not found' }
+            $azIssue = 'AZURE_CLI_NOT_FOUND: Azure CLI (az) was not found in this PowerShell session, so no VM was checked in Azure.'
         } elseif ($LASTEXITCODE -ne 0) {
-            $problems += 'Azure CLI is not signed in on this machine. Run az login --use-device-code, then run this check again.'
-            foreach ($row in $rows) { $row.Detail = 'not checked, because Azure CLI is not signed in' }
+            $azIssue = 'AZURE_CLI_NOT_SIGNED_IN: Azure CLI is not signed in in this PowerShell session, so no VM was checked in Azure.'
         } else {
             foreach ($row in $rows) {
                 $id = "/subscriptions/$($row.Subscription)/resourceGroups/$($row.ResourceGroup)/providers/Microsoft.HybridCompute/machines/$($row.Name)/providers/Microsoft.AzureStackHCI/virtualMachineInstances/default"
@@ -82,6 +81,9 @@ It uses Azure CLI, which is installed on Azure Local machines. Sign in first wit
                 } elseif ($text -match '\((ResourceNotFound|ParentResourceNotFound|ResourceGroupNotFound)\)') {
                     $row.Azure = 'missing'
                     if ($text -match '\(ResourceGroupNotFound\)') { $row.Detail = 'no longer exists' }
+                } elseif ($text -match '\(AuthorizationFailed\)') {
+                    $row.Azure = 'denied'
+                    $row.Detail = $text.Substring(0, [Math]::Min(300, $text.Length))
                 } elseif ($text) {
                     $row.Detail = $text.Substring(0, [Math]::Min(300, $text.Length))
                 } else {
@@ -91,15 +93,20 @@ It uses Azure CLI, which is installed on Azure Local machines. Sign in first wit
         }
     }
     $orphans = @($rows | Where-Object { $_.Azure -eq 'missing' })
-    $unknown = @($rows | Where-Object { $_.Azure -ne 'present' -and $_.Azure -ne 'missing' })
+    $denied = @($rows | Where-Object { $_.Azure -eq 'denied' })
+    $unknown = @($rows | Where-Object { $_.Azure -eq 'unknown' })
     foreach ($o in $orphans) {
         $rgNote = ''
         if ($o.Detail) { $rgNote = ", which $($o.Detail)" }
         "ORPHANED_ARC_VM_FOUND: $($o.Name) (resource group $($o.ResourceGroup)$rgNote, subscription $($o.Subscription), cluster role $($o.ClusterRole))"
     }
+    if ($azIssue) { $azIssue }
     foreach ($p in $problems) { "ORPHAN_CHECK_INCOMPLETE: $p" }
-    foreach ($u in $unknown) { "ORPHAN_CHECK_INCOMPLETE: could not read $($u.Name) in Azure: $($u.Detail)" }
-    if (-not $orphans.Count -and -not $problems.Count -and -not $unknown.Count) {
+    foreach ($d in $denied) { "ORPHAN_CHECK_ACCESS_DENIED: $($d.Name) (resource group $($d.ResourceGroup), subscription $($d.Subscription)): $($d.Detail)" }
+    if (-not $azIssue) {
+        foreach ($u in $unknown) { "ORPHAN_CHECK_INCOMPLETE: could not read $($u.Name) in Azure: $($u.Detail)" }
+    }
+    if (-not $orphans.Count -and -not $problems.Count -and -not $unknown.Count -and -not $denied.Count -and -not $azIssue) {
         if ($rows.Count) { 'NO_ORPHANED_ARC_VMS' } else { 'NO_ARC_VMS_FOUND_ON_CLUSTER' }
     }
     "Checked $($rows.Count) Arc VM(s) on this cluster."
@@ -109,10 +116,13 @@ It uses Azure CLI, which is installed on Azure Local machines. Sign in first wit
 
 | Output | What it means |
 | --- | --- |
-| `ORPHANED_ARC_VM_FOUND: <name> (resource group <rg>, ..., cluster role '<role name>' ...)` | The VM runs on the cluster, but its Azure resource doesn't exist. This is the issue this article covers. Note the name, the resource group and the cluster role name for the workaround below. If the line says the resource group no longer exists, it was deleted too; step 2 of the workaround covers that. |
+| `ORPHANED_ARC_VM_FOUND: <name> (resource group <rg>, ..., subscription <id>, cluster role '<role name>' ...)` | The VM runs on the cluster, but its Azure resource doesn't exist. This is the issue this article covers. Note the name, the resource group, the subscription and the cluster role name for the workaround below. If the line says the resource group no longer exists, it was deleted too; step 3 of the workaround checks that. |
 | `NO_ORPHANED_ARC_VMS` | Every Arc VM on the cluster still has its Azure resource. This issue isn't present. |
 | `NO_ARC_VMS_FOUND_ON_CLUSTER` | The cluster runs no Arc VMs, so nothing was checked. |
-| `ORPHAN_CHECK_INCOMPLETE: <reason>` | A query failed or returned nothing, so at least one VM wasn't checked. Fix the reason it gives (for example, sign in to Azure CLI, or use an account that can read the VM's resource group; if the reason is `AuthorizationFailed` and the resource group might have been deleted, use an account that can read the subscription) and run the check again. Don't read this as "no orphans". If it keeps printing the same reason, contact Microsoft Support. |
+| `AZURE_CLI_NOT_SIGNED_IN: <reason>` | No VM was checked in Azure. In the same PowerShell window, run `az login --use-device-code`, finish the sign-in in a browser with an account that can read the VMs' resource groups, and run the check again. Don't read this as "no orphans". |
+| `AZURE_CLI_NOT_FOUND: <reason>` | No VM was checked in Azure, because `az` isn't on the PATH of this PowerShell session. Open a new Windows PowerShell window as an administrator and run the check again. If it prints this again, contact Microsoft Support. |
+| `ORPHAN_CHECK_ACCESS_DENIED: <name> (resource group <rg>, subscription <id>): <error>` | Azure refused to read that VM's resource, so it wasn't checked. Either the account can't read that resource group, or the resource group was deleted together with the access granted on it. Sign in with an account that can read the subscription (for example, Reader on the subscription), as for `AZURE_CLI_NOT_SIGNED_IN`, and run the check again. Don't read this as "no orphans". |
+| `ORPHAN_CHECK_INCOMPLETE: <reason>` | A query failed or returned nothing, so at least one VM wasn't checked. Fix the reason it gives and run the check again. Don't read this as "no orphans". If it keeps printing the same reason, contact Microsoft Support. |
 
 The check reads the cluster-wide list of VMs, so one machine is enough. The resource group on the cluster can be in lowercase; resource group names aren't case-sensitive in Azure.
 
@@ -142,11 +152,61 @@ Microsoft resolved this issue via an emergency fix on February 2nd, 2025. All Ar
 
 ## Workaround steps to clean up orphaned Arc VMs
 
-The workaround removes the orphaned VM from the cluster for good. Step 2 attaches a new Azure resource to the VM that still runs on the cluster, the same VM and not a copy, and restarts it. Step 3 then deletes that VM. Use it only for a VM that its owner wants removed.
+The workaround removes the orphaned VM from the cluster for good. Step 5 attaches a new Azure resource to the VM that still runs on the cluster, the same VM and not a copy, and restarts it. Step 6 then deletes that VM. Use it only for a VM that its owner wants removed. Do the steps for one VM at a time.
 
-1. **Stop here and confirm.** The VM's owner confirms which VM is to be removed, using the name, resource group and cluster role name the check in [Issue Validation](#issue-validation) printed (record all three now; the cluster role name is needed to verify the cleanup), and approves its restart and permanent removal. Before you go on, save any data on the VM that is still needed somewhere else, arrange a way to recover it, and schedule a maintenance window for the restart. Done when the owner has approved the removal of that named VM and its data is saved or not needed. If the owner can't confirm, or recovery isn't arranged, stop and contact Microsoft Support.
+1. **Stop here and confirm.** The VM's owner confirms which VM is to be removed, using the name, resource group, subscription and cluster role name the check in [Issue Validation](#issue-validation) printed (record all four now; the later checks need them), and approves its restart and permanent removal. Before you go on, save any data on the VM that is still needed somewhere else, arrange a way to recover it, and schedule a maintenance window for the restart. Done when the owner has approved the removal of that named VM and its data is saved or not needed. If the owner can't confirm, or recovery isn't arranged, stop and contact Microsoft Support.
 
-1. **Operator action.** In the Azure portal, recreate the Arc VM using the same values as the original orphaned VM for the below parameters. This needs an account that can create Arc VMs in that resource group. Done when the portal shows that the VM was created.
+2. **Operator action.** Sign in to Azure CLI with an account that can read the VM's subscription (for example, Reader on the subscription); a deleted resource group takes the access granted on it with it. On any machine in the cluster, open Windows PowerShell as an administrator and run `az login --use-device-code`. It prints a code; enter it in a web browser on another computer, such as your workstation, and finish the sign-in there. Keep this PowerShell window open for the next steps. Step 3 checks the sign-in: it prints `AZURE_CLI_NOT_SIGNED_IN` or `RESOURCE_GROUP_ACCESS_DENIED` until Azure CLI is signed in with an account that can read the subscription.
+
+3. Check that the VM's resource group still exists in Azure. In the PowerShell window from step 2, set `$subscription` and `$resourceGroup` to the values you recorded in step 1, then paste or run the whole block at once. It changes nothing.
+
+```powershell
+& {
+    $subscription = '<subscription ID>'
+    $resourceGroup = '<resource group>'
+    if (-not $subscription -or -not $resourceGroup -or $subscription -match '^<.*>$' -or $resourceGroup -match '^<.*>$') {
+        'RESOURCE_GROUP_CHECK_FAILED: set $subscription and $resourceGroup to the values you recorded in step 1, then run this block again.'
+        return
+    }
+    if (-not (Get-Command az -ErrorAction SilentlyContinue)) {
+        'AZURE_CLI_NOT_FOUND: Azure CLI (az) was not found in this PowerShell session.'
+        return
+    }
+    $null = & az account show --only-show-errors -o none 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        'AZURE_CLI_NOT_SIGNED_IN: Azure CLI is not signed in in this PowerShell session.'
+        return
+    }
+    $out = @(& az group show --name $resourceGroup --subscription $subscription --query name -o tsv --only-show-errors 2>&1 | ForEach-Object { "$_" })
+    $exitCode = $LASTEXITCODE
+    $text = ($out -join ' ').Trim()
+    if ($exitCode -eq 0 -and $text) {
+        "RESOURCE_GROUP_PRESENT: $text"
+    } elseif ($text -match '\(ResourceGroupNotFound\)') {
+        "RESOURCE_GROUP_MISSING: $resourceGroup in subscription $subscription"
+    } elseif ($text -match '\(AuthorizationFailed\)') {
+        "RESOURCE_GROUP_ACCESS_DENIED: $resourceGroup in subscription $subscription"
+    } elseif ($text) {
+        "RESOURCE_GROUP_CHECK_FAILED: $($text.Substring(0, [Math]::Min(300, $text.Length)))"
+    } else {
+        "RESOURCE_GROUP_CHECK_FAILED: Azure CLI returned no output (exit code $exitCode)"
+    }
+}
+```
+
+| Output | What to do |
+| --- | --- |
+| `RESOURCE_GROUP_PRESENT: <rg>` | The resource group exists. Skip step 4 and go to step 5. |
+| `RESOURCE_GROUP_MISSING: <rg> ...` | The resource group was deleted too. Go to step 4. |
+| `AZURE_CLI_NOT_SIGNED_IN: <reason>` or `AZURE_CLI_NOT_FOUND: <reason>` | Nothing was checked. Go back to step 2, and run the block again in the PowerShell window you signed in from. |
+| `RESOURCE_GROUP_ACCESS_DENIED: <rg> ...` | Azure refused to read the resource group. The account can't read it, or the resource group was deleted together with the access granted on it. Go back to step 2 and sign in with an account that can read the subscription. |
+| `RESOURCE_GROUP_CHECK_FAILED: <reason>` | Nothing was confirmed. Fix the reason it gives (for example, set the values) and run the block again. Don't go on until it prints `RESOURCE_GROUP_PRESENT` or `RESOURCE_GROUP_MISSING`. If the same reason keeps coming back, contact Microsoft Support. |
+
+4. **Operator action.** Do this step only if step 3 printed `RESOURCE_GROUP_MISSING`. In the Azure portal, create the resource group again, with the same name, in the same subscription and region. This needs an account that can create resource groups in that subscription (for example, Contributor on the subscription). If the VM's image was in that resource group, it was deleted with it: add the same image to the resource group again, or stop here and contact Microsoft Support. Step 3 checks this: run its block again, and go to step 5 only when it prints `RESOURCE_GROUP_PRESENT`.
+
+    **Changes:** Creates an empty resource group, and the image if it was added again, in the subscription. Nothing on the cluster changes.
+
+5. **Operator action.** In the Azure portal, recreate the Arc VM using the same values as the original orphaned VM for the below parameters. This needs an account that can create Arc VMs in that resource group. Then run the check below; go to step 6 only when it prints `ARC_VM_RESOURCE_PRESENT`.
 
     - Resource group
     - VM name
@@ -166,27 +226,70 @@ The workaround removes the orphaned VM from the cluster for good. Step 2 attache
 
     Use the same image as the original VM. Recreating with a different image hasn't been verified.
 
-    If the check reported that the resource group no longer exists, create the resource group again first, with the same name, in the same subscription, and recreate the VM in it. Creating a resource group needs an account that can create resource groups in that subscription (for example, Contributor on the subscription); access granted on the deleted resource group was deleted with it. If the VM's image was in that resource group, it was deleted with it: add the same image again first, or stop and contact Microsoft Support.
+    In the PowerShell window from step 2, set `$subscription`, `$resourceGroup` and `$vmName` to the values you recorded in step 1, then paste or run the whole block at once. It reads the recreated VM's Azure resource and changes nothing.
 
-    If the recreate fails, stop and contact Microsoft Support. Don't go on to step 3.
+```powershell
+& {
+    $subscription = '<subscription ID>'
+    $resourceGroup = '<resource group>'
+    $vmName = '<VM name>'
+    if (-not $subscription -or -not $resourceGroup -or -not $vmName -or $subscription -match '^<.*>$' -or $resourceGroup -match '^<.*>$' -or $vmName -match '^<.*>$') {
+        'ARC_VM_CHECK_FAILED: set $subscription, $resourceGroup and $vmName to the values you recorded in step 1, then run this block again.'
+        return
+    }
+    if (-not (Get-Command az -ErrorAction SilentlyContinue)) {
+        'AZURE_CLI_NOT_FOUND: Azure CLI (az) was not found in this PowerShell session.'
+        return
+    }
+    $null = & az account show --only-show-errors -o none 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        'AZURE_CLI_NOT_SIGNED_IN: Azure CLI is not signed in in this PowerShell session.'
+        return
+    }
+    $id = "/subscriptions/$subscription/resourceGroups/$resourceGroup/providers/Microsoft.HybridCompute/machines/$vmName/providers/Microsoft.AzureStackHCI/virtualMachineInstances/default"
+    $out = @(& az resource show --ids $id --query properties.provisioningState -o tsv --only-show-errors 2>&1 | ForEach-Object { "$_" })
+    $exitCode = $LASTEXITCODE
+    $text = ($out -join ' ').Trim()
+    if ($exitCode -eq 0 -and $text -eq 'Succeeded') {
+        "ARC_VM_RESOURCE_PRESENT: $vmName"
+    } elseif ($exitCode -eq 0 -and $text -in @('Failed', 'Canceled')) {
+        "ARC_VM_RESOURCE_FAILED: $vmName (provisioning state $text)"
+    } elseif ($exitCode -eq 0 -and $text) {
+        "ARC_VM_RESOURCE_NOT_READY: $vmName (provisioning state $text)"
+    } elseif ($text -match '\((ResourceNotFound|ParentResourceNotFound|ResourceGroupNotFound)\)') {
+        "ARC_VM_RESOURCE_MISSING: $vmName"
+    } elseif ($text -match '\(AuthorizationFailed\)') {
+        "ARC_VM_ACCESS_DENIED: $vmName"
+    } elseif ($text) {
+        "ARC_VM_CHECK_FAILED: $($text.Substring(0, [Math]::Min(300, $text.Length)))"
+    } else {
+        "ARC_VM_CHECK_FAILED: Azure CLI returned no output (exit code $exitCode)"
+    }
+}
+```
 
-1. **Operator action.** Once the Arc VM is successfully created, delete the newly created Arc VM from the Azure portal. Done when the portal no longer lists the VM.
+| Output | What to do |
+| --- | --- |
+| `ARC_VM_RESOURCE_PRESENT: <name>` | The recreate finished. Go to step 6. |
+| `ARC_VM_RESOURCE_NOT_READY: <name> (provisioning state <state>)` | The recreate is still running. Wait a few minutes and run the block again. If it still prints this after 30 minutes, contact Microsoft Support and don't go on to step 6. |
+| `ARC_VM_RESOURCE_MISSING: <name>` | The recreate hasn't created the resource. If the portal is still creating it, wait a few minutes and run the block again. If the portal reports that the deployment failed, or it still prints this after 30 minutes, contact Microsoft Support and don't go on to step 6. |
+| `ARC_VM_RESOURCE_FAILED: <name> (provisioning state <state>)` | The recreate failed. Stop and contact Microsoft Support. Don't go on to step 6. |
+| `AZURE_CLI_NOT_SIGNED_IN: <reason>`, `AZURE_CLI_NOT_FOUND: <reason>` or `ARC_VM_ACCESS_DENIED: <name>` | Nothing was checked. Go back to step 2, sign in with an account that can read the VM's resource group, and run the block again in that PowerShell window. Don't go on to step 6 until it prints `ARC_VM_RESOURCE_PRESENT`. |
+| `ARC_VM_CHECK_FAILED: <reason>` | Nothing was confirmed. Fix the reason it gives (for example, set the values) and run the block again. Don't go on to step 6 until it prints `ARC_VM_RESOURCE_PRESENT`. If the same reason keeps coming back, contact Microsoft Support. |
+
+6. **Operator action.** Delete the Arc VM you recreated in step 5 from the Azure portal. Then run the check below; the cleanup is done when it prints `CLEANUP_COMPLETE` for the VM.
 
     > [!WARNING]
-    > This deletes the original VM, not a copy. After step 2, the Azure resource you delete is attached to the VM that was orphaned on the cluster, so deleting it removes that VM from the cluster. This can't be undone. Go ahead only for the VM the owner approved in step 1, after its data is saved.
+    > This deletes the original VM, not a copy. After step 5, the Azure resource you delete is attached to the VM that was orphaned on the cluster, so deleting it removes that VM from the cluster. This can't be undone. Go ahead only for the VM the owner approved in step 1, after its data is saved.
 
     **Changes:** Deletes the VM's Azure resource and removes the VM and its cluster role from the cluster.
 
-    Executing the above steps will ensure that the impacted Arc VM is fully cleaned up from the on-premises environment.
-
-## Verify the workaround
-
-**Stop here and confirm.** Confirm the VMs you deleted in step 3 of the workaround, the ones the owner approved in step 1, and set `$cleanedUp` in the block below to each VM's name and cluster role name, as you recorded them in step 1 before the delete. Then, on any machine in the cluster, in Windows PowerShell as an administrator, paste or run the whole block at once. It checks that each VM is gone from the cluster's MOC VM list and from its cluster roles, under both names, and changes nothing. Done when it prints `CLEANUP_COMPLETE` for every VM you deleted.
+    On any machine in the cluster, in Windows PowerShell as an administrator, set `$cleanedUp` in the block below to the VM's name and cluster role name, as you recorded them in step 1, then paste or run the whole block at once. It checks that the VM is gone from the cluster's MOC VM list and from its cluster roles, under both names, and changes nothing.
 
 ```powershell
 & {
     $ErrorActionPreference = 'Continue'
-    # One entry per VM you deleted in step 3 of the workaround: its name and its cluster role name,
+    # One entry per VM you deleted in step 6 of the workaround: its name and its cluster role name,
     # as the check in Issue Validation printed them before the delete.
     $cleanedUp = @(
         @{ Name = '<VM name>'; ClusterRole = '<cluster role name>' }
@@ -250,6 +353,22 @@ The workaround removes the orphaned VM from the cluster for good. Step 2 attache
 }
 ```
 
-The cleanup is done only when the block prints `CLEANUP_COMPLETE` for every VM you deleted. `CLEANUP_NOT_COMPLETE` means the VM is still on the cluster: wait a few minutes and run the block again, and if it stays, contact Microsoft Support. `CLEANUP_CHECK_INCOMPLETE` means a query failed or the names weren't set, so nothing was confirmed; fix the reason it gives and run the block again, and if the same reason keeps coming back, contact Microsoft Support. Then run the check in [Issue Validation](#issue-validation): it should print `NO_ORPHANED_ARC_VMS` or `NO_ARC_VMS_FOUND_ON_CLUSTER`, with no `ORPHANED_ARC_VM_FOUND` or `ORPHAN_CHECK_INCOMPLETE` line.
+| Output | What to do |
+| --- | --- |
+| `CLEANUP_COMPLETE: <name> (cluster role '<role name>')` | The VM is gone from the cluster. Go to [Verify the workaround](#verify-the-workaround). |
+| `CLEANUP_NOT_COMPLETE: <name> (...)` | The VM is still on the cluster; the delete can take a few minutes to reach it. Wait five minutes and run the block again. If it still prints this after 30 minutes, contact Microsoft Support. |
+| `CLEANUP_CHECK_INCOMPLETE: <reason>` | A query failed or the names weren't set, so nothing was confirmed. Fix the reason it gives and run the block again. If the same reason keeps coming back, contact Microsoft Support. |
+
+Executing the above steps will ensure that the impacted Arc VM is fully cleaned up from the on-premises environment.
+
+## Verify the workaround
+
+When step 6 printed `CLEANUP_COMPLETE` for every VM you removed, run the check in [Issue Validation](#issue-validation) again. It changes nothing.
+
+| Output | What it means |
+| --- | --- |
+| `NO_ORPHANED_ARC_VMS` or `NO_ARC_VMS_FOUND_ON_CLUSTER`, with no other marker line | No orphaned Arc VM is left on the cluster. The workaround is complete. |
+| `ORPHANED_ARC_VM_FOUND: <name> ...` | That VM is still orphaned. If it's one you already removed, contact Microsoft Support. Otherwise, do the workaround steps for it, starting at step 1. |
+| `AZURE_CLI_NOT_SIGNED_IN`, `AZURE_CLI_NOT_FOUND`, `ORPHAN_CHECK_ACCESS_DENIED` or `ORPHAN_CHECK_INCOMPLETE` | The check didn't read every VM, so nothing is confirmed. Do what the table in [Issue Validation](#issue-validation) says for that line, and run the check again. |
 
 If you require further assistance, contact Microsoft Support.
