@@ -187,39 +187,105 @@ $startFile = Join-Path $env:LOCALAPPDATA 'sbe-rerun-start.txt'
 $rerunStart = (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
 try {
     Set-Content -LiteralPath $startFile -Value $rerunStart -Encoding ASCII -ErrorAction Stop
-    "SBE rerun start recorded (UTC): $rerunStart"
+    "SBE_RERUN_START_RECORDED: $rerunStart (UTC)"
 }
 catch {
     "SBE_RERUN_START_NOT_RECORDED: couldn't write $startFile ($($_.Exception.Message)). Make the file writable or delete it, then run this block again before you start the rerun."
 }
 ```
 
-If it prints `SBE_RERUN_START_NOT_RECORDED`, don't start the rerun yet: the file may still hold an
+Start the rerun only when the block prints `SBE_RERUN_START_RECORDED`. If it prints
+`SBE_RERUN_START_NOT_RECORDED`, don't start the rerun yet: the file may still hold an
 older start time, and step 4 would read it. Fix the file as the message says and run the block
 again.
 
 Then re-run SBE health validation once. Start only one rerun, so step 4 can tie the results to it.
 
-- **During an update:** re-run the update's readiness check with
-  `Get-SolutionUpdate -Id <ResourceId> | Start-SolutionUpdate -PrepareOnly`. Then wait until
-  `Get-SolutionUpdate -Id <ResourceId>` shows `State` `Downloading`, `Preparing`, or
-  `HealthChecking`, and after that until it shows `ReadyToInstall` (the checks passed) or
-  `HealthCheckFailed` (the checks failed). If `State` still shows what it showed before you
-  started the command (for example `HealthCheckFailed` or `ReadyToInstall`) a few minutes later,
-  the rerun may not have started. Run the step 3 block again on the same nodes, then start the rerun again. The new start
-  time keeps step 4 from counting anything written before it, such as a scheduled health check's
-  results or a run that already finished, so this is still your one rerun. `DownloadFailed` or `PreparationFailed` means preparation stopped before the readiness
-  checks ran, so this rerun didn't check the module: resolve that failure first (see **Update via
-  PowerShell** under **Related**), then repeat this step. Keep `-PrepareOnly`: without it, the update installs once
-  the checks pass. After a `-PrepareOnly` run, start the update install from PowerShell, not the
-  Azure portal (see **Update via PowerShell** under **Related**). In the portal, **Try again**
-  retries the readiness checks and then resumes the update, which can restart machines, so don't
-  use it for this rerun.
-- **During deployment:** re-run the deployment validation step (see the Azure Local deployment
-  troubleshooting guidance under **Related**).
+**During an update:** re-run the update's readiness check with the block below, on a node of the
+cluster. It finds the solution update whose readiness check failed (`State` `HealthCheckFailed`)
+and starts only when there is exactly one. It runs `Start-SolutionUpdate -PrepareOnly` for that
+update and then checks its `State` every 30 seconds, for up to 120 minutes, until the readiness
+checks finish. If PowerShell asks you to confirm, enter `Y`. If an update is already running its
+readiness checks (`State` `Downloading`, `Preparing`, or `HealthChecking`), the block doesn't start
+another one; it waits for that one to finish. Keep `-PrepareOnly`: without it, the update installs
+once the checks pass.
 
-Confirm that `Test-SolutionExtensionModule` no longer reports **FAILURE**. A validated module
-writes no result of its own, and a benign skip writes **SUCCESS**.
+**Changes:** starts the update's preparation and readiness checks again. It installs nothing and
+doesn't restart machines or move running VMs.
+
+```powershell
+& {
+    $inProgress = 'Downloading', 'Preparing', 'HealthChecking'
+    $updates = @(Get-SolutionUpdate | Where-Object { "$($_.State)" -eq 'HealthCheckFailed' -or $inProgress -contains "$($_.State)" })
+    if ($updates.Count -eq 1) {
+        $update = $updates[0]
+        $id = $update.ResourceId
+        $name = "$($update.DisplayName) $($update.Version)"
+        $before = "$($update.HealthCheckDate)"
+        $sawRun = $inProgress -contains "$($update.State)"
+        if (-not $sawRun) {
+            try {
+                $null = $update | Start-SolutionUpdate -PrepareOnly -ErrorAction Stop
+            }
+            catch {
+                "SBE_UPDATE_RERUN_NOT_STARTED: Start-SolutionUpdate failed for $name ($($_.Exception.Message))."
+                return
+            }
+        }
+        $startedAt = Get-Date
+        $state = "$($update.State)"
+        while ((Get-Date) -lt $startedAt.AddMinutes(120)) {
+            Start-Sleep -Seconds 30
+            $current = @(Get-SolutionUpdate -Id $id)[0]
+            if ($null -eq $current) { continue }
+            $state = "$($current.State)"
+            if ($inProgress -contains $state) { $sawRun = $true; continue }
+            $ran = $sawRun -or ("$($current.HealthCheckDate)" -ne $before)
+            if ($state -eq 'ReadyToInstall') { "SBE_UPDATE_CHECKS_PASSED: the readiness checks for $name passed."; return }
+            if ($state -eq 'HealthCheckFailed' -and $ran) { "SBE_UPDATE_CHECKS_FAILED: the readiness checks for $name finished and failed."; return }
+            if ($state -eq 'DownloadFailed' -or $state -eq 'PreparationFailed') { "SBE_UPDATE_PREPARATION_FAILED: $name shows $state, so the readiness checks didn't run."; return }
+            if (-not $ran -and (Get-Date) -gt $startedAt.AddMinutes(10)) { "SBE_UPDATE_RERUN_NOT_STARTED: $name still shows $state 10 minutes later."; return }
+        }
+        "SBE_UPDATE_RERUN_NOT_FINISHED: $name shows $state after 120 minutes."
+        return
+    }
+    if ($updates.Count -eq 0) {
+        'SBE_UPDATE_NOT_FOUND: no solution update is in HealthCheckFailed or running its readiness checks, so no rerun was started.'
+    } else {
+        "SBE_UPDATE_MORE_THAN_ONE: $($updates.Count) solution updates are in HealthCheckFailed or running their readiness checks, so no rerun was started."
+    }
+    Get-SolutionUpdate | Format-Table DisplayName, Version, State -AutoSize
+}
+```
+
+The block prints one of these:
+
+- `SBE_UPDATE_CHECKS_PASSED` or `SBE_UPDATE_CHECKS_FAILED`: your rerun finished. Go to step 4 to see
+  whether the module check passed. `SBE_UPDATE_CHECKS_FAILED` can come from a different check, so
+  step 4, not this result, tells you about the module.
+- `SBE_UPDATE_RERUN_NOT_FINISHED`: the readiness checks are still running. Run the block again; it
+  waits for the same rerun and doesn't start another one.
+- `SBE_UPDATE_RERUN_NOT_STARTED`: the rerun didn't start, and the text after the marker says what
+  the block saw. Run the step 3 block again on the same nodes, then run this block again. The new
+  start time keeps step 4 from counting anything written before it, such as a scheduled health
+  check's results or a run that already finished, so this is still your one rerun.
+- `SBE_UPDATE_PREPARATION_FAILED`: preparation stopped before the readiness checks ran, so this
+  rerun didn't check the module. Resolve that failure first (see **Update via PowerShell** under
+  **Related**), then repeat this step.
+- `SBE_UPDATE_NOT_FOUND` or `SBE_UPDATE_MORE_THAN_ONE`: the block started nothing and lists the
+  solution updates and their `State`. The rerun needs exactly one update in `HealthCheckFailed`.
+  Don't start a rerun by hand; contact Microsoft Support with the list.
+
+After a `-PrepareOnly` run, start the update install from PowerShell, not the Azure portal (see
+**Update via PowerShell** under **Related**). In the portal, **Try again** retries the readiness
+checks and then resumes the update, which can restart machines, so don't use it for this rerun.
+
+**During deployment:** re-run the deployment validation step (see the Azure Local deployment
+troubleshooting guidance under **Related**). The rerun has finished when the validation step shows
+its result.
+
+Then confirm with step 4 that `Test-SolutionExtensionModule` no longer reports **FAILURE**. A
+validated module writes no result of its own, and a benign skip writes **SUCCESS**.
 
 ### 4. Verify the fix
 
@@ -281,6 +347,8 @@ if (-not $rerunStart) {
 }
 ```
 
+Your rerun has finished when, during an update, the step 3 block printed `SBE_UPDATE_CHECKS_PASSED`
+or `SBE_UPDATE_CHECKS_FAILED`, or, during deployment, the validation step shows its result.
 The fix worked when your own rerun has finished and the block prints `SBE_MODULE_VALIDATED` or
 `SBE_MODULE_SKIPPED`, and no node prints `SBE_MODULE_STILL_FAILING`. A validated module writes no
 `Test-SolutionExtensionModule` result, so the block looks for results from the checks that run only
