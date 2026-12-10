@@ -419,7 +419,7 @@ In the PowerShell window from step 2, set `$subscription` and `$resourceGroup` t
 | `AZURE_CLI_NOT_FOUND: <reason>` | Nothing was checked. Open a new Windows PowerShell window as an administrator, go back to step 2 in that window, and run the block again there. If it prints this again, contact Microsoft Support. |
 | `ROLLBACK_CHECK_FAILED: <reason>` | Nothing was confirmed, so don't delete anything. Fix the reason it gives and run the block again. If the same reason keeps coming back, contact Microsoft Support. |
 
-**Changes:** Deletes the resource group and the images you added in step 4. Nothing on the cluster changes; the orphaned VM keeps running, as before step 4.
+**Changes:** Deletes the resource group and any image you added in step 4. If you added the image again, Azure Local also deletes it from the storage path on the cluster, which frees that space. The orphaned VM doesn't change; it keeps running, as before step 4.
 
 > [!WARNING]
 > Deleting a resource group deletes everything in it, and this can't be undone. It's safe only right after the check printed `ROLLBACK_SAFE`, and only before step 5 has started.
