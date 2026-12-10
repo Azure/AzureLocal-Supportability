@@ -819,7 +819,7 @@ record. It changes no network setting:
 | Result | Meaning | Next |
 | --- | --- | --- |
 | `RECORD_SAVED` | The record was saved. | Continue. |
-| `RECORD_ALREADY_EXISTS` | A record from an earlier run is kept and wasn't overwritten. | If you have changed nothing since it was saved, keep it: it holds the values to undo. If the compare block already printed `ONE_ADAPTER_CHANGED` for a change made since it was saved, or it is from an earlier fix that is finished, rename that file (for example, add the date and time to its name) and run the block once more; it then prints `RECORD_SAVED`. |
+| `RECORD_ALREADY_EXISTS` | A record from an earlier run is kept and wasn't overwritten. | If you have changed nothing since it was saved, keep it: it holds the values to undo. If the compare block already printed `ONE_ADAPTER_CHANGED` for a change made since it was saved, or it is from an earlier fix that is finished, rename that file (for example, add the date and time to its name) and run the block once more; it then prints `RECORD_SAVED`. Keep the renamed files until the fix is confirmed: the first record of a fix is what puts the node back as it was before the fix. |
 | `RECORD_NOT_SAVED` | Nothing was recorded. | Don't change anything. Fix the error and run the block once more. If it prints `RECORD_NOT_SAVED` again, don't change the node; contact Microsoft support. |
 | `SOURCE_UNKNOWN` | The listed adapters' source couldn't be read, so the undo block can't put them back. This line can appear with any result above. | Don't change a listed adapter. |
 
@@ -950,7 +950,7 @@ line is the result, and one line per adapter follows. This step changes nothing:
 | Result | Meaning | Next |
 | --- | --- | --- |
 | `ONE_ADAPTER_CHANGED` | Only the named adapter differs from the record. | Check that the named adapter is the one you meant to change and that its new DNS servers are the ones you meant to set. If either is not, stop and undo the change as below. If both are, and another adapter still needs a change, rename the record and run the record block once more (see `RECORD_ALREADY_EXISTS` above) before you change it; otherwise confirm the fix with step 2 and [Verify the fix](#verify-the-fix) (before deployment, with step 2 and the deployment validation). If domain or cluster name lookups start to fail, undo the change as below. |
-| `NO_ADAPTER_CHANGED` | Every adapter matches the record. | Before a change, this is expected. After a change, the change didn't apply: read the error from the change block. After an undo, the node is back to the record. |
+| `NO_ADAPTER_CHANGED` | Every adapter matches the record. | Before a change, this is expected. After a change, the change didn't apply: read the error from the change block. After an undo, the node is back to the newest record. If the fix used more than one record, changes made before that record are still in place; see the note after the undo block. |
 | `ADAPTERS_DIFFER` | More than one adapter changed, or an adapter is missing (`MISSING`) or its source can't be read (`UNKNOWN`). | Stop and undo the change as below. |
 | `RECORD_EMPTY` | The record file was read but lists no adapter, so nothing was compared. This doesn't confirm a change or an undo. | Don't make another change. If you already changed an adapter, set it by hand to the servers the record block printed before the change, and contact Microsoft support. |
 | `RECORD_UNREAD` | The record file couldn't be read, so nothing was compared. | Don't make another change. The block reads `dns-servers-before-change.json` in the profile folder of the account that saved it, so run the block once more as that account. If it prints `RECORD_UNREAD` again, contact Microsoft support. |
@@ -1022,6 +1022,13 @@ in the compare table above. Then run the compare block again: it must print
 `NO_ADAPTER_CHANGED`. If it prints
 `ONE_ADAPTER_CHANGED` or `ADAPTERS_DIFFER`, or the undo printed `NOT_RESTORED`, set
 that adapter by hand to the recorded servers and contact Microsoft support.
+
+The undo block puts back only the servers in the newest record, `dns-servers-before-change.json`.
+If the fix used more than one record (you renamed a record to change another adapter), it doesn't
+take back the changes made before that record. To put the node back as it was before the fix,
+rename `dns-servers-before-change.json` aside, give the first record of the fix the name
+`dns-servers-before-change.json`, and run the undo block and the compare block again. The compare
+block must then print `NO_ADAPTER_CHANGED`.
 
 ### Step 4: Fix the DNS server or the path to it
 
@@ -1116,7 +1123,8 @@ Only when the design uses a proxy and step 5 printed `WINHTTP_PROXY_NOT_SET` on 
 
 Setting a node's DNS client back to the deployment's servers, or before deployment to the
 servers you'll enter, changes only that node and applies immediately, and the undo block in
-step 3 puts the recorded servers back. Changing an upstream DNS server or forwarder can
+step 3 puts back the servers in the newest record (see step 3 for a fix that used more than one
+record). Changing an upstream DNS server or forwarder can
 affect every other system that uses the server, so coordinate with its owner. No node
 drain or reboot is required for a DNS-client change.
 
