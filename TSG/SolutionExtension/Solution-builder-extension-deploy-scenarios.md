@@ -3,6 +3,12 @@ This troubleshooting guide will assist engineers with the basics of troubleshoot
 - For for a general overview on solution builder extension, see the [Solution builder extension overview guide](./Solution-builder-extension-overview.md).
 - For help troubleshooting solution builder extension update issues, see the [Solution builder extension update scenarios guide](./Solution-builder-extension-update-scenarios.md).
 
+# Symptoms
+Use this guide when a deployment that includes a solution builder extension (SBE) shows one of these:
+- Validation fails while extracting the SBE staged at `C:\SBE` (see [`ExtractOEMContents.ps1` failures](#scenario-extractoemcontentsps1-failures)).
+- The **Azure Stack SBE Health** entry in the portal's validation results reports a failed check (see [Validation fails a "SBEHealth" test](#scenario-validation-fails-a-sbehealth-test)).
+- The deployment action plan fails on a step that mentions "SBE" or "SBEPartner", including `Test-SBEContentIntegrity` errors and `SBE CAU Scan failed` messages (see [Deployment failures in action plan](#scenario-deployment-failures-in-action-plan)).
+
 # SBE Deployment Flow
 The SBE package is in several ways between the end of bootstrap until the end of deployment. See below for a high level overview.
 
@@ -20,10 +26,32 @@ The SBE package is in several ways between the end of bootstrap until the end of
      1. Add SBE WDAC policy supplement
      2. Run various partner PowerShell hooks (each of which can do "anything")
      3. Use CAU scan to determine if updates are needed.
-     4. Set SBE version as appropriate:
-        - If updates are needed, set SBE version to 4.0.0.0.  This identifies a SBE was present during deployment, but that all of the drivers or firmware from that SBE are not installed yet and thus **an immediate SBE update to the same version SBE (or newer) is recommended.**
-        - If no updates are needed, set the SBE version to the actual version of SBE that was staged and deployed from C:\SBE.
-        - If no SBE was present (nothing at C:\SBE), the SBE version will still be at it's default value 2.1.0.0.   
+     4. Record the SBE version. The deployment does this itself; you don't set it:
+        - If updates are needed, the deployment records the SBE version as 4.0.0.0. This shows that an SBE was present during deployment, but that not all of the drivers or firmware from that SBE are installed yet, and thus **an immediate SBE update to the same version SBE (or newer) is recommended.**
+        - If no updates are needed, the deployment records the actual version of the SBE that was staged and deployed from C:\SBE.
+        - If no SBE was present (nothing at C:\SBE), the SBE version stays at its default value, 2.1.0.0.
+
+To see the SBE version the deployment recorded, run this on any machine in the cluster after the deployment finishes. This step changes nothing.
+
+```powershell
+& {
+    try {
+        $environment = @(Get-SolutionUpdateEnvironment -ErrorAction Stop)
+    } catch {
+        'SBE_VERSION_UNKNOWN'
+        "Couldn't read the solution update environment: $($_.Exception.Message)"
+        return
+    }
+    $version = if ($environment.Count -gt 0) { "$($environment[0].CurrentSbeVersion)" } else { '' }
+    if ($version -eq '4.0.0.0') { 'SBE_UPDATE_RECOMMENDED' }
+    elseif ($version -eq '2.1.0.0') { 'NO_SBE_DEPLOYED' }
+    elseif ($version) { 'SBE_VERSION_SET' }
+    else { 'SBE_VERSION_UNKNOWN' }
+    'Current SBE version: {0}; SBE family: {1}; state: {2}' -f $version, "$($environment[0].SbeFamily)", "$($environment[0].State)"
+}
+```
+
+`SBE_VERSION_SET` means the drivers and firmware from the staged SBE were already installed, and the version shown is the version of the SBE that is installed. `SBE_UPDATE_RECOMMENDED` means an SBE was deployed but its drivers or firmware aren't installed yet; install an SBE update to the same SBE version or newer. `NO_SBE_DEPLOYED` means no SBE was staged at `C:\SBE` for the deployment. `SBE_VERSION_UNKNOWN` means the command returned no SBE version or couldn't run; run it again after the deployment finishes.
 
 
 ## Scenario: `ExtractOEMContents.ps1` failures
@@ -66,7 +94,36 @@ If such solution extension implemented tests prior to deployment they should be 
 
 ## Scenario: Deployment failures in action plan
 
-Once the deployment action plan starts, the `C:\CloudDeployment\logs\CloudDeployment.*.log` file(s) on the first node can be consulted if additional information is desired (to have more context around the exception message reported in the portal).
+Once the deployment action plan starts, the `C:\CloudDeployment\logs\CloudDeployment.*.log` file(s) can be consulted if additional information is desired (to have more context around the exception message reported in the portal). These logs are only on the first node, the machine the deployment was started from, so run this there. It shows the last lines of the newest log that mention SBE together with the word error, exception, failed or failure. It skips the `Getting SBE info to decorate exception.` and `SBE info to decorate exception: <package>` lines, which the SBE steps write in their normal path whether or not anything failed. This step changes nothing.
+
+```powershell
+& {
+    $log = $null
+    try {
+        $null = Get-Item -LiteralPath 'C:\CloudDeployment\logs' -ErrorAction Stop
+        $log = Get-ChildItem -LiteralPath 'C:\CloudDeployment\logs' -Filter 'CloudDeployment.*.log' -ErrorAction Stop | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if (-not $log) { 'NO_DEPLOYMENT_LOG'; return }
+        $hits = @(Select-String -LiteralPath $log.FullName -Pattern 'SBE' -SimpleMatch -ErrorAction Stop | Where-Object { $_.Line -match '\b(error|exception|failed|failure)\b' -and $_.Line -notmatch 'decorate exception' } | Select-Object -Last 20)
+    } catch [System.Management.Automation.ItemNotFoundException] {
+        'NO_DEPLOYMENT_LOG'
+        return
+    } catch {
+        'SBE_LOG_UNREADABLE'
+        "Couldn't read $(if ($log) { $log.FullName } else { 'C:\CloudDeployment\logs' }): $($_.Exception.Message)"
+        return
+    }
+    if ($hits.Count -gt 0) { 'SBE_ERRORS_FOUND' } else { 'NO_SBE_ERRORS_FOUND' }
+    'Log: {0}' -f $log.FullName
+    foreach ($hit in $hits) { '{0}: {1}' -f $hit.LineNumber, $hit.Line.Trim() }
+}
+```
+
+| Result | Meaning | Next step |
+| --- | --- | --- |
+| `SBE_ERRORS_FOUND` | The newest log has SBE lines with an error, exception or failure; the check lists them with their line numbers. | Use the lines to match one of the scenarios below. |
+| `NO_SBE_ERRORS_FOUND` | The newest log has no such line. | The failure may not be an SBE step; the next section helps confirm. |
+| `NO_DEPLOYMENT_LOG` | This isn't the machine the deployment was started from. | Run the check on that machine. |
+| `SBE_LOG_UNREADABLE` | The check couldn't read the deployment log, so it can't tell whether the log contains SBE errors. | Run PowerShell as an administrator and run the check again, once. If it still prints `SBE_LOG_UNREADABLE`, stop here and open the log or folder named in the message, or contact Microsoft Support. |
 
 ### Identifying deployment failure scenario is SBE related
 First confirm the action plan failed on a SBE step. This can be easily identified by "SBE" or "SBEPartner" being mentioned in the deployment exception as reported by the means being used to monitor the deployment (using the Deployments tool under the Cluster Resource in the portal is recommended).
@@ -110,7 +167,14 @@ Issues seen in this space to date:
 - Scan fails because it can't reach the BMC via USB nic (fix - manually configure BMC properly)
 - Scan fails due to exception in partner logic (fix - get a new SBE from partner)
 - Scan fails due to HardwareUpdatePlugin COM server connection error (fix - stop/start the com service as listed below).
-```
+
+#### Fix: restart the HardwareComServer service
+
+Run this script only on the node named in the `SBE CAU Scan failed` message (`on node "..."`), in PowerShell as an administrator, not on the other nodes.
+
+**Changes:** restarts the `HardwareComServer` service on that node. Workloads are not affected. The script does nothing if the service doesn't exist.
+
+```powershell
 $comServerService = Get-Service -Name HardwareComServer -ErrorAction SilentlyContinue
 if ($comServerService -ne $null)
 {
@@ -119,3 +183,38 @@ if ($comServerService -ne $null)
     $comServerService | Start-Service
 }
 ```
+
+**Operator action.** Sign in to the node named in the `SBE CAU Scan failed` message, which can be a different machine from the one you're working on, and run the script above there. Done when the check below, run on the same node, prints `HARDWARECOMSERVER_RUNNING`.
+
+```powershell
+& {
+    $service = @(Get-Service -Name 'HardwareComServer' -ErrorAction SilentlyContinue)
+    if ($service.Count -eq 0) { 'HARDWARECOMSERVER_NOT_PRESENT' }
+    elseif ("$($service[0].Status)" -eq 'Running') { 'HARDWARECOMSERVER_RUNNING' }
+    else { 'HARDWARECOMSERVER_NOT_RUNNING: {0}' -f $service[0].Status }
+}
+```
+
+| Result | Meaning | Next step |
+| --- | --- | --- |
+| `HARDWARECOMSERVER_RUNNING` | The service restarted and is running. | Retry the deployment, as described in [Retry the deployment](#retry-the-deployment). |
+| `HARDWARECOMSERVER_NOT_RUNNING` | The service didn't start. | Run the restart and this check again, once. If it still prints `HARDWARECOMSERVER_NOT_RUNNING`, stop here and contact the hardware vendor through a support case. |
+| `HARDWARECOMSERVER_NOT_PRESENT` | This node doesn't have the service. | If you're not on the node named in the `SBE CAU Scan failed` message, run the restart and this check there. If you are, this cause doesn't apply: check the `c:\Observability\OEMDiagnostics\*.etl` files as described above, and contact the hardware vendor through a support case. |
+
+# Verify the fix
+
+## Retry the deployment
+
+**Operator action.** After you apply the fix for your scenario, the deployment owner runs the deployment validation again from the Azure portal, or resumes the failed deployment there. Done when the validation passes or the deployment continues past the SBE step that failed.
+
+The fix worked when:
+- For an `ExtractOEMContents.ps1` failure: validation passes, and the newest `C:\MASLogs\Lcm_Controller_Start_Validate_Scheduled_job_*.log` no longer shows an SBE extraction error.
+- For an SBEHealth failure: the **Azure Stack SBE Health** entry no longer reports the failed check.
+- For an action plan failure: the deployment continues past the SBE step that failed.
+
+If the same failure returns, collect the evidence for your scenario:
+- For an `ExtractOEMContents.ps1` failure: the extraction output in the newest `C:\MASLogs\Lcm_Controller_Start_Validate_Scheduled_job_*.log`.
+- For an SBEHealth failure: the failed check, its severity, and its *Remediation* text from the **Azure Stack SBE Health** entry.
+- For an action plan failure: the exception message and the `C:\CloudDeployment\logs\CloudDeployment.*.log` files from the first node. For a `SBE CAU Scan failed` message, also collect the `c:\Observability\OEMDiagnostics\*.etl` files.
+
+For a `Test-SBEContentIntegrity` failure, first work through [SBE Content Integrity Issues](#sbe-content-integrity-issues) to rule out tampering or deleted files. Otherwise, open a support case with the hardware partner that published the SBE and include that evidence.

@@ -1,5 +1,7 @@
 After installing certain updates (including BIOS), Azure Stack HCI clusters may report `RepairRegistrationRequired` and show a stale connection state.
 
+**Severity:** Critical. If the cluster stays disconnected until it's out of policy, new clustered roles and resources can't be created until the registration is repaired.
+
 # Symptoms
 
 * `Get-AzureStackHCI` returns **RepairRegistrationRequired**
@@ -33,19 +35,36 @@ To confirm this scenario, check for any of these:
 
 3. **Portal Verification:** HCI Cluster resource connection status in Azure is stale (>48 hrs last connected time).
 
-4. **Azure Stack HCI Registration Status Check**
-    ```powershell
-    $status   = (Get-AzureStackHCI).ConnectionStatus
-    $event591 = Get-WinEvent -LogName 'Microsoft-AzureStack-Hci/Admin' -Oldest | Where-Object Id -eq 591
+4. **Azure Stack HCI Registration Status Check.** This step changes nothing.
 
-    if ($status -eq 'RepairRegistrationRequired' -and $event591) {
-        Write-Output "Status: $status; event 591 found. Repair registration is required - follow the mitigation steps."
-    } elseif ($status -eq 'Connected') {
-        Write-Output "Status: $status; cluster connected - no action needed."
-    } else {
-        Write-Output "Status: $status; event 591 not found. Try repair registration; if that fails, further investigation is required."
+    ```powershell
+    & {
+        try {
+            $status = "$((Get-AzureStackHCI -ErrorAction Stop).ConnectionStatus)"
+            try {
+                $event591 = Get-WinEvent -LogName 'Microsoft-AzureStack-Hci/Admin' -FilterXPath '*[System[EventID=591]]' -MaxEvents 1 -ErrorAction Stop
+            } catch {
+                if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $event591 = $null } else { throw }
+            }
+        } catch {
+            'CHECK_FAILED'
+            "Couldn't read the registration status or the Azure Stack HCI event log: $($_.Exception.Message)"
+            return
+        }
+        if ($status -eq 'Connected') {
+            'REGISTRATION_CONNECTED'
+            "Status: $status; cluster connected - no action needed."
+        } elseif ($status -eq 'RepairRegistrationRequired' -and $event591) {
+            'REPAIR_REGISTRATION_REQUIRED'
+            "Status: $status; event 591 found (newest: $($event591.TimeCreated.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)) UTC). Follow the mitigation steps."
+        } else {
+            'REGISTRATION_STATUS_OTHER'
+            "Status: $status; event 591 found: $([bool]$event591). Try the mitigation steps; if they don't return the status to Connected, further investigation is required."
+        }
     }
     ```
+
+    `CHECK_FAILED` means the check couldn't read the status, which isn't evidence either way. Fix the error it prints, for example by running PowerShell as an administrator, and run the check again before you change anything.
 
 # Cause
 
@@ -53,21 +72,57 @@ Updates or BIOS FW affecting SecureBoot or VBS encryption keys, the connection t
 
 # Mitigation Details
 
-1. **Repair registration:**
+## Step 1: Repair registration
 
-   ```powershell
-   Register-AzStackHCI -SubscriptionId "<subscription_ID>" -TenantId "<tenant_ID>" -RepairRegistration
-   ```
-2. **Authenticate** using the device-code or browser flow. Ensure you have **HciDeployment**/**HciRegistration** permissions.
-3. **Confirm:**
+**Operator action.** A person with **HciDeployment**/**HciRegistration** permissions runs the command below on one machine and completes the device-code sign-in that it starts, in a browser on a management machine. Done when the command finishes without an error and Step 2 prints `REGISTRATION_CONNECTED`.
 
-   ```powershell
-   Get-AzureStackHCI
-   ```
+**Changes:** replaces the registration certificates on every machine and in the cluster's Microsoft Entra app, which renews the cluster's connection to Azure. The resource group, resource name, and other registration choices are kept. Workloads are not affected.
 
-   **ConnectionStatus** should now be **Connected**.
-4. **Force portal sync (optional):**
+Replace `<region>` with the Azure region of the cluster's existing Azure resource (its **Location** in the Azure portal).
 
-   ```powershell
-   Sync-AzureStackHCI
-   ```
+```powershell
+Register-AzStackHCI -SubscriptionId "<subscription_ID>" -TenantId "<tenant_ID>" -Region "<region>" -RepairRegistration -UseDeviceAuthentication
+```
+
+## Step 2: Verify the fix
+
+Run this on the same machine. It should print `REGISTRATION_CONNECTED`. This step changes nothing.
+
+```powershell
+& {
+    try {
+        $status = "$((Get-AzureStackHCI -ErrorAction Stop).ConnectionStatus)"
+        try {
+            $event591 = Get-WinEvent -LogName 'Microsoft-AzureStack-Hci/Admin' -FilterXPath '*[System[EventID=591]]' -MaxEvents 1 -ErrorAction Stop
+        } catch {
+            if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $event591 = $null } else { throw }
+        }
+    } catch {
+        'CHECK_FAILED'
+        "Couldn't read the registration status or the Azure Stack HCI event log: $($_.Exception.Message)"
+        return
+    }
+    if ($status -eq 'Connected') {
+        'REGISTRATION_CONNECTED'
+        "Status: $status; cluster connected - no action needed."
+    } elseif ($status -eq 'RepairRegistrationRequired' -and $event591) {
+        'REPAIR_REGISTRATION_REQUIRED'
+        "Status: $status; event 591 found (newest: $($event591.TimeCreated.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)) UTC). The repair didn't return the status to Connected. Contact Microsoft Support."
+    } else {
+        'REGISTRATION_STATUS_OTHER'
+        "Status: $status; event 591 found: $([bool]$event591). The repair didn't return the status to Connected. Contact Microsoft Support."
+    }
+}
+```
+
+If it prints `CHECK_FAILED`, fix the error it prints and run it again. If it prints anything other than `REGISTRATION_CONNECTED` after Step 1 succeeded, contact Microsoft Support.
+
+## Step 3: Sync with Azure (optional)
+
+This uploads the current status so the Azure portal shows **Connected** without waiting for the next scheduled sync.
+
+**Changes:** uploads the cluster's status to Azure. Workloads are not affected.
+
+```powershell
+Sync-AzureStackHCI
+```

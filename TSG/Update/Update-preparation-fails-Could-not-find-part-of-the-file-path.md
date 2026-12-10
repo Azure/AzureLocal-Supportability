@@ -2,6 +2,8 @@
 
 After performing a 24H2 upgrade (Solution update from 11.* to 12.* build), the subsequent update preparation fails with a state of PreparationFailed and the error message similar to _`Could not find a part of the path`_.
 
+**Severity:** Critical. The next update can't be installed until preparation succeeds.
+
 # Symptoms
 An example of the failure message:
 ```
@@ -100,7 +102,10 @@ Node02                        1
 Node01                        1
 ```
 
-If any node has a setting of 0, this should be set to 1 using the following command.
+If any node has a setting of 0, set it to 1 by running the following command on that node.
+
+**Changes:** turns on long path support for new processes on this node. Running processes and workloads are not affected.
+
 ```powershell
 Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem -Name LongPathsEnabled -Value 1
 ```
@@ -108,8 +113,20 @@ Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem -Name LongPat
 ## 2. Restart update service
 To get update service to run with long path support and be able to extract the package with long paths, it's sufficient to restart the service, to ensure that the new process picks up the correct LongPathsEnabled setting from the registry.
 
+**Changes:** moves the update service to another node, which restarts it. Run this only while the update is in the `PreparationFailed` state, not while an update is running. Workloads are not affected.
+
 ```powershell
 Get-ClusterGroup "Azure Stack HCI Update Service Cluster Group" | Move-ClusterGroup
 ```
 
 After this completes, the update can be resumed from the portal or PowerShell.
+
+## 3. Verify the fix
+
+After you resume the update, check its state. This step changes nothing.
+
+```powershell
+Get-SolutionUpdate | Format-Table DisplayName, Version, State -AutoSize
+```
+
+The update should move from `PreparationFailed` to `Preparing` and then on to the next state. If it returns to `PreparationFailed` with the same `Could not find a part of the path` error, check step 1 on every node again; if every node shows `1`, contact Microsoft Support.
