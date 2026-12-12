@@ -27,8 +27,27 @@ In order to mitigate this issue, we must do the following:
 
 ## 1. Empty the contents of UdiSessions folder
 
+Run this on each affected node. It first measures the folder, the same as the Issue Validation command, and removes the contents only if the folder is larger than its 256 MB quota.
+
+**Changes:** deletes the files and subfolders inside C:\Observability\Download\UdiSessions on this node when the folder is over 256 MB. It doesn't delete the UdiSessions folder itself, or anything else under C:\Observability.
+
 ```PowerShell
-Get-ChildItem "C:\Observability\Download\UdiSessions" -Recurse | Remove-Item -Recurse -Force -Confirm:$true
+& {
+    $udiSessions = "C:\Observability\Download\UdiSessions"
+    if (-not (Test-Path -LiteralPath $udiSessions)) {
+        Write-Host "UdiSessions folder not found on $env:COMPUTERNAME. Nothing removed."
+        return
+    }
+    $sizeMB = [math]::Round((Get-ChildItem -LiteralPath $udiSessions -File -Recurse -Force | Measure-Object Length -Sum).Sum / 1MB, 1)
+    if ($sizeMB -le 256) {
+        Write-Host "UdiSessions is $sizeMB MB on $env:COMPUTERNAME, within its 256 MB quota. Nothing removed; this issue doesn't apply to this node."
+        return
+    }
+    Write-Host "UdiSessions is $sizeMB MB on $env:COMPUTERNAME. Removing its contents."
+    Get-ChildItem -LiteralPath $udiSessions -Force | Remove-Item -Recurse -Force -Confirm:$false
+    $afterMB = [math]::Round((Get-ChildItem -LiteralPath $udiSessions -File -Recurse -Force | Measure-Object Length -Sum).Sum / 1MB, 1)
+    Write-Host "UdiSessions is now $afterMB MB on $env:COMPUTERNAME."
+}
 ```
 ## 2. Delete stale update packages.
 The stale update packages are found on the infrastructure share, so we need to delete these each of these folders with format Solution\<version>, where \<version> is **LESS THAN OR EQUAL TO** than the current build version. 
