@@ -64,6 +64,37 @@ On the migration **source** node the failure produces two events, in different l
 
 These event IDs (21024 in the Admin log, 1106 in the Operational log) were **validated during a live reproduction of this failure on an affected Azure Local 24H2 cluster**. The query above also matches on the message text, which stays reliable if a different build happens to log the same failure under a different event ID.
 
+To get a single result for this node, run this on the migration **source** node. It searches both logs from the last 7 days for the definitive signature (the message text or `80070534`) and prints one result line. This check changes nothing.
+
+```powershell
+& {
+    $since = (Get-Date).AddDays(-7)
+    $hits = @()
+    foreach ($log in 'Microsoft-Windows-Hyper-V-VMMS-Admin', 'Microsoft-Windows-Hyper-V-VMMS-Operational') {
+        try {
+            $events = @(Get-WinEvent -FilterHashtable @{ LogName = $log; StartTime = $since } -ErrorAction Stop)
+        } catch {
+            if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $events = @() } else {
+                'SID_MAPPING_CHECK_UNAVAILABLE'
+                "Couldn't read the $log log: $($_.Exception.Message)"
+                return
+            }
+        }
+        $hits += @($events | Where-Object { $_.Message -match 'No mapping between account names' -or $_.Message -match '80070534' })
+    }
+    if ($hits.Count -gt 0) {
+        'SID_MAPPING_FAILURE_FOUND'
+        $hits | Sort-Object TimeCreated -Descending | Select-Object -First 5 | ForEach-Object { '{0:u} {1} event {2}' -f $_.TimeCreated, $_.LogName, $_.Id }
+    } else {
+        'SID_MAPPING_FAILURE_NONE'
+    }
+}
+```
+
+- `SID_MAPPING_FAILURE_FOUND`: this node logged the signature; the lines after it list the newest matching events. Continue with check 2 below.
+- `SID_MAPPING_FAILURE_NONE`: this node logged no matching event in the last 7 days. If this node was the source of the failed migration and the failure happened in that window, the failure isn't the issue documented in this article.
+- `SID_MAPPING_CHECK_UNAVAILABLE`: one of the logs couldn't be read. Run PowerShell as an administrator and run the check again.
+
 > To collect for Microsoft Support: export the **Microsoft-Windows-Hyper-V-VMMS-Admin**, **Microsoft-Windows-Hyper-V-VMMS-Operational**, and **Microsoft-Windows-Hyper-V-High-Availability-Admin** logs from the source node, and note the failing VM name and the cluster's Azure Local solution version.
 
 **2. Confirm the VM is exposed to this issue.** The affected VM was created or imported under an account whose Security Identifier (SID) does not resolve in Active Directory. This happens in either of these cases:
