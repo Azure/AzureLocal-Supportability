@@ -1,5 +1,9 @@
 # SBE fails health check with content integrity issues
 
+This guide applies only when the failure follows `Start-SolutionUpdate` (with or without `-PrepareOnly`) for an update that includes a new SBE, and that update's health check left the `SBEStagedMetadata` machine environment variable pointing at the new SBE's metadata instead of restoring it (see **Cause**). Use **Issue Validation** to confirm it: the failure detail includes `SolutionExtension content failed integrity check` and names a path under `SBE\Installed\Content` or `SBECache`.
+
+For other failures of the **SBE Test SolutionExtensionModule Health Check** ("The SolutionExtension module could not be validated"), such as staged SBE content that is corrupt or incomplete, or a module that is not correctly signed, see [AzStackHci_SBEHealth_Test-SolutionExtensionModule](../../EnvironmentValidator/Troubleshooting-SBEHealth-Test-SolutionExtensionModule.md).
+
 IMPORTANT Check your Azure local version as the scenarios will differ by version:
 * 2503 and older - can experience all 3 scenarios
 * 2504 and newer - should only experience scenario 2 (do not use the mitigation script!)
