@@ -179,6 +179,35 @@ while `SBEInstalledMetadata` still points at a metadata directory that has a rea
 
 ### 2. Reconcile the installed SBE by re-running the update
 
+First check whether an update actually failed. Re-run the Solution Builder Extension update only if one did: a re-run reconciles these variables only when an interrupted or failed update left them half-set. This read-only check runs on one machine in the cluster.
+
+```powershell
+& {
+    $updates = $null
+    try {
+        $updates = @(Get-SolutionUpdate -ErrorAction Stop)
+    }
+    catch {
+        Write-Output "UPDATE_STATE_UNAVAILABLE: Get-SolutionUpdate failed on $env:COMPUTERNAME. Error: $($_.Exception.Message)"
+        return
+    }
+    $failed = @($updates | Where-Object { "$($_.State)" -like '*Failed' })
+    if ($failed.Count -gt 0) {
+        Write-Output "FAILED_UPDATE_FOUND: $($failed.Count) update(s) in a failed state."
+        foreach ($u in $failed) { Write-Output "  $($u.DisplayName) | $($u.State) | $($u.ResourceId)" }
+    }
+    else {
+        Write-Output "NO_FAILED_UPDATE: no update is in a failed state."
+    }
+}
+```
+
+| Result | What it means | What to do |
+| --- | --- | --- |
+| `FAILED_UPDATE_FOUND` | An update is in a failed state. | Continue with this step: re-run that update to completion. |
+| `NO_FAILED_UPDATE` | No update failed. | Don't re-run the SBE update. A re-run won't reconcile variables that no failed update left behind. Go to **When to escalate** with the two variable values from step 1 and the SBE version. |
+| `UPDATE_STATE_UNAVAILABLE` | The update state couldn't be read. | Fix the error it prints and run the check once more. If it prints `UPDATE_STATE_UNAVAILABLE` again, go to **When to escalate**. |
+
 Do not edit the environment variables by hand. Instead, re-run the **Solution Builder
 Extension update** to completion so the platform re-stages the SBE and re-populates
 `SBEInstalledContent` and `SBEInstalledMetadata` consistently. This is the verbatim

@@ -334,7 +334,36 @@ Invoke-Command -ComputerName $nodes -ScriptBlock {
 
 ## Step 1: Choose the update to prepare again
 
-List the updates and note the `ResourceId` of the update whose preparation was failing. This step changes nothing.
+First check whether an update actually failed. Prepare an update again only if one did: if no update failed, there is nothing to prepare again. This read-only check runs on one machine in the cluster.
+
+```powershell
+& {
+    $updates = $null
+    try {
+        $updates = @(Get-SolutionUpdate -ErrorAction Stop)
+    }
+    catch {
+        Write-Output "UPDATE_STATE_UNAVAILABLE: Get-SolutionUpdate failed on $env:COMPUTERNAME. Error: $($_.Exception.Message)"
+        return
+    }
+    $failed = @($updates | Where-Object { "$($_.State)" -like '*Failed' })
+    if ($failed.Count -gt 0) {
+        Write-Output "FAILED_UPDATE_FOUND: $($failed.Count) update(s) in a failed state."
+        foreach ($u in $failed) { Write-Output "  $($u.DisplayName) | $($u.State) | $($u.ResourceId)" }
+    }
+    else {
+        Write-Output "NO_FAILED_UPDATE: no update is in a failed state."
+    }
+}
+```
+
+| Result | What it means | What to do |
+| --- | --- | --- |
+| `FAILED_UPDATE_FOUND` | An update is in a failed state. | Continue with the rest of step 1 and with step 2 for that update. |
+| `NO_FAILED_UPDATE` | No update failed. | Don't prepare one again. Skip the rest of step 1 and step 2, and run step 3 with the time you finished the mitigation (in UTC, for example `2026-12-08T16:30:12Z`) as its start time, to confirm the update service hasn't been terminated since. |
+| `UPDATE_STATE_UNAVAILABLE` | The update state couldn't be read. | Fix the error it prints and run the check once more. If it prints `UPDATE_STATE_UNAVAILABLE` again, contact Microsoft Support. |
+
+If an update failed, list the updates and note the `ResourceId` of the update whose preparation was failing. This step changes nothing.
 
 ```powershell
 Get-SolutionUpdate | Format-Table ResourceId, DisplayName, State

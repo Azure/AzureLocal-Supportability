@@ -42,7 +42,35 @@ Get-ClusterGroup -Name "*control-plan*" | Start-ClusterGroup
 Get-ClusterGroup -Name "*control-plan*"
 ```
 
-Then retry the update.
+# Retry the update only if an update failed
+The ARB VM resource can go offline when no update is running. Retry an update only if one actually failed; otherwise there is nothing to retry. This read-only check lists updates in a failed state. Run it on one machine in the cluster.
+
+```powershell
+& {
+    $updates = $null
+    try {
+        $updates = @(Get-SolutionUpdate -ErrorAction Stop)
+    }
+    catch {
+        Write-Output "UPDATE_STATE_UNAVAILABLE: Get-SolutionUpdate failed on $env:COMPUTERNAME. Error: $($_.Exception.Message)"
+        return
+    }
+    $failed = @($updates | Where-Object { "$($_.State)" -like '*Failed' })
+    if ($failed.Count -gt 0) {
+        Write-Output "FAILED_UPDATE_FOUND: $($failed.Count) update(s) in a failed state."
+        foreach ($u in $failed) { Write-Output "  $($u.DisplayName) | $($u.State) | $($u.ResourceId)" }
+    }
+    else {
+        Write-Output "NO_FAILED_UPDATE: no update is in a failed state."
+    }
+}
+```
+
+| Result | What it means | What to do |
+| --- | --- | --- |
+| `FAILED_UPDATE_FOUND` | An update is in a failed state. | Retry that update the same way you started it (the Azure portal or PowerShell). |
+| `NO_FAILED_UPDATE` | No update failed. | Don't retry one. Starting the ARB VM resource was the whole fix: confirm that the last command in the previous block shows the resource `Online`. |
+| `UPDATE_STATE_UNAVAILABLE` | The update state couldn't be read. | Fix the error it prints and run the check once more. If it prints `UPDATE_STATE_UNAVAILABLE` again, contact Microsoft support. |
 
 ---
 
