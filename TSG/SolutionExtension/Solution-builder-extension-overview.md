@@ -53,6 +53,15 @@ Microsoft understands that dealing with with ETL logs is not always convenient s
 
 Prior to solution version 10.2411.0.x, text-based solution builder extension logs may have been created at `C:\SBELogs`; however, logs at this location may be incomplete and the ETL based logs may need to be consulted.
 
+Files in these folders are expected on a healthy system: solution extension operations write logs there whether they succeed or fail, so files being present doesn't by itself indicate a problem. When troubleshooting a failure, look for files written at or after the time of the failure, for example:
+```powershell
+$failureTime = [datetime]"2025-01-31T14:00"  # <-- replace with the time of the failure (this server's local time)
+$sbeLogFolders = @("C:\Observability\OEMDiagnostics", "D:\CloudContent\MASLogs\SBELogs", "C:\CloudContent\MASLogs\SBELogs", "C:\SBELogs") | Where-Object { Test-Path -LiteralPath $_ }
+if (-not $sbeLogFolders) { "No SBE log folder exists on $env:COMPUTERNAME." } else {
+    Get-ChildItem -Path $sbeLogFolders -File -Recurse -ErrorAction SilentlyContinue | Where-Object LastWriteTime -ge $failureTime | Sort-Object LastWriteTime | Format-Table LastWriteTime, Length, FullName -AutoSize
+}
+```
+
 ## Extension-specific logs
 As each solution extension is executing partner authored logic, the extension may create additional log files at other locations.  Consult the release notes and other documentation provided by the extension publisher for details where to find addition log files that could assist in troubleshooting.
 
