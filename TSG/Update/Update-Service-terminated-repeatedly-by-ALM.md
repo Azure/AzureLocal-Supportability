@@ -28,11 +28,30 @@ Azure Stack HCI Update Service Cluster Group Node01    Online
 
 The service that enforces the update service memory limit writes these events to the Application log, with event ID 1 and level Error. On older releases it is the Agent Lifecycle Agent (ALM), and its events use the provider name `AzureStack Agent Lifecycle Agent`. On newer releases, including 2701, the Resource Governor Agent (`AzureStack Resource Governor Agent`) writes them, and its events use the provider name `ResourceGovernorAgent`. The message text is the same for both.
 
-Run the following block to find events indicating that the update service was terminated due to exceeding the memory limit. It checks both provider names, so it works on every release. It reads only events written in the last `$hoursBack` hours (24 by default), so terminations from a problem that ended earlier aren't reported. Set `$hoursBack` on the first line so that the window covers your most recent update preparation attempt. This block changes nothing.
+Run the following block to find events indicating that the update service was terminated due to exceeding the memory limit. It checks both provider names, so it works on every release. On a machine where [step 2 of Verify the fix](#step-2-prepare-the-update-again-with-preparation-only-and-note-the-start-time) recorded the start time of a new preparation, it reads only events written since that time, so terminations from before the mitigation aren't reported and the result shows whether the fix worked. On any other machine it reads only events written in the last `$hoursBack` hours (24 by default), so terminations from a problem that ended earlier aren't reported; set `$hoursBack` on the first line so that the window covers your most recent update preparation attempt. The result line says which start time it used. This block changes nothing.
 
 ```powershell
 $hoursBack = 24
 $start = [DateTime]::UtcNow.AddHours(-$hoursBack)
+$startSource = "the last $hoursBack hours"
+$recordNote = $null
+$recordFile = Join-Path $env:ProgramData 'AzureLocal-UpdateServiceMemory\prep-start-utc.txt'
+if (Test-Path -Path $recordFile) {
+    $recorded = $null
+    try {
+        $recorded = [datetime]::Parse((Get-Content -Path $recordFile -Raw -ErrorAction Stop).Trim(), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
+    }
+    catch {
+        $recorded = $null
+    }
+    if ($recorded -and $recorded.Kind -eq [DateTimeKind]::Utc) {
+        $start = $recorded
+        $startSource = 'the preparation start recorded by step 2 of Verify the fix'
+    }
+    else {
+        $recordNote = "The recorded preparation start time in $recordFile couldn't be read, so the block used the last $hoursBack hours instead."
+    }
+}
 $startUtc = $start.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture)
 $events = $null
 $readError = $null
@@ -46,29 +65,30 @@ catch {
 if ($readError) {
     "EVENT_LOG_NOT_READ on $($env:COMPUTERNAME): the Application log couldn't be read, so this result says nothing about terminations. Error: $readError"
 } elseif ($events.Count -gt 0) {
-    "UPDATE_SERVICE_TERMINATED: $($events.Count) update service termination event(s) on $($env:COMPUTERNAME) since $startUtc (UTC)."
+    "UPDATE_SERVICE_TERMINATED: $($events.Count) update service termination event(s) on $($env:COMPUTERNAME) since $startUtc (UTC), $startSource."
     $events | Select-Object @{n='TimeCreatedUtc';e={$_.TimeCreated.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)}}, ProviderName, Id, Message | Format-List
 } else {
     $oldest = $null
     try { $oldest = Get-WinEvent -LogName Application -Oldest -MaxEvents 1 -ErrorAction Stop } catch { $oldest = $null }
     if ($oldest -and $oldest.TimeCreated.ToUniversalTime() -le $start) {
-        "NO_TERMINATION_IN_WINDOW: no update service termination events on $($env:COMPUTERNAME) since $startUtc (UTC)."
+        "NO_TERMINATION_IN_WINDOW: no update service termination events on $($env:COMPUTERNAME) since $startUtc (UTC), $startSource."
     } else {
         "LOG_DOES_NOT_COVER_WINDOW on $($env:COMPUTERNAME): the Application log holds no events from before $startUtc (UTC). It was cleared or has rolled over, so terminations in the window may have been lost."
     }
 }
+if ($recordNote) { $recordNote }
 ```
 
 The block prints one result line first:
 
 - `UPDATE_SERVICE_TERMINATED`: the update service was terminated for exceeding its memory limit on this machine during the window. The events follow, newest first, with their times in UTC. This is the issue documented in this article.
-- `NO_TERMINATION_IN_WINDOW`: no such termination on this machine during the window. If your most recent preparation attempt started before the time the line prints, the window doesn't cover it: raise `$hoursBack` to cover it and run the block once more. If that attempt started inside the window and has finished, the update service wasn't terminated for exceeding its memory limit on this machine during it. If it's still running, run the block once more after it finishes.
-- `LOG_DOES_NOT_COVER_WINDOW`: the Application log on this machine doesn't go back to the start of the window, so the block can't tell whether the update service was terminated. Set `$hoursBack` to a smaller window that still covers your most recent preparation attempt and run the block once more. If it prints `LOG_DOES_NOT_COVER_WINDOW` again, the log no longer holds that attempt: use [Verify the fix](#verify-the-fix) during the next preparation instead.
+- `NO_TERMINATION_IN_WINDOW`: no such termination on this machine during the window. If the line says it used the preparation start recorded by step 2 of Verify the fix, the window covers that preparation. Otherwise, if your most recent preparation attempt started before the time the line prints, the window doesn't cover it: raise `$hoursBack` to cover it and run the block once more. If that attempt started inside the window and has finished, the update service wasn't terminated for exceeding its memory limit on this machine during it. If it's still running, run the block once more after it finishes.
+- `LOG_DOES_NOT_COVER_WINDOW`: the Application log on this machine doesn't go back to the start of the window, so the block can't tell whether the update service was terminated. If the window starts at the preparation start recorded by step 2 of Verify the fix, the log no longer holds that preparation: run step 2 and step 3 of [Verify the fix](#verify-the-fix) again, once, and run step 3 as soon as preparation ends; if this block then prints `LOG_DOES_NOT_COVER_WINDOW` again, contact Microsoft Support. Otherwise, set `$hoursBack` to a smaller window that still covers your most recent preparation attempt and run the block once more. If it prints `LOG_DOES_NOT_COVER_WINDOW` again, the log no longer holds that attempt: use [Verify the fix](#verify-the-fix) during the next preparation instead.
 - `EVENT_LOG_NOT_READ`: the Application log couldn't be read, so the block found nothing either way. Fix the cause in the error (for example, run PowerShell as an administrator) and run the block once more. If it prints `EVENT_LOG_NOT_READ` again, contact Microsoft Support.
 
 Sample output from an older release (on newer releases, `ProviderName` is `ResourceGovernorAgent`):
 ```
-UPDATE_SERVICE_TERMINATED: 1 update service termination event(s) on Node01 since 2025-10-09T19:00:00.000Z (UTC).
+UPDATE_SERVICE_TERMINATED: 1 update service termination event(s) on Node01 since 2025-10-09T19:00:00.000Z (UTC), the last 24 hours.
 
 TimeCreatedUtc : 2025-10-10 18:46:46
 ProviderName   : AzureStack Agent Lifecycle Agent
@@ -373,7 +393,7 @@ Get-SolutionUpdate | Format-Table ResourceId, DisplayName, State
 
 **Changes:** starts preparation (download and pre-update health checks) for that one update. It doesn't install the update, and running VMs aren't affected.
 
-**Stop here and confirm.** The cluster administrator confirms which update was being prepared and puts its `ResourceId` from step 1 on the first line of the block below. The block takes the start time in UTC and starts preparation right after it, so step 3 counts only terminations from this preparation. It uses `-PrepareOnly`, so nothing is installed; after it, install this update with PowerShell, not the Azure portal. Run the block on one machine in the cluster. Done when the administrator has put the update's `ResourceId` in the block.
+**Stop here and confirm.** The cluster administrator confirms which update was being prepared and puts its `ResourceId` from step 1 on the first line of the block below. The block takes the start time in UTC and starts preparation right after it, so step 3 counts only terminations from this preparation. It also saves that start time in a folder under `$env:ProgramData` on this machine, so the detection block in [Issue Validation](#issue-validation) counts only terminations since then on this machine. It uses `-PrepareOnly`, so nothing is installed; after it, install this update with PowerShell, not the Azure portal. Run the block on one machine in the cluster, preferably the owner of the `Azure Stack HCI Update Service Cluster Group`. Done when the administrator has put the update's `ResourceId` in the block.
 
 ```powershell
 $updateId = '<ResourceId of the update you were preparing>'
@@ -383,6 +403,15 @@ try {
     $prepStart = (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
     $update[0] | Start-SolutionUpdate -PrepareOnly -ErrorAction Stop | Out-Null
     "USM_PREP_STARTED: preparation of $updateId started at $prepStart (UTC)."
+    try {
+        $recordFolder = Join-Path $env:ProgramData 'AzureLocal-UpdateServiceMemory'
+        New-Item -Path $recordFolder -ItemType Directory -Force -ErrorAction Stop | Out-Null
+        Set-Content -Path (Join-Path $recordFolder 'prep-start-utc.txt') -Value $prepStart -Encoding Ascii -ErrorAction Stop
+        "The start time is saved in $recordFolder on $($env:COMPUTERNAME)."
+    }
+    catch {
+        "The start time couldn't be saved on $($env:COMPUTERNAME) ($($_.Exception.Message)). Step 3 still works with the time on the line above."
+    }
 }
 catch {
     "USM_PREP_NOT_STARTED: $($_.Exception.Message)"
@@ -461,3 +490,11 @@ Check the result line on every machine the `Machines in the cluster` line names.
 - `USM_NO_PREP_START`: the first line doesn't hold the start time from step 2, so nothing was checked. Put the time from the `USM_PREP_STARTED` line on the first line, ending in `Z`, and run the block once more; if step 2 hasn't printed `USM_PREP_STARTED`, run step 2 first.
 
 If the check prints `USM_RAN_CLEAN_SINCE_START` on every machine, but once preparation ends the update's `State` isn't `ReadyToInstall`, the update service wasn't terminated during this preparation. Don't apply another mitigation from this article: for `HealthCheckFailed`, find and fix the failed health checks with the PowerShell steps in [Troubleshoot health check failures](https://learn.microsoft.com/azure/azure-local/manage/troubleshoot-health-check-failures?pivots=management-tool-powershell#viewing-health-check-or-readiness-results), not **Try again** in the Azure portal, because this update was prepared with PowerShell; for another failed state, such as `DownloadFailed` or `PreparationFailed`, find and fix the cause with [Troubleshoot solution updates](https://learn.microsoft.com/azure/azure-local/update/update-troubleshooting-23h2), but don't use its **Resume an update** steps: `Start-SolutionUpdate` without `-PrepareOnly` continues into installation, and **Try again** in the Azure portal isn't supported after a PowerShell preparation. Then run step 2 and step 3 again, once. If the update still doesn't reach `ReadyToInstall`, contact Microsoft Support.
+
+## Step 4: Remove the recorded start time
+
+As the last step of this article, remove the start time that step 2 saved. Run this block on the machine where you ran step 2. The detection block in [Issue Validation](#issue-validation) on that machine counts only terminations since that preparation as long as the saved time is there.
+
+```powershell
+Remove-Item -Path (Join-Path $env:ProgramData 'AzureLocal-UpdateServiceMemory') -Recurse -Force -ErrorAction SilentlyContinue
+```
