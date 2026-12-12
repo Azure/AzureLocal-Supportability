@@ -258,24 +258,38 @@ In converged deployments, the Storage Connections validator will create a tempor
    - That no firewall rules or other configuration are blocking APIPA traffic.
    - Verify that the TOR switches have correctly learned the MAC addresses of the VM Network Adapters by checking their ARP or MAC address tables.
 
-5. Cleanup the temporary VM Switch and Network Adapters after testing:
+5. Cleanup the temporary VM Switch and Network Adapters after testing. Run this on each host in the same PowerShell session as steps 1 and 2, so that it reuses their `$switchName` and `$storageVlans` values.
+
+   **Changes:** removes the `VMNet-<VLAN>` network adapters that step 2 created on the temporary switch, and the temporary switch that step 1 created. It doesn't remove other host network adapters or other virtual switches.
 
    ```powershell
-   $switchName = "Test-Switch"
-   Get-VMNetworkAdapter -ManagementOS | Remove-VMNetworkAdapter
-   Get-VMSwitch -Name $switchName | Remove-VMSwitch
+   & {
+       if (-not $switchName -or -not $storageVlans) {
+           Write-Host "`$switchName and `$storageVlans aren't set in this session. No changes made. Set them to the values you used in steps 1 and 2, then run this again."
+           return
+       }
+       foreach ($vlan in $storageVlans) {
+           Get-VMNetworkAdapter -ManagementOS -Name "VMNet-$vlan" -ErrorAction SilentlyContinue | Where-Object SwitchName -eq $switchName | Remove-VMNetworkAdapter
+       }
+       Get-VMSwitch -Name $switchName | Remove-VMSwitch
+   }
    ```
 
 #### Separate Storage (ComputeManagement + Storage) deployments
 
-1. Temporarily configure the Storage VLAN on each Storage Adapter on each node
+1. Temporarily configure the Storage VLAN on each Storage Adapter on each node. Keep this PowerShell session open: step 3 uses the values it records.
+
+   **Changes:** sets the VLAN ID on each adapter in `$storageAdapters`, and records and prints the VLAN ID each adapter had before. It doesn't change other adapters.
 
    ```powershell
    $storageAdapters = @("ethernet 3", "ethernet 4") # <-- replace with your storage adapter names
    $storageVlans = @("711", "712") # <-- replace with your storage VLANs
+   $originalVlanIds = @{}
 
    foreach ($adapterName in $storageAdapters) {
        $vlanId = $storageVlans[$storageAdapters.IndexOf($adapterName)]
+       $originalVlanIds[$adapterName] = (Get-NetAdapterAdvancedProperty -Name $adapterName -RegistryKeyword "VLANID").RegistryValue[0]
+       Write-Host "$adapterName : VLAN ID was $($originalVlanIds[$adapterName]), setting it to $vlanId"
        Set-NetAdapterAdvancedProperty -Name $adapterName -RegistryKeyword "VLANID" -RegistryValue $vlanId
    }
    ```
@@ -295,13 +309,30 @@ In converged deployments, the Storage Connections validator will create a tempor
 
    If one specific ping is failing, double review the flow chart above, focussing on the specific adapter and its TOR configuration.
 
-3. Remove the temporary VLAN configuration from each Storage Adapter on each node
+3. Remove the temporary VLAN configuration from each Storage Adapter on each node. Run this in the same PowerShell session as step 1, so that it reuses `$storageAdapters`, `$storageVlans`, and the VLAN IDs that step 1 recorded.
+
+   **Changes:** sets the VLAN ID on each adapter in `$storageAdapters` back to the value it had before step 1, only if the adapter still has the VLAN that step 1 set. It doesn't change other adapters, or adapters whose VLAN ID was changed after step 1.
 
    ```powershell
-   $storageAdapters = @("ethernet 3", "ethernet 4") # <-- replace with your storage adapter names
-
-   foreach ($adapterName in $storageAdapters) {
-       Set-NetAdapterAdvancedProperty -Name $adapterName -RegistryKeyword "VLANID" -RegistryValue 0
+   & {
+       if (-not $storageAdapters -or -not $storageVlans -or $null -eq $originalVlanIds) {
+           Write-Host "The step 1 values aren't set in this session. No changes made. Set the VLAN ID on each storage adapter back to the value step 1 printed for it."
+           return
+       }
+       foreach ($adapterName in $storageAdapters) {
+           $testVlanId = $storageVlans[$storageAdapters.IndexOf($adapterName)]
+           if (-not $originalVlanIds.ContainsKey($adapterName)) {
+               Write-Host "$adapterName : no VLAN ID recorded by step 1. Not changed."
+               continue
+           }
+           $currentVlanId = (Get-NetAdapterAdvancedProperty -Name $adapterName -RegistryKeyword "VLANID").RegistryValue[0]
+           if ($currentVlanId -ne $testVlanId) {
+               Write-Host "$adapterName : VLAN ID is $currentVlanId, not the $testVlanId that step 1 set. Not changed."
+           } else {
+               Set-NetAdapterAdvancedProperty -Name $adapterName -RegistryKeyword "VLANID" -RegistryValue $originalVlanIds[$adapterName]
+               Write-Host "$adapterName : VLAN ID set back to $($originalVlanIds[$adapterName])"
+           }
+       }
    }
    ```
 

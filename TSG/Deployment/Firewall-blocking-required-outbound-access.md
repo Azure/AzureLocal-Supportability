@@ -35,9 +35,15 @@ foreach ($url in $CrlUrls) {
 
 if ($AnyCrlBlocked -eq $false) {
     Write-Host -ForegroundColor Green "Succeeded in connecting to the three CRL sites. This indicates the issue you hit is NOT the one captured in this document. Please skip below steps"
+    Write-Output "CRL_ENDPOINTS_REACHABLE"
+} else {
+    Write-Output "CRL_ENDPOINT_BLOCKED"
 }
 ```
-If you see the message "Failed to connect to ...", follow the below mitigation details to resolve the issue. Otherwise, if you do see the message "Succeeded in connecting to the three CRL sites", please skip the below sections.
+The last line of the output is the result:
+
+- `CRL_ENDPOINT_BLOCKED`: at least one CRL site couldn't be reached on port 80; the "Failed to connect to ..." lines above it name each one. Follow the mitigation details below to resolve the issue.
+- `CRL_ENDPOINTS_REACHABLE`: this node reached all three CRL sites. This isn't the issue in this article; skip the sections below.
  
 
 # Cause

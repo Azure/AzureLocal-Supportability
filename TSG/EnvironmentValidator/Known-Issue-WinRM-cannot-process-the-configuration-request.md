@@ -24,23 +24,40 @@ If it returns a '*' you are impacted by this issue.
 
 Clear the trustedHost entries on each node of the cluster, run the following script:
 
+**Changes:** removes only the `'*'` entry from the TrustedHosts setting on this node. If `'*'` was the only entry, the setting is cleared; any other hosts in the list stay. A node whose setting has no `'*'` entry isn't changed.
+
 ```PowerShell
-Write-Host "Clearing TrustedHosts setting on $ENV:COMPUTERNAME";
-$current = (Get-Item WSMan:\localhost\Client\TrustedHosts -ErrorAction Stop).Value;
-if ($current -eq '*') {
-    Clear-Item -Path WSMan:\localhost\Client\TrustedHosts -Force -ErrorAction Stop;
-} else {
-    Write-Host "TrustedHosts setting on $ENV:COMPUTERNAME is '$current', not '*'. Leaving it unchanged.";
+& {
+    Write-Host "Removing the '*' entry from TrustedHosts on $ENV:COMPUTERNAME";
+    $current = [string](Get-Item WSMan:\localhost\Client\TrustedHosts -ErrorAction Stop).Value;
+    $entries = @($current -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ });
+    if ($entries -contains '*') {
+        $rest = @($entries | Where-Object { $_ -ne '*' });
+        if ($rest.Count -eq 0) {
+            Clear-Item -Path WSMan:\localhost\Client\TrustedHosts -Force -ErrorAction Stop;
+        } else {
+            Set-Item -Path WSMan:\localhost\Client\TrustedHosts -Value ($rest -join ',') -Force -ErrorAction Stop;
+        }
+    } else {
+        Write-Host "TrustedHosts setting on $ENV:COMPUTERNAME is '$current' and has no '*' entry. Leaving it unchanged.";
+    }
 }
 ```
 
-Verify the setting 
-```
+Verify the setting on each node of the cluster:
+```PowerShell
 $trustedHosts = (Get-Item WSMan:\localhost\Client\TrustedHosts).Value;
 Write-Host "TrustedHosts setting on $ENV:COMPUTERNAME is '$trustedHosts'";
+$entries = @([string]$trustedHosts -split ',' | ForEach-Object { $_.Trim() });
+if ($entries -contains '*') {
+    Write-Output "TRUSTEDHOSTS_WILDCARD_REMAINS"
+} else {
+    Write-Output "TRUSTEDHOSTS_WILDCARD_CLEARED"
+}
 ```
 
-This should output `TrustedHosts setting on node1 is ''`
+- `TRUSTEDHOSTS_WILDCARD_CLEARED`: the `'*'` entry is gone on this node. The setting is either empty (`TrustedHosts setting on node1 is ''`) or a list of other hosts, which the script above keeps on purpose.
+- `TRUSTEDHOSTS_WILDCARD_REMAINS`: the setting on this node still contains `'*'`. Run the script above again on this node.
 
 # Cause
 

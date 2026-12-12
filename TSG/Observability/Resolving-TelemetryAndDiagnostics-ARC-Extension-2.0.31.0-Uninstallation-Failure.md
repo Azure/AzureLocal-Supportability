@@ -10,6 +10,34 @@ Due to a [high memory consumption issue](./MonitoringPlatformAgent-MemoryConsump
 ### Symptoms
 On the Azure Portal, in the Extensions tab of the Azure Local cluster resource, the **Version** will be either 2.0.31.0 or 2.0.30.0, and the **Status** will be Failed. This TSG only needs to be done on nodes for which the Status is Failed. After using this TSG to resolve this rollback issue, the portal should look similar to this: ![portal2.0.30.0healthy.png](./portal2.0.30.0healthy.png)
 
+### Issue Validation
+To check a node from PowerShell instead of the portal, first run steps 5 and 6 under **Mitigation Details** on that node. They read the node's Azure Arc details and sign in to Azure; `Get-AzConnectedMachineExtension` needs the Az.ConnectedMachine module. Then run this on the same node. It reads the node's TelemetryAndDiagnostics extension and prints one result line. This check changes nothing.
+
+```powershell
+& {
+    try {
+        $arcInfo = & azcmagent show -j | ConvertFrom-Json
+        $extension = Get-AzConnectedMachineExtension -ResourceGroupName $arcInfo.resourceGroup -SubscriptionId $arcInfo.subscriptionId -MachineName $env:COMPUTERNAME -Name 'AzureEdgeTelemetryAndDiagnostics' -ErrorAction Stop
+    } catch {
+        'TELEMETRY_EXTENSION_STATE_UNAVAILABLE'
+        "Couldn't read the AzureEdgeTelemetryAndDiagnostics extension: $($_.Exception.Message)"
+        return
+    }
+    $version = [string]$extension.TypeHandlerVersion
+    $state = [string]$extension.ProvisioningState
+    if ($state -eq 'Failed' -and $version -in '2.0.31.0', '2.0.30.0') {
+        'TELEMETRY_EXTENSION_ROLLBACK_FAILED'
+    } else {
+        'TELEMETRY_EXTENSION_ROLLBACK_FAILURE_NONE'
+    }
+    "Extension version: $version; status: $state"
+}
+```
+
+- `TELEMETRY_EXTENSION_ROLLBACK_FAILED`: the extension version is 2.0.31.0 or 2.0.30.0 and its status is Failed. This node needs the mitigation below.
+- `TELEMETRY_EXTENSION_ROLLBACK_FAILURE_NONE`: the extension isn't in that state on this node, so this TSG doesn't need to be done on it.
+- `TELEMETRY_EXTENSION_STATE_UNAVAILABLE`: the extension couldn't be read, for example because you aren't signed in to Azure. Fix the error it prints and run the check again.
+
 ### Root Cause
 This issue is caused by **lingering process handles** on extension folders or binaries from either extension version. These open handles prevent the uninstall or install operations from completing successfully, which in turn blocks the downgrade proc
  
@@ -72,6 +100,7 @@ New-AzConnectedMachineExtension `
 ```Powershell
 Get-AzConnectedMachineExtension -ResourceGroupName $rgName -SubscriptionId $subscriptionId -MachineName $($env:COMPUTERNAME) -Name "AzureEdgeTelemetryAndDiagnostics"
 ```
+You can also run the check in **Issue Validation** again. Once the installation finishes, it should print `TELEMETRY_EXTENSION_ROLLBACK_FAILURE_NONE`.
 
 ## Restoring the Metrics Pipeline
 After step 7 succeeds, your issue is resolved. However, rolling back from extension version 2.0.31.0 to 2.0.30.0 will leave your node without an existing Metrics pipeline. In order to restore Metrics, please run the commands in step 4 of this guide:
