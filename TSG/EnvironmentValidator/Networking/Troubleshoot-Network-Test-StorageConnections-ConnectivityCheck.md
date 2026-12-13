@@ -214,6 +214,8 @@ The simplest way to validate any configuration changes is to run the storage con
 
 Run the following block on one machine in the deployment, in an elevated Windows PowerShell session. It finds the newest installed AzStackHci.EnvironmentChecker module and picks the command for that version. It uses the newest deployment answer file in `C:\MASLogs` (named `Unattended-<date>.json`); to use another answer file, put its full path on the `$answerFilePath` line. It opens a session to each machine listed in the answer file (by its IPv4 address when the answer file has one) with the account you're signed in with, runs the check, and removes the sessions. It never prompts. To use another account, such as the machines' local administrator, change the `$credential` line to `$credential = Get-Credential` before you run the block. If your deployment uses a proxy, set `$proxyEnabled` to `$true`; only the 10.2505 to 10.2510 command uses it. The check changes no configuration: like the deployment validation, it creates temporary test adapters on converged deployments and removes them.
 
+Run this block on one machine in the deployment; it connects to every machine itself.
+
 ```powershell
 & {
     # Settings you can change before you run the block:
