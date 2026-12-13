@@ -84,7 +84,7 @@ To get a single result for this node, run this on the migration **source** node.
     }
     if ($hits.Count -gt 0) {
         'SID_MAPPING_FAILURE_FOUND'
-        $hits | Sort-Object TimeCreated -Descending | Select-Object -First 5 | ForEach-Object { '{0:u} {1} event {2}' -f $_.TimeCreated, $_.LogName, $_.Id }
+        $hits | Sort-Object TimeCreated -Descending | Select-Object -First 5 | ForEach-Object { '{0:u} {1} event {2}' -f $_.TimeCreated.ToUniversalTime(), $_.LogName, $_.Id }
     } else {
         'SID_MAPPING_FAILURE_NONE'
     }

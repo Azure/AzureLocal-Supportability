@@ -495,6 +495,13 @@ If the check prints `USM_RAN_CLEAN_SINCE_START` on every machine, but once prepa
 
 As the last step of this article, remove the start time that step 2 saved. Run this block on the machine where you ran step 2. The detection block in [Issue Validation](#issue-validation) on that machine counts only terminations since that preparation as long as the saved time is there.
 
+**Changes:** deletes only the `%ProgramData%\AzureLocal-UpdateServiceMemory` folder that step 2 created on this machine. Nothing else changes.
+
 ```powershell
-Remove-Item -Path (Join-Path $env:ProgramData 'AzureLocal-UpdateServiceMemory') -Recurse -Force -ErrorAction SilentlyContinue
+& {
+    $recordFolder = Join-Path $env:ProgramData 'AzureLocal-UpdateServiceMemory'
+    Remove-Item -LiteralPath $recordFolder -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $recordFolder) { "USM_RECORD_NOT_REMOVED on $($env:COMPUTERNAME): delete $recordFolder as an administrator." }
+    else { "USM_RECORD_REMOVED on $($env:COMPUTERNAME)." }
+}
 ```

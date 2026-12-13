@@ -179,7 +179,7 @@ while `SBEInstalledMetadata` still points at a metadata directory that has a rea
 
 ### 2. Reconcile the installed SBE by re-running the update
 
-First check whether an update actually failed. Re-run the Solution Builder Extension update only if one did: a re-run reconciles these variables only when an interrupted or failed update left them half-set. This read-only check runs on one machine in the cluster.
+First check whether an update is in a failed state, because that decides which update to run: finish the failed one, or start the latest Solution Builder Extension update. This read-only check runs on one machine in the cluster.
 
 ```powershell
 & {
@@ -205,7 +205,7 @@ First check whether an update actually failed. Re-run the Solution Builder Exten
 | Result | What it means | What to do |
 | --- | --- | --- |
 | `FAILED_UPDATE_FOUND` | An update is in a failed state. | Continue with this step: re-run that update to completion. |
-| `NO_FAILED_UPDATE` | No update failed. | Don't re-run the SBE update. A re-run won't reconcile variables that no failed update left behind. Go to **When to escalate** with the two variable values from step 1 and the SBE version. |
+| `NO_FAILED_UPDATE` | No update is in a failed state. | Continue with this step: install the latest available Solution Builder Extension update and let it run to completion. |
 | `UPDATE_STATE_UNAVAILABLE` | The update state couldn't be read. | Fix the error it prints and run the check once more. If it prints `UPDATE_STATE_UNAVAILABLE` again, go to **When to escalate**. |
 
 Do not edit the environment variables by hand. Instead, re-run the **Solution Builder

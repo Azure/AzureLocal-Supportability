@@ -84,6 +84,10 @@ Run this on the node you are adding. The node isn't a cluster member yet, so run
             "The NetworkATC feature is installed on $env:COMPUTERNAME, but the NetworkATC service doesn't exist."
         }
     }
+    elseif (-not $featureError -and $installState -notin @('Installed', 'Available')) {
+        'NETWORKATC_FEATURE_PENDING'
+        "The NetworkATC feature on $env:COMPUTERNAME is $installState. This check passes only when the feature is Installed with the service running, or Available."
+    }
     else {
         'NETWORKATC_READY'
         if ($service) {
@@ -121,6 +125,7 @@ The first line of the output is the result:
 | --- | --- | --- |
 | `NETWORKATC_SERVICE_STOPPED` | The feature is installed, but the service isn't running. | Follow [Failure: NetworkATC Service Not Running](#failure-networkatc-service-not-running). |
 | `NETWORKATC_FEATURE_UNAVAILABLE` | The feature isn't installed and can't be installed. | Follow [Failure: NetworkATC Feature Not Installed](#failure-networkatc-feature-not-installed). |
+| `NETWORKATC_FEATURE_PENDING` | A feature install or removal is waiting for a restart (InstallState `InstallPending` or `UninstallPending`). The check fails in this state. | Restart the node you are adding to finish the pending change, then run this block once more. |
 | `NETWORKATC_READY` | The service is running, or the feature is available and Add-Server installs it. | The node meets this check's requirements. Retry the Add-Server operation. |
 
 The lines after the result show the service state and, when the service is running, whether `Get-NetIntent` answers and the configuration and provisioning status of any intents the node already has. A new node often has no intents yet; that's expected.
