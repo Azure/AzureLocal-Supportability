@@ -232,18 +232,47 @@ Re-run the same **update readiness** check that first surfaced this warning, and
 re-evaluate SBE health. If you are not sure what that means: in the Azure portal, open the
 cluster's **Updates** page and run the update readiness (validation) check again; or on a node,
 an administrator can trigger a fresh system health check with `Invoke-SolutionUpdatePrecheck
--SystemHealth`:
+-SystemHealth`. Run it in a PowerShell session you keep open, because it first notes the
+`HealthCheckDate` of the last check so that the next block can tell when the new check has finished:
 
 ```powershell
-# Trigger a fresh system health check (this re-runs the SBE health checks)
+# Note when the last health check finished, then trigger a fresh system health check (this re-runs the SBE health checks)
+$healthCheckBefore = (Get-SolutionUpdateEnvironment).HealthCheckDate
+"HealthCheckDate before the check: $healthCheckBefore"
 Invoke-SolutionUpdatePrecheck -SystemHealth
 ```
 
-The check takes a few minutes. Wait, then read the health state. `HealthCheckDate` must be later than the time you started the check; if it isn't, the check hasn't finished, so wait and run this again:
+The check usually takes a few minutes. Wait, then read the health state in the same session:
 
 ```powershell
-Get-SolutionUpdateEnvironment | Format-List HealthState, HealthCheckDate
+& {
+    if (-not (Get-Variable -Name healthCheckBefore -ErrorAction SilentlyContinue)) {
+        'HEALTH_CHECK_START_NOT_RECORDED'
+        'Run the previous block in this session first.'
+        return
+    }
+    $updateEnvironment = Get-SolutionUpdateEnvironment
+    if ("$($updateEnvironment.HealthState)" -ne 'InProgress' -and $updateEnvironment.HealthCheckDate -gt $healthCheckBefore) {
+        'HEALTH_CHECK_FINISHED'
+    } else {
+        'HEALTH_CHECK_NOT_FINISHED'
+    }
+    "HealthState: $($updateEnvironment.HealthState)"
+    "HealthCheckDate: $($updateEnvironment.HealthCheckDate)"
+    "HealthCheckDate before the check: $healthCheckBefore"
+}
 ```
+
+- `HEALTH_CHECK_FINISHED`: `HealthState` isn't `InProgress` and `HealthCheckDate` is later than
+  before the check, so the result shown is from the new check.
+- `HEALTH_CHECK_NOT_FINISHED`: the check hasn't finished. Wait and run the block again. The update
+  service can wait up to two hours before the check starts, and `HealthCheckDate` doesn't change
+  while it waits. `HealthCheckDate` is a UTC time, so compare it only with the value noted before
+  the check, not with your local clock. If it still hasn't changed after about five hours, run
+  `Invoke-SolutionUpdatePrecheck -SystemHealth` once more; if it doesn't change after that either,
+  contact Microsoft Support.
+- `HEALTH_CHECK_START_NOT_RECORDED`: the session doesn't hold the value noted before the check.
+  Run the previous block in this session, then run this block again.
 
 The `-SystemHealth` switch is what actually re-runs the health checks (a bare
 `Invoke-SolutionUpdatePrecheck` does not re-evaluate them); it re-reads the two environment

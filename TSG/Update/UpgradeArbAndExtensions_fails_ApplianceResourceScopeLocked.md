@@ -8,7 +8,7 @@ This behavior is **distinct from previous scope lock errors**, where mitigation 
 
 The error message returned during failure is:
 
-```powershell
+```text
 [UpgradeArbAndExtensions :arcappliance upgrade] Failed with Error C:\Program Files (x86)\Microsoft SDKs\Azure\CLI2\wbin\az.cmd arcappliance upgrade hci --config-file "C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\MocArb\WorkingDirectory\Appliance\hci-appliance.yaml" --only-show-errors returned a non empty error stream [ERROR: (ApplianceResourceScopeLocked) A ReadOnly or CanNotDelete lock exists on Microsoft.ResourceConnector/appliances/contoso-cluster-arcbridge, please refer to documentation on how to remove the lock before proceeding with upgrade. Documentation found here: https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/lock-resources?tabs=json#lock-inheritance]
 ```
 
@@ -135,7 +135,7 @@ If the check found the lock on the resource group or the subscription, the comma
         if ($LASTEXITCODE -ne 0) { 'ARB_LOCK_CHECK_UNAVAILABLE'; return }
         foreach ($lockId in $lockIds) {
             "Deleting $lockId"
-            az lock delete --ids $lockId
+            az lock delete --subscription $subscription --ids $lockId
             if ($LASTEXITCODE -ne 0) { 'ARB_LOCK_DELETE_FAILED'; return }
         }
     }

@@ -96,11 +96,14 @@ New-AzConnectedMachineExtension `
  
 ```
  
-8. To verify that the correct version of the extension has been installed, run the following command and confirm that the version is **2.0.30.0**:
+8. To verify that the extension has been reinstalled, run the following command and confirm that `ProvisioningState` is `Succeeded` and the version isn't **2.0.31.0**:
 ```Powershell
 Get-AzConnectedMachineExtension -ResourceGroupName $rgName -SubscriptionId $subscriptionId -MachineName $($env:COMPUTERNAME) -Name "AzureEdgeTelemetryAndDiagnostics"
 ```
-You can also run the check in **Issue Validation** again. Once the installation finishes, it should print `TELEMETRY_EXTENSION_ROLLBACK_FAILURE_NONE`.
+You can also run the check in **Issue Validation** again. Its first line prints `TELEMETRY_EXTENSION_ROLLBACK_FAILURE_NONE` while the reinstall is still running and when it fails at a newer version, so judge the result by the second line. The reinstall is done only when the second line shows `status: Succeeded`.
+
+- `status: Creating` or `status: Updating`: the reinstall is still running. Wait a few minutes and run the check again.
+- `status: Failed`, at any version: run step 7 again. If it fails again, contact Microsoft Support.
 
 ## Restoring the Metrics Pipeline
 After step 7 succeeds, your issue is resolved. However, rolling back from extension version 2.0.31.0 to 2.0.30.0 will leave your node without an existing Metrics pipeline. In order to restore Metrics, please run the commands in step 4 of this guide:

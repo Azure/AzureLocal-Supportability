@@ -17,7 +17,7 @@ An exception similar to above is reported that specifically includes the message
 
 This indicates the request to reach the online Solution Builder Extension (SBE) update manifest for the hardware vendor failed.  
 
-To check whether a node can reach the SBE manifest, run this in PowerShell on one of the nodes. First set `$sbeFamily` to the name from the list under **Cause** that matches your server manufacturer or SBE family (the last part of the aka.ms address). It downloads the manifest, which changes nothing, and prints one result line. If your environment requires a proxy server for outbound access, add `-Proxy` with your proxy address to the `Invoke-WebRequest` command. `Invoke-WebRequest` uses the proxy settings of the user who runs it, while the deployment uses the machine's proxy settings, so if the two differ the check can give a different result from the deployment.
+To check whether a node can reach the SBE manifest, run this in PowerShell on one of the nodes. First set `$sbeFamily` to the name from the list under **Cause** that matches your server manufacturer or SBE family (the last part of the aka.ms address). It downloads the manifest, which changes nothing, checks that what it downloaded is an SBE manifest, and prints one result line. If your environment requires a proxy server for outbound access, add `-Proxy` with your proxy address to the `Invoke-WebRequest` command. `Invoke-WebRequest` uses the proxy settings of the user who runs it, while the deployment uses the machine's proxy settings, so if the two differ the check can give a different result from the deployment.
 
 ```powershell
 & {
@@ -37,13 +37,25 @@ To check whether a node can reach the SBE manifest, run this in PowerShell on on
         return
     }
     $finalUri = if ($response.BaseResponse.ResponseUri) { $response.BaseResponse.ResponseUri } else { $response.BaseResponse.RequestMessage.RequestUri }
-    'SBE_MANIFEST_DOWNLOAD_OK'
-    "Downloaded the SBE manifest from $uri (redirected to $finalUri)."
+    $content = $response.Content
+    if ($content -is [byte[]]) { $content = [System.Text.Encoding]::UTF8.GetString($content) }
+    if ("$finalUri" -match '^https?://(www\.)?bing\.com/') {
+        'SBE_MANIFEST_NAME_UNKNOWN'
+        "aka.ms doesn't know the name '$sbeFamily' and redirected $uri to $finalUri. Check the name against the list under Cause, then run the check again."
+    } elseif ("$content" -notmatch '<SBEUpdatesManifest') {
+        'SBE_MANIFEST_NOT_A_MANIFEST'
+        "$uri redirected to $finalUri, but the response isn't an SBE manifest."
+    } else {
+        'SBE_MANIFEST_DOWNLOAD_OK'
+        "Downloaded the SBE manifest from $uri (redirected to $finalUri)."
+    }
 }
 ```
 
 - `SBE_MANIFEST_CHECK_NOT_CONFIGURED`: `$sbeFamily` still holds the placeholder. Set it and run the check again.
 - `SBE_MANIFEST_DOWNLOAD_FAILED`: the node couldn't download the manifest. The line after it shows the error, which usually names the address that couldn't be reached. This is the issue; go to **Mitigation Details**.
+- `SBE_MANIFEST_NAME_UNKNOWN`: aka.ms doesn't know the name in `$sbeFamily` and sent the request to a Bing search page, so the check didn't test the manifest download. `Manufacturer-as-reported-by-BIOS` in the list is a placeholder, not a name to use. Set `$sbeFamily` to the name that matches your hardware and run the check again.
+- `SBE_MANIFEST_NOT_A_MANIFEST`: the node got an answer, but not an SBE manifest, for example a page from a firewall or proxy. Treat this as blocked: the line after it shows the address the request ended at. Go to **Mitigation Details**.
 - `SBE_MANIFEST_DOWNLOAD_OK`: the node downloaded the manifest. The line after it shows the address the aka.ms link redirected to. Outbound access to the SBE manifest is not blocked from this node.
 
 # Cause

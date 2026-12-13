@@ -48,8 +48,12 @@ To check the Remote Support extension on a node, first sign in to Azure with `Co
 - `REMOTE_SUPPORT_EXTENSION_FAILED`: the extension's provisioning state is `Failed`. On a build earlier than 2405.3, this is the issue; go to **Mitigation Details**.
 - `REMOTE_SUPPORT_EXTENSION_OK`: the extension's provisioning state is `Succeeded`. This node doesn't have this issue.
 - `REMOTE_SUPPORT_EXTENSION_UNINSTALLED`: no extension with that publisher and type is installed on this node. After step 1 below, this is expected until the extension is reinstalled in step 2. The line after it says whether the extension folder is still on the node; if it is, finish step 1.
-- `REMOTE_SUPPORT_EXTENSION_PENDING`: the extension is in another provisioning state, which the line after it shows. Wait a few minutes and run the check again.
+- `REMOTE_SUPPORT_EXTENSION_PENDING`: the extension is in another provisioning state, which the line after it shows, for example `Creating`, `Updating` or `Deleting`. Wait a few minutes and run the check again, for up to 30 minutes; then go to **If the check still prints `REMOTE_SUPPORT_EXTENSION_PENDING`** below.
 - `REMOTE_SUPPORT_EXTENSION_STATE_UNAVAILABLE`: the extensions couldn't be read, for example because you aren't signed in to Azure. Fix the error it prints and run the check again.
+
+## If the check still prints `REMOTE_SUPPORT_EXTENSION_PENDING`
+
+If the check still prints `REMOTE_SUPPORT_EXTENSION_PENDING` after 30 minutes, stop waiting and treat the extension as failed. If the line after it shows `Deleting`, the uninstall is stuck: do the manual uninstall in step 1 of **Mitigation Details**, then continue from step 2. For any other state, follow **Mitigation Details** from step 1.
 
 # Mitigation Details
 

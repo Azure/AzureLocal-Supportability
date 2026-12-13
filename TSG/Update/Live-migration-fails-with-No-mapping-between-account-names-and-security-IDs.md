@@ -68,11 +68,11 @@ To get a single result for this node, run this on the migration **source** node.
 
 ```powershell
 & {
-    $since = (Get-Date).AddDays(-7)
+    $sinceUtc = (Get-Date).ToUniversalTime().AddDays(-7).ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture)
     $hits = @()
     foreach ($log in 'Microsoft-Windows-Hyper-V-VMMS-Admin', 'Microsoft-Windows-Hyper-V-VMMS-Operational') {
         try {
-            $events = @(Get-WinEvent -FilterHashtable @{ LogName = $log; StartTime = $since } -ErrorAction Stop)
+            $events = @(Get-WinEvent -LogName $log -FilterXPath "*[System[TimeCreated[@SystemTime>='$sinceUtc']]]" -ErrorAction Stop)
         } catch {
             if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $events = @() } else {
                 'SID_MAPPING_CHECK_UNAVAILABLE'

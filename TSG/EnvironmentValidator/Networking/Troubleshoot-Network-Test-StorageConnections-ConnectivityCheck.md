@@ -427,30 +427,40 @@ In converged deployments, the Storage Connections validator will create a tempor
 
 1. Temporarily configure the Storage VLAN on each Storage Adapter on each node. Keep this PowerShell session open: step 3 uses the values it records.
 
-   **Changes:** sets the VLAN ID on each adapter in `$storageAdapters`, and records and prints the VLAN ID each adapter had before. If any adapter's current VLAN ID can't be read, it changes no adapter. It doesn't change other adapters.
+   **Changes:** sets the VLAN ID on each adapter in `$storageAdapters`, and records and prints the VLAN ID each adapter had before. If any adapter's current VLAN ID can't be read, or this session still holds VLAN IDs from an earlier run of this step that step 3 hasn't restored, it changes no adapter. It doesn't change other adapters.
 
    ```powershell
-   $storageAdapters = @("ethernet 3", "ethernet 4") # <-- replace with your storage adapter names
-   $storageVlans = @("711", "712") # <-- replace with your storage VLANs
-   $originalVlanIds = @{}
-   $readFailed = $false
-
-   # Read every adapter's current VLAN ID first; change nothing unless all of them can be restored later.
-   foreach ($adapterName in $storageAdapters) {
-       $value = $null
-       try { $value = @((Get-NetAdapterAdvancedProperty -Name $adapterName -RegistryKeyword "VLANID" -ErrorAction Stop).RegistryValue)[0] } catch { }
-       if ([string]::IsNullOrEmpty([string]$value)) {
-           Write-Host "$adapterName : couldn't read a VLAN ID to restore later. No adapter was changed. Set this adapter's VLAN ID explicitly (Set-NetAdapterAdvancedProperty -RegistryKeyword VLANID) and run this step again."
-           $readFailed = $true
-       } else {
-           $originalVlanIds[$adapterName] = $value
+   . {
+       # Stop if an earlier run of this step recorded VLAN IDs that step 3 hasn't restored yet.
+       if ($originalVlanIds -and $originalVlanIds.Count -gt 0) {
+           $recorded = ($originalVlanIds.GetEnumerator() | ForEach-Object { "$($_.Key) = $($_.Value)" }) -join ', '
+           "Step 1 already recorded VLAN IDs in this session ($recorded). No adapter was changed. Run step 3 first. If step 3 leaves an adapter unchanged, set that adapter's VLAN ID back by hand to the value step 1 printed for it, then run `$originalVlanIds = `$null and run this step again."
+           return
        }
-   }
-   if (-not $readFailed) {
+       $storageAdapters = @("ethernet 3", "ethernet 4") # <-- replace with your storage adapter names
+       $storageVlans = @("711", "712") # <-- replace with your storage VLANs
+       $originalVlanIds = @{}
+       $readFailed = $false
+
+       # Read every adapter's current VLAN ID first; change nothing unless all of them can be restored later.
        foreach ($adapterName in $storageAdapters) {
-           $vlanId = $storageVlans[$storageAdapters.IndexOf($adapterName)]
-           Write-Host "$adapterName : VLAN ID was $($originalVlanIds[$adapterName]), setting it to $vlanId"
-           Set-NetAdapterAdvancedProperty -Name $adapterName -RegistryKeyword "VLANID" -RegistryValue $vlanId
+           $value = $null
+           try { $value = @((Get-NetAdapterAdvancedProperty -Name $adapterName -RegistryKeyword "VLANID" -ErrorAction Stop).RegistryValue)[0] } catch { }
+           if ([string]::IsNullOrEmpty([string]$value)) {
+               Write-Host "$adapterName : couldn't read a VLAN ID to restore later. No adapter was changed. Set this adapter's VLAN ID explicitly (Set-NetAdapterAdvancedProperty -RegistryKeyword VLANID) and run this step again."
+               $readFailed = $true
+           } else {
+               $originalVlanIds[$adapterName] = $value
+           }
+       }
+       if ($readFailed) {
+           $originalVlanIds = $null
+       } else {
+           foreach ($adapterName in $storageAdapters) {
+               $vlanId = $storageVlans[$storageAdapters.IndexOf($adapterName)]
+               Write-Host "$adapterName : VLAN ID was $($originalVlanIds[$adapterName]), setting it to $vlanId"
+               Set-NetAdapterAdvancedProperty -Name $adapterName -RegistryKeyword "VLANID" -RegistryValue $vlanId
+           }
        }
    }
    ```
@@ -472,7 +482,7 @@ In converged deployments, the Storage Connections validator will create a tempor
 
 3. Remove the temporary VLAN configuration from each Storage Adapter on each node. Run this in the same PowerShell session as step 1, so that it reuses `$storageAdapters`, `$storageVlans`, and the VLAN IDs that step 1 recorded.
 
-   **Changes:** sets the VLAN ID on each adapter in `$storageAdapters` back to the value it had before step 1, only if the adapter still has the VLAN that step 1 set. It doesn't change other adapters, or adapters whose VLAN ID was changed after step 1.
+   **Changes:** sets the VLAN ID on each adapter in `$storageAdapters` back to the value it had before step 1, only if the adapter still has the VLAN that step 1 set, and clears step 1's record for each adapter it sets back. It doesn't change other adapters, or adapters whose VLAN ID was changed after step 1.
 
    ```powershell
    & {
@@ -490,8 +500,14 @@ In converged deployments, the Storage Connections validator will create a tempor
            if ($currentVlanId -ne $testVlanId) {
                Write-Host "$adapterName : VLAN ID is $currentVlanId, not the $testVlanId that step 1 set. Not changed."
            } else {
-               Set-NetAdapterAdvancedProperty -Name $adapterName -RegistryKeyword "VLANID" -RegistryValue $originalVlanIds[$adapterName]
-               Write-Host "$adapterName : VLAN ID set back to $($originalVlanIds[$adapterName])"
+               $restoreVlanId = $originalVlanIds[$adapterName]
+               try {
+                   Set-NetAdapterAdvancedProperty -Name $adapterName -RegistryKeyword "VLANID" -RegistryValue $restoreVlanId -ErrorAction Stop
+                   $originalVlanIds.Remove($adapterName)
+                   Write-Host "$adapterName : VLAN ID set back to $restoreVlanId"
+               } catch {
+                   "$adapterName : couldn't set the VLAN ID back to $restoreVlanId : $($_.Exception.Message)"
+               }
            }
        }
    }
