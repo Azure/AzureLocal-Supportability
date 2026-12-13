@@ -80,24 +80,40 @@ After the registry key is set on every node, and for the second error the ECE pa
 
 ```powershell
 & {
-    $failed = @(Get-SolutionUpdate | Where-Object { "$($_.State)" -like '*Failed' })
+    try {
+        $failed = @(Get-SolutionUpdate -ErrorAction Stop | Where-Object { "$($_.State)" -like '*Failed' })
+    } catch {
+        Write-Output "UPDATE_STATE_UNAVAILABLE: Get-SolutionUpdate failed on $env:COMPUTERNAME. Error: $($_.Exception.Message)"
+        return
+    }
     if ($failed.Count -ne 1) {
         Write-Output "UPDATE_NOT_RESUMED: $($failed.Count) update(s) in a failed state, so nothing was resumed. $(($failed | ForEach-Object { "$($_.Version) ($($_.State))" }) -join ', ')"
         return
     }
-    $failed[0] | Start-SolutionUpdate
+    try {
+        $failed[0] | Start-SolutionUpdate -ErrorAction Stop
+    } catch {
+        Write-Output "UPDATE_NOT_RESUMED: Start-SolutionUpdate failed for update $($failed[0].Version). Error: $($_.Exception.Message)"
+        return
+    }
     Write-Output "UPDATE_RESUMED: resumed update $($failed[0].Version)."
 }
 ```
 
 - `UPDATE_RESUMED`: the update run is resuming. Continue with **Confirm the fix** once it has passed the step that failed.
-- `UPDATE_NOT_RESUMED`: no single failed update was found, so nothing was resumed. Follow the operator action below.
+- `UPDATE_NOT_RESUMED`: no single failed update was found, or resuming it failed, so nothing was resumed. Follow the operator action below.
+- `UPDATE_STATE_UNAVAILABLE`: the update state couldn't be read, so nothing was resumed. Fix the error it shows and run the block again; if it persists, follow the operator action below.
 
 **Operator action.** A person with access to the cluster in the Azure portal browses to the failed update and selects **Try again**. It's done when the following check, run on one node of the cluster, prints `NO_FAILED_UPDATE`. The check changes nothing:
 
 ```powershell
 & {
-    $failed = @(Get-SolutionUpdate | Where-Object { "$($_.State)" -like '*Failed' })
+    try {
+        $failed = @(Get-SolutionUpdate -ErrorAction Stop | Where-Object { "$($_.State)" -like '*Failed' })
+    } catch {
+        Write-Output "UPDATE_STATE_UNAVAILABLE: Get-SolutionUpdate failed on $env:COMPUTERNAME. Error: $($_.Exception.Message)"
+        return
+    }
     if ($failed.Count -eq 0) {
         Write-Output 'NO_FAILED_UPDATE: no update is in a failed state.'
     } else {
@@ -108,6 +124,7 @@ After the registry key is set on every node, and for the second error the ECE pa
 
 - `NO_FAILED_UPDATE`: the update is running again. Continue with **Confirm the fix** once it has passed the step that failed.
 - `FAILED_UPDATE_REMAINS`: the update is still in a failed state. Select **Try again** once more; if it still fails, contact Microsoft Support.
+- `UPDATE_STATE_UNAVAILABLE`: the update state couldn't be read, so this isn't a confirmation. Fix the error it shows and run the check again.
 
 For more information, see [Troubleshoot solution updates for Azure Local](https://learn.microsoft.com/azure/azure-local/update/update-troubleshooting-23h2#resume-an-update).
 

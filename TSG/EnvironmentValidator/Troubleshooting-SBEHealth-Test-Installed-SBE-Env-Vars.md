@@ -204,7 +204,7 @@ First check whether an update is in a failed state, because that decides which u
 
 | Result | What it means | What to do |
 | --- | --- | --- |
-| `FAILED_UPDATE_FOUND` | An update is in a failed state. | Continue with this step: re-run that update to completion. |
+| `FAILED_UPDATE_FOUND` | An update is in a failed state. | Continue with this step: re-run that update to completion, because another update can't start while it's failed. If it isn't a Solution Builder Extension update or a combined solution and SBE update, then also install the latest available Solution Builder Extension update and let it run to completion. |
 | `NO_FAILED_UPDATE` | No update is in a failed state. | Continue with this step: install the latest available Solution Builder Extension update and let it run to completion. |
 | `UPDATE_STATE_UNAVAILABLE` | The update state couldn't be read. | Fix the error it prints and run the check once more. If it prints `UPDATE_STATE_UNAVAILABLE` again, go to **When to escalate**. |
 
@@ -237,10 +237,20 @@ an administrator can trigger a fresh system health check with `Invoke-SolutionUp
 
 ```powershell
 # Note when the last health check finished, then trigger a fresh system health check (this re-runs the SBE health checks)
-$healthCheckBefore = (Get-SolutionUpdateEnvironment).HealthCheckDate
-"HealthCheckDate before the check: $healthCheckBefore"
-Invoke-SolutionUpdatePrecheck -SystemHealth
+. {
+    Remove-Variable -Name healthCheckBefore -ErrorAction SilentlyContinue
+    $current = Get-SolutionUpdateEnvironment
+    if ("$($current.HealthState)" -eq 'InProgress') {
+        'HEALTH_CHECK_ALREADY_RUNNING: a health check is running now. Wait until HealthState is no longer InProgress, then run this block again.'
+        return
+    }
+    $healthCheckBefore = $current.HealthCheckDate
+    "HealthCheckDate before the check: $healthCheckBefore"
+    Invoke-SolutionUpdatePrecheck -SystemHealth
+}
 ```
+
+If it prints `HEALTH_CHECK_ALREADY_RUNNING`, a check that may have read the variables before your repair is still running. It records nothing and starts nothing; wait for that check to finish, then run the block again.
 
 The check usually takes a few minutes. Wait, then read the health state in the same session:
 
@@ -271,8 +281,9 @@ The check usually takes a few minutes. Wait, then read the health state in the s
   the check, not with your local clock. If it still hasn't changed after about five hours, run
   `Invoke-SolutionUpdatePrecheck -SystemHealth` once more; if it doesn't change after that either,
   contact Microsoft Support.
-- `HEALTH_CHECK_START_NOT_RECORDED`: the session doesn't hold the value noted before the check.
-  Run the previous block in this session, then run this block again.
+- `HEALTH_CHECK_START_NOT_RECORDED`: the session doesn't hold the value noted before the check, or the
+  previous block stopped with `HEALTH_CHECK_ALREADY_RUNNING`. Run the previous block in this session
+  until it starts a check, then run this block again.
 
 The `-SystemHealth` switch is what actually re-runs the health checks (a bare
 `Invoke-SolutionUpdatePrecheck` does not re-evaluate them); it re-reads the two environment

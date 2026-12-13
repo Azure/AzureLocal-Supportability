@@ -38,15 +38,24 @@ Run this on each affected node. It first measures the folder, the same as the Is
         Write-Host "UdiSessions folder not found on $env:COMPUTERNAME. Nothing removed."
         return
     }
-    $sizeMB = [math]::Round((Get-ChildItem -LiteralPath $udiSessions -File -Recurse -Force | Measure-Object Length -Sum).Sum / 1MB, 1)
+    try {
+        $sizeMB = [math]::Round((Get-ChildItem -LiteralPath $udiSessions -File -Recurse -Force -ErrorAction Stop | Measure-Object Length -Sum).Sum / 1MB, 1)
+    } catch {
+        Write-Host "Couldn't measure UdiSessions on $env:COMPUTERNAME, so nothing was removed. Error: $($_.Exception.Message)"
+        return
+    }
     if ($sizeMB -le 256) {
         Write-Host "UdiSessions is $sizeMB MB on $env:COMPUTERNAME, within its 256 MB quota. Nothing removed; this issue doesn't apply to this node."
         return
     }
     Write-Host "UdiSessions is $sizeMB MB on $env:COMPUTERNAME. Removing its contents."
     Get-ChildItem -LiteralPath $udiSessions -Force | Remove-Item -Recurse -Force -Confirm:$false
-    $afterMB = [math]::Round((Get-ChildItem -LiteralPath $udiSessions -File -Recurse -Force | Measure-Object Length -Sum).Sum / 1MB, 1)
-    Write-Host "UdiSessions is now $afterMB MB on $env:COMPUTERNAME."
+    try {
+        $afterMB = [math]::Round((Get-ChildItem -LiteralPath $udiSessions -File -Recurse -Force -ErrorAction Stop | Measure-Object Length -Sum).Sum / 1MB, 1)
+        Write-Host "UdiSessions is now $afterMB MB on $env:COMPUTERNAME."
+    } catch {
+        Write-Host "Couldn't measure UdiSessions on $env:COMPUTERNAME after the cleanup. Use the check in Verify the fix. Error: $($_.Exception.Message)"
+    }
 }
 ```
 ## 2. Delete stale update packages.
@@ -151,7 +160,12 @@ Run this check after you finish steps 1 through 3 (and steps a through d, if you
         Write-Host "UDISESSIONS_FOLDER_MISSING: C:\Observability\Download\UdiSessions doesn't exist on $env:COMPUTERNAME."
         return
     }
-    $sizeMB = [math]::Round((Get-ChildItem -LiteralPath $udiSessions -File -Recurse -Force | Measure-Object Length -Sum).Sum / 1MB, 1)
+    try {
+        $sizeMB = [math]::Round((Get-ChildItem -LiteralPath $udiSessions -File -Recurse -Force -ErrorAction Stop | Measure-Object Length -Sum).Sum / 1MB, 1)
+    } catch {
+        Write-Host "UDISESSIONS_SIZE_UNAVAILABLE: couldn't measure UdiSessions on $env:COMPUTERNAME. Error: $($_.Exception.Message)"
+        return
+    }
     if ($sizeMB -le 256) {
         Write-Host "UDISESSIONS_WITHIN_QUOTA: UdiSessions is $sizeMB MB on $env:COMPUTERNAME, at or below its 256 MB quota."
     } else {
@@ -165,3 +179,4 @@ Run this check after you finish steps 1 through 3 (and steps a through d, if you
 | `UDISESSIONS_WITHIN_QUOTA` | The folder is at or below its quota on this node. | The fix worked on this node. Run the check again after a day; if the folder is over its quota again, the pruner isn't keeping up, so repeat step 3 and, if LastTaskResult is nonzero, steps a through d. |
 | `UDISESSIONS_OVER_QUOTA` | The folder is still over its quota on this node. | Repeat step 1 on this node once, then run this check again. If it still prints `UDISESSIONS_OVER_QUOTA`, stop and contact Microsoft support. |
 | `UDISESSIONS_FOLDER_MISSING` | The folder doesn't exist on this node. | Nothing more to do on this node. |
+| `UDISESSIONS_SIZE_UNAVAILABLE` | The folder couldn't be fully read, so its size is unknown. | Run the check again in an elevated session. If it still prints this, contact Microsoft support. |
