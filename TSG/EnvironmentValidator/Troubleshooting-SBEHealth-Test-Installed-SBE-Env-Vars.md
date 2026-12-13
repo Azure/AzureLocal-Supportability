@@ -179,7 +179,7 @@ while `SBEInstalledMetadata` still points at a metadata directory that has a rea
 
 ### 2. Reconcile the installed SBE by re-running the update
 
-First check whether an update is in a failed state, because that decides which update to run: finish the failed one, or start the latest Solution Builder Extension update. This read-only check runs on one machine in the cluster.
+First check whether an update is in a failed state, because that decides which update to run: finish the failed one, or start the latest Solution Builder Extension update. Run this read-only check on one machine in the cluster.
 
 ```powershell
 & {
@@ -237,8 +237,11 @@ an administrator can trigger a fresh system health check with `Invoke-SolutionUp
 ```powershell
 # Trigger a fresh system health check (this re-runs the SBE health checks)
 Invoke-SolutionUpdatePrecheck -SystemHealth
+```
 
-# Wait a few minutes, then check the health state
+The check takes a few minutes. Wait, then read the health state. `HealthCheckDate` must be later than the time you started the check; if it isn't, the check hasn't finished, so wait and run this again:
+
+```powershell
 Get-SolutionUpdateEnvironment | Format-List HealthState, HealthCheckDate
 ```
 

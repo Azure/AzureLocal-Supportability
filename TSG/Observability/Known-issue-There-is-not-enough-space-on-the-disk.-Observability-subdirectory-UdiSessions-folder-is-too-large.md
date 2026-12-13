@@ -107,22 +107,45 @@ Connect-AzAccount -UseDeviceAuthentication -SubscriptionId $subscriptionId -Tena
 ```
 
 c. After successful exection of Close-ProcessHandles.ps1 and connection to Azure, we must get the new version of the TelemetryAndDiagnostics extension onto the node.
-To get the newest extension version, we will remove the old extension and install the new one directly.
-```Powershell
-Remove-AzConnectedMachineExtension -ResourceGroupName $rgName -MachineName $env:COMPUTERNAME -Name "AzureEdgeTelemetryAndDiagnostics"
-New-AzConnectedMachineExtension `
-    -Name "AzureEdgeTelemetryAndDiagnostics" `
-    -ResourceGroupName $rgName `
-    -SubscriptionId $subscriptionId `
-    -MachineName $($env:COMPUTERNAME) `
-    -Location $region `
-    -Publisher "Microsoft.AzureStack.Observability" `
-    -ExtensionType "TelemetryAndDiagnostics" `
-    -NoWait
+To get the newest extension version, we will remove the old extension and install the new one directly. Run this on the node, in the session you connected to Azure in step b. It reads this node's Azure Arc machine name, resource group, subscription and region itself (the Arc machine name isn't always the same as the host name).
 
+**Changes:** removes the AzureEdgeTelemetryAndDiagnostics extension from this node's Azure Arc machine and starts installing the newest version. It doesn't change other extensions or other nodes. If the Arc details can't be read, it changes nothing.
+
+```Powershell
+& {
+    $arcInfo = & azcmagent show -j | ConvertFrom-Json
+    if (-not $arcInfo -or -not $arcInfo.resourceName -or -not $arcInfo.resourceGroup) {
+        Write-Host "Couldn't read the Azure Arc machine details on $env:COMPUTERNAME. Nothing changed."
+        return
+    }
+    Remove-AzConnectedMachineExtension -ResourceGroupName $arcInfo.resourceGroup -SubscriptionId $arcInfo.subscriptionId -MachineName $arcInfo.resourceName -Name "AzureEdgeTelemetryAndDiagnostics" -ErrorAction Stop
+    New-AzConnectedMachineExtension `
+        -Name "AzureEdgeTelemetryAndDiagnostics" `
+        -ResourceGroupName $arcInfo.resourceGroup `
+        -SubscriptionId $arcInfo.subscriptionId `
+        -MachineName $arcInfo.resourceName `
+        -Location $arcInfo.location `
+        -Publisher "Microsoft.AzureStack.Observability" `
+        -ExtensionType "TelemetryAndDiagnostics" `
+        -NoWait `
+        -ErrorAction Stop
+}
 ```
 
-d. To verify that the new version of the extension has been installed, run the following command:
+d. To verify that the new version of the extension has been installed, run the following command on the same node:
 ```Powershell
-Get-AzConnectedMachineExtension -ResourceGroupName $rgName -SubscriptionId $subscriptionId -MachineName $($env:COMPUTERNAME) -Name "AzureEdgeTelemetryAndDiagnostics"
+& {
+    $arcInfo = & azcmagent show -j | ConvertFrom-Json
+    Get-AzConnectedMachineExtension -ResourceGroupName $arcInfo.resourceGroup -SubscriptionId $arcInfo.subscriptionId -MachineName $arcInfo.resourceName -Name "AzureEdgeTelemetryAndDiagnostics"
+}
 ```
+
+# Verify the fix
+
+On each node where you emptied the folder, rerun the Issue Validation command:
+
+```Powershell
+(Get-ChildItem "C:\Observability\Download\UdiSessions" -File -Recurse -Force | Measure-Object Length -Sum).Sum / 1048576
+```
+
+The result should be at or below the 256 MB quota. Check it again after a day: if it's growing past the quota again, the pruner isn't keeping up; repeat step 3 and, if LastTaskResult is nonzero, steps a through d.
