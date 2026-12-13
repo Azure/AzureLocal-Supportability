@@ -93,6 +93,8 @@ Run this with an account that can delete locks (Owner or User Access Administrat
 
 If the check found the lock on the resource group or the subscription, the commands below don't remove it. Remove it at that scope, in the portal or with `az lock delete`, if you own that scope, or ask its owner to; re-create it after the update completes. Then run the check under **Validation via Azure CLI** again.
 
+**Changes (resource group or subscription lock):** removing a lock at that scope also removes its protection from every other resource in that resource group or subscription until you re-create it. Agree it with the scope's owner first.
+
 **Changes:** deletes the `ReadOnly` and `CanNotDelete` locks on the Arc resource bridge resource. It does not change the resource bridge itself, other resources, or locks on the resource group or subscription. If your organization requires the lock, re-create it after the update completes.
 
 ```powershell
