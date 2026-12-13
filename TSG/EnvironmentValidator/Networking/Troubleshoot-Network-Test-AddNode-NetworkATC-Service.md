@@ -56,7 +56,7 @@ Review the Environment Validator output JSON. Check the `AdditionalData.Detail` 
 
 ### Check the current NetworkATC state
 
-Run this block on the new node. It reads the NetworkATC feature and service as they are now, not from event logs, so after a fix it reports the new state. It changes nothing.
+Run this on the node you are adding. The node isn't a cluster member yet, so run it there, not on the existing cluster nodes. It reads the NetworkATC feature and service as they are now, not from event logs, so after a fix it reports the new state. It changes nothing.
 
 ```powershell
 & {
@@ -138,14 +138,14 @@ NetworkATC feature/service status: Feature Installed Service Stopped on NODE4
 
 #### Remediation Steps
 
-1. Check the NetworkATC service status on the new node:
+1. Check the NetworkATC service status. Run this on the node you are adding.
 
    ```powershell
    # Run on the new node
    Get-Service -Name NetworkATC
    ```
 
-2. Record the time, then start the NetworkATC service. The block saves the current time in UTC on this node, so the event check in [Troubleshooting Service Start Failures](#troubleshooting-service-start-failures) reads only events from this start attempt on:
+2. Record the time, then start the NetworkATC service. Run this on the node you are adding. The block saves the current time in UTC on this node, so the event check in [Troubleshooting Service Start Failures](#troubleshooting-service-start-failures) reads only events from this start attempt on:
 
    ```powershell
    $recordFolder = Join-Path $env:ProgramData 'AzureLocal-NetworkATC-AddNode'
@@ -154,15 +154,15 @@ NetworkATC feature/service status: Feature Installed Service Stopped on NODE4
    Start-Service -Name NetworkATC
    ```
 
-3. Run the block in [Check the current NetworkATC state](#check-the-current-networkatc-state) once more. It reads the service as it is now, so it prints `NETWORKATC_READY` once the service is running. If it still prints `NETWORKATC_SERVICE_STOPPED`, follow [Troubleshooting Service Start Failures](#troubleshooting-service-start-failures).
+3. Run the block in [Check the current NetworkATC state](#check-the-current-networkatc-state) once more, on the node you are adding. It reads the service as it is now, so it prints `NETWORKATC_READY` once the service is running. If it still prints `NETWORKATC_SERVICE_STOPPED`, follow [Troubleshooting Service Start Failures](#troubleshooting-service-start-failures).
 
-4. Ensure the service is set to start automatically:
+4. Ensure the service is set to start automatically. Run this on the node you are adding.
 
    ```powershell
    Set-Service -Name NetworkATC -StartupType Automatic
    ```
 
-5. Verify the service can communicate properly:
+5. Verify the service can communicate properly. Run this on the node you are adding.
 
    ```powershell
    # Check NetworkATC cmdlets are working
@@ -184,26 +184,26 @@ NetworkATC feature not installed/available on NODE4
 
 #### Remediation Steps
 
-1. Check if the NetworkATC feature is available:
+1. Check if the NetworkATC feature is available. Run this on the node you are adding.
 
    ```powershell
    # Run on the new node
    Get-WindowsFeature -Name NetworkATC
    ```
 
-2. Install the NetworkATC feature:
+2. Install the NetworkATC feature. Run this on the node you are adding.
 
    ```powershell
    Install-WindowsFeature -Name NetworkATC -IncludeManagementTools
    ```
 
-3. Verify the installation:
+3. Verify the installation. Run this on the node you are adding.
 
    ```powershell
    Get-WindowsFeature -Name NetworkATC | Select-Object Name, InstallState
    ```
 
-4. Record the time, then start the NetworkATC service and set it to start automatically:
+4. Record the time, then start the NetworkATC service and set it to start automatically. Run this on the node you are adding.
 
    ```powershell
    $recordFolder = Join-Path $env:ProgramData 'AzureLocal-NetworkATC-AddNode'
@@ -213,7 +213,7 @@ NetworkATC feature not installed/available on NODE4
    Set-Service -Name NetworkATC -StartupType Automatic
    ```
 
-5. Run the block in [Check the current NetworkATC state](#check-the-current-networkatc-state) once more. It prints `NETWORKATC_READY` once the service is running. If it still prints `NETWORKATC_SERVICE_STOPPED`, follow [Troubleshooting Service Start Failures](#troubleshooting-service-start-failures).
+5. Run the block in [Check the current NetworkATC state](#check-the-current-networkatc-state) once more, on the node you are adding. It prints `NETWORKATC_READY` once the service is running. If it still prints `NETWORKATC_SERVICE_STOPPED`, follow [Troubleshooting Service Start Failures](#troubleshooting-service-start-failures).
 
 6. Retry the Add-Server operation.
 
@@ -224,7 +224,7 @@ NetworkATC feature not installed/available on NODE4
 
 ### After the Add-Server operation succeeds
 
-The blocks that start the service save a start time in a folder under `$env:ProgramData` on the node. Once the Add-Server operation has succeeded, remove that folder:
+The blocks that start the service save a start time in a folder under `$env:ProgramData` on the node you are adding. Once the Add-Server operation has succeeded, remove that folder. Run this on the node you added.
 
 ```powershell
 Remove-Item -Path (Join-Path $env:ProgramData 'AzureLocal-NetworkATC-AddNode') -Recurse -Force -ErrorAction SilentlyContinue
@@ -246,7 +246,7 @@ The NetworkATC Windows feature can be in three states:
 
 ### NetworkATC Service Status
 
-When the feature is installed, the service must be running:
+When the feature is installed, the service must be running. To check it, run this on the node you are adding:
 
 ```powershell
 # Check service status
@@ -271,7 +271,7 @@ Get-Service -Name NetworkATC | Format-List Name, Status, StartType, DisplayName
 
 If the service fails to start:
 
-1. Check the event logs for this start attempt. The block reads only events written on this node since the last time a block in this article recorded the time and started the service, so events from before your fix aren't shown. It changes nothing. Use it to see why a start failed; the current state comes from [Check the current NetworkATC state](#check-the-current-networkatc-state).
+1. Check the event logs for this start attempt. Run this on the node you are adding. The block reads only events written on this node since the last time a block in this article recorded the time and started the service, so events from before your fix aren't shown. It changes nothing. Use it to see why a start failed; the current state comes from [Check the current NetworkATC state](#check-the-current-networkatc-state).
 
    ```powershell
    & {
@@ -319,7 +319,7 @@ If the service fails to start:
    }
    ```
 
-2. Record the time, then try starting the service with verbose error information:
+2. Record the time, then try starting the service with verbose error information. Run this on the node you are adding.
 
    ```powershell
    # Start service and capture any errors
@@ -335,7 +335,7 @@ If the service fails to start:
    }
    ```
 
-3. Check if required modules are available:
+3. Check if required modules are available. Run this on the node you are adding.
 
    ```powershell
    # NetworkATC requires PowerShell modules
@@ -351,7 +351,7 @@ Before adding a server to the cluster:
    - Complete all Windows updates
    - Install required features
 
-2. **Verify NetworkATC readiness**:
+2. **Verify NetworkATC readiness**. Run this on the node you are adding.
    ```powershell
    # Node preparation checklist
    Get-WindowsFeature -Name NetworkATC | Format-List Name, InstallState
