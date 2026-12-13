@@ -142,10 +142,26 @@ d. To verify that the new version of the extension has been installed, run the f
 
 # Verify the fix
 
-On each node where you emptied the folder, rerun the Issue Validation command:
+Run this check after you finish steps 1 through 3 (and steps a through d, if you ran them). Run it on each node where you emptied the folder in step 1. It is read-only.
 
 ```Powershell
-(Get-ChildItem "C:\Observability\Download\UdiSessions" -File -Recurse -Force | Measure-Object Length -Sum).Sum / 1048576
+& {
+    $udiSessions = "C:\Observability\Download\UdiSessions"
+    if (-not (Test-Path -LiteralPath $udiSessions)) {
+        Write-Host "UDISESSIONS_FOLDER_MISSING: C:\Observability\Download\UdiSessions doesn't exist on $env:COMPUTERNAME."
+        return
+    }
+    $sizeMB = [math]::Round((Get-ChildItem -LiteralPath $udiSessions -File -Recurse -Force | Measure-Object Length -Sum).Sum / 1MB, 1)
+    if ($sizeMB -le 256) {
+        Write-Host "UDISESSIONS_WITHIN_QUOTA: UdiSessions is $sizeMB MB on $env:COMPUTERNAME, at or below its 256 MB quota."
+    } else {
+        Write-Host "UDISESSIONS_OVER_QUOTA: UdiSessions is $sizeMB MB on $env:COMPUTERNAME, above its 256 MB quota."
+    }
+}
 ```
 
-The result should be at or below the 256 MB quota. Check it again after a day: if it's growing past the quota again, the pruner isn't keeping up; repeat step 3 and, if LastTaskResult is nonzero, steps a through d.
+| Result | What it means | What to do |
+| --- | --- | --- |
+| `UDISESSIONS_WITHIN_QUOTA` | The folder is at or below its quota on this node. | The fix worked on this node. Run the check again after a day; if the folder is over its quota again, the pruner isn't keeping up, so repeat step 3 and, if LastTaskResult is nonzero, steps a through d. |
+| `UDISESSIONS_OVER_QUOTA` | The folder is still over its quota on this node. | Repeat step 1 on this node once, then run this check again. If it still prints `UDISESSIONS_OVER_QUOTA`, stop and contact Microsoft support. |
+| `UDISESSIONS_FOLDER_MISSING` | The folder doesn't exist on this node. | Nothing more to do on this node. |
