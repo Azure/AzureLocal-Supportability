@@ -10,8 +10,16 @@ This exception message will be thrown during Solution upgrade and can be seen fr
 Run this in PowerShell on each host. It reads the **Trusted Hosts** Group Policy setting, which is stored under `HKLM\SOFTWARE\Policies\Microsoft\Windows\WinRM\Client`: the value `TrustedHosts` is 1 when the policy is enabled and 0 when it's disabled, and `TrustedHostsList` holds the list of hosts. Either state means the policy is configured. It prints one result line, and the configured list when there is one. This check changes nothing.
 
 ```powershell
-$policy = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WinRM\Client' -ErrorAction SilentlyContinue
-if ($null -ne $policy -and $null -ne $policy.TrustedHosts) {
+$key = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WinRM\Client'
+$policy = $null
+$readError = $null
+if (Test-Path -LiteralPath $key) {
+    try { $policy = Get-ItemProperty -LiteralPath $key -ErrorAction Stop }
+    catch { $readError = $_.Exception.Message }
+}
+if ($readError) {
+    "TRUSTEDHOSTS_POLICY_UNAVAILABLE: couldn't read $key on $env:COMPUTERNAME. Error: $readError"
+} elseif ($null -ne $policy -and $null -ne $policy.TrustedHosts) {
     'TRUSTEDHOSTS_POLICY_CONFIGURED'
     $state = if ("$($policy.TrustedHosts)" -eq '0') { 'Disabled' } else { 'Enabled' }
     if ($policy.TrustedHostsList) {
@@ -26,6 +34,7 @@ if ($null -ne $policy -and $null -ne $policy.TrustedHosts) {
 
 - `TRUSTEDHOSTS_POLICY_CONFIGURED`: the Trusted Hosts policy is set on this host, so the upgrade can't change TrustedHosts. This is the issue; go to **Mitigation Details**.
 - `TRUSTEDHOSTS_POLICY_NOT_CONFIGURED`: the policy is **Not Configured** on this host. This host is not the cause; run the check on the other hosts.
+- `TRUSTEDHOSTS_POLICY_UNAVAILABLE`: the policy key couldn't be read, so nothing was checked. Run the check in an elevated PowerShell session; if it prints `TRUSTEDHOSTS_POLICY_UNAVAILABLE` again, contact Microsoft Support with the error it prints.
 
 # Cause
 For Deployment customers, we don't allow group policy settings. However, for existing customers doing Solution upgrade, we don't have such requirements. Therefore there could be cases where the trusted hosts can not be changed due to the group policy settings. 

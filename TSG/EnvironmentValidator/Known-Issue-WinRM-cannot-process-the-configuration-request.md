@@ -46,18 +46,27 @@ Clear the trustedHost entries on each node of the cluster, run the following scr
 
 Verify the setting on each node of the cluster:
 ```PowerShell
-$trustedHosts = (Get-Item WSMan:\localhost\Client\TrustedHosts).Value;
-Write-Host "TrustedHosts setting on $ENV:COMPUTERNAME is '$trustedHosts'";
-$entries = @([string]$trustedHosts -split ',' | ForEach-Object { $_.Trim() });
-if ($entries -contains '*') {
-    Write-Output "TRUSTEDHOSTS_WILDCARD_REMAINS"
-} else {
-    Write-Output "TRUSTEDHOSTS_WILDCARD_CLEARED"
+& {
+    try {
+        $trustedHosts = (Get-Item WSMan:\localhost\Client\TrustedHosts -ErrorAction Stop).Value
+    }
+    catch {
+        Write-Output "TRUSTEDHOSTS_UNAVAILABLE: couldn't read TrustedHosts on $ENV:COMPUTERNAME. Error: $($_.Exception.Message)"
+        return
+    }
+    Write-Host "TrustedHosts setting on $ENV:COMPUTERNAME is '$trustedHosts'"
+    $entries = @([string]$trustedHosts -split ',' | ForEach-Object { $_.Trim() })
+    if ($entries -contains '*') {
+        Write-Output "TRUSTEDHOSTS_WILDCARD_REMAINS"
+    } else {
+        Write-Output "TRUSTEDHOSTS_WILDCARD_CLEARED"
+    }
 }
 ```
 
 - `TRUSTEDHOSTS_WILDCARD_CLEARED`: the `'*'` entry is gone on this node. The setting is either empty (`TrustedHosts setting on node1 is ''`) or a list of other hosts, which the script above keeps on purpose.
 - `TRUSTEDHOSTS_WILDCARD_REMAINS`: the setting on this node still contains `'*'`. Run the script above again on this node.
+- `TRUSTEDHOSTS_UNAVAILABLE`: the setting couldn't be read on this node, so nothing was checked. Run the check in an elevated PowerShell session; if it prints `TRUSTEDHOSTS_UNAVAILABLE` again, check that the WinRM service is running on this node (`Get-Service WinRM`).
 
 # Cause
 

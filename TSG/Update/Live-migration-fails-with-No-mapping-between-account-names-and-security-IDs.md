@@ -92,7 +92,7 @@ To get a single result for this node, run this on the migration **source** node.
 ```
 
 - `SID_MAPPING_FAILURE_FOUND`: this node logged the signature; the lines after it list the newest matching events. Continue with check 2 below.
-- `SID_MAPPING_FAILURE_NONE`: this node logged no matching event in the last 7 days. If this node was the source of the failed migration and the failure happened in that window, the failure isn't the issue documented in this article.
+- `SID_MAPPING_FAILURE_NONE`: this node has no matching event from the last 7 days. That rules out this issue only if this node was the source of the failed migration and its logs still go back to the failure (a log can be cleared or roll over). If you aren't sure, try the live migration once more and run this check again on the source node right after it fails.
 - `SID_MAPPING_CHECK_UNAVAILABLE`: one of the logs couldn't be read. Run PowerShell as an administrator and run the check again.
 
 > To collect for Microsoft Support: export the **Microsoft-Windows-Hyper-V-VMMS-Admin**, **Microsoft-Windows-Hyper-V-VMMS-Operational**, and **Microsoft-Windows-Hyper-V-High-Availability-Admin** logs from the source node, and note the failing VM name and the cluster's Azure Local solution version.

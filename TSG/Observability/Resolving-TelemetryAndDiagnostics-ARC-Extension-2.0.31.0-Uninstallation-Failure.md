@@ -17,7 +17,7 @@ To check a node from PowerShell instead of the portal, first run steps 5 and 6 u
 & {
     try {
         $arcInfo = & azcmagent show -j | ConvertFrom-Json
-        $extension = Get-AzConnectedMachineExtension -ResourceGroupName $arcInfo.resourceGroup -SubscriptionId $arcInfo.subscriptionId -MachineName $env:COMPUTERNAME -Name 'AzureEdgeTelemetryAndDiagnostics' -ErrorAction Stop
+        $extension = Get-AzConnectedMachineExtension -ResourceGroupName $arcInfo.resourceGroup -SubscriptionId $arcInfo.subscriptionId -MachineName $arcInfo.resourceName -Name 'AzureEdgeTelemetryAndDiagnostics' -ErrorAction Stop
     } catch {
         'TELEMETRY_EXTENSION_STATE_UNAVAILABLE'
         "Couldn't read the AzureEdgeTelemetryAndDiagnostics extension: $($_.Exception.Message)"

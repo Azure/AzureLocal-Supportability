@@ -214,6 +214,21 @@ The simplest way to validate any configuration changes is to run the storage con
 
 Run the following block on one machine in the deployment, in an elevated Windows PowerShell session. It finds the newest installed AzStackHci.EnvironmentChecker module and picks the command for that version. It uses the newest deployment answer file in `C:\MASLogs` (named `Unattended-<date>.json`); to use another answer file, put its full path on the `$answerFilePath` line. It opens a session to each machine listed in the answer file, by the machine name in the answer file, with the account you're signed in with, runs the check, and removes the sessions. It never prompts. To use another account, such as the machines' local administrator, change the `$credential` line to `$credential = Get-Credential` before you run the block. If your deployment uses a proxy, set `$proxyEnabled` to `$true`; only the 10.2505 to 10.2510 command uses it. On converged deployments the check, like the deployment validation, creates a temporary virtual switch on the storage adapters and test network adapters on it, then removes them. On other deployments it temporarily sets the storage VLAN and a test IP address on each storage adapter, then removes them. Either change can briefly interrupt traffic on the storage adapters, so make sure you can reach each machine through another management interface, such as its BMC, before you run the block.
 
+**Changes:** on converged deployments the validator creates a temporary virtual switch and test network adapters on the storage adapters of every machine; on other deployments it sets the storage VLAN and a test IP address on each storage adapter. It removes them when it finishes. It doesn't change other adapters.
+
+**Plan for:** a time when storage traffic on these machines can be briefly interrupted, and access to each machine through its BMC.
+
+> [!WARNING]
+> If the block is stopped partway, or the session to a machine is lost while the check runs, the validator may not remove its changes, and storage traffic on that machine can stay interrupted. Before you run the block, record each machine's storage adapter settings with the read-only block below, and run it again afterwards. If anything differs, set it back (`Set-NetAdapterAdvancedProperty -Name <adapter> -RegistryKeyword VLANID -RegistryValue <recorded value>`, `Remove-NetIPAddress` for a test address that remains), or follow the cleanup step for your deployment type under **Manual Validation**.
+
+Run this on each machine, before and after the check. It changes nothing:
+
+```powershell
+Get-NetAdapterAdvancedProperty -RegistryKeyword VLANID -ErrorAction SilentlyContinue | Format-Table Name, RegistryValue -AutoSize | Out-Host
+Get-NetIPAddress -AddressFamily IPv4 | Format-Table InterfaceAlias, IPAddress, PrefixLength -AutoSize | Out-Host
+Get-VMSwitch -ErrorAction SilentlyContinue | Format-Table Name, SwitchType -AutoSize | Out-Host
+```
+
 Run this block on one machine in the deployment; it connects to every machine itself.
 
 ```powershell
@@ -412,18 +427,31 @@ In converged deployments, the Storage Connections validator will create a tempor
 
 1. Temporarily configure the Storage VLAN on each Storage Adapter on each node. Keep this PowerShell session open: step 3 uses the values it records.
 
-   **Changes:** sets the VLAN ID on each adapter in `$storageAdapters`, and records and prints the VLAN ID each adapter had before. It doesn't change other adapters.
+   **Changes:** sets the VLAN ID on each adapter in `$storageAdapters`, and records and prints the VLAN ID each adapter had before. If any adapter's current VLAN ID can't be read, it changes no adapter. It doesn't change other adapters.
 
    ```powershell
    $storageAdapters = @("ethernet 3", "ethernet 4") # <-- replace with your storage adapter names
    $storageVlans = @("711", "712") # <-- replace with your storage VLANs
    $originalVlanIds = @{}
+   $readFailed = $false
 
+   # Read every adapter's current VLAN ID first; change nothing unless all of them can be restored later.
    foreach ($adapterName in $storageAdapters) {
-       $vlanId = $storageVlans[$storageAdapters.IndexOf($adapterName)]
-       $originalVlanIds[$adapterName] = (Get-NetAdapterAdvancedProperty -Name $adapterName -RegistryKeyword "VLANID").RegistryValue[0]
-       Write-Host "$adapterName : VLAN ID was $($originalVlanIds[$adapterName]), setting it to $vlanId"
-       Set-NetAdapterAdvancedProperty -Name $adapterName -RegistryKeyword "VLANID" -RegistryValue $vlanId
+       $value = $null
+       try { $value = @((Get-NetAdapterAdvancedProperty -Name $adapterName -RegistryKeyword "VLANID" -ErrorAction Stop).RegistryValue)[0] } catch { }
+       if ([string]::IsNullOrEmpty([string]$value)) {
+           Write-Host "$adapterName : couldn't read a VLAN ID to restore later. No adapter was changed. Set this adapter's VLAN ID explicitly (Set-NetAdapterAdvancedProperty -RegistryKeyword VLANID) and run this step again."
+           $readFailed = $true
+       } else {
+           $originalVlanIds[$adapterName] = $value
+       }
+   }
+   if (-not $readFailed) {
+       foreach ($adapterName in $storageAdapters) {
+           $vlanId = $storageVlans[$storageAdapters.IndexOf($adapterName)]
+           Write-Host "$adapterName : VLAN ID was $($originalVlanIds[$adapterName]), setting it to $vlanId"
+           Set-NetAdapterAdvancedProperty -Name $adapterName -RegistryKeyword "VLANID" -RegistryValue $vlanId
+       }
    }
    ```
 
