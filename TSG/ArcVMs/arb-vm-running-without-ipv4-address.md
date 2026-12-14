@@ -571,7 +571,7 @@ Run this on the machine that owns the ARB VM's role. It starts the VM through it
     try {
         if ("$((Get-VM -Name $role.Name).State)" -eq 'Off') {
             if ("$((Get-ClusterGroup -Name $role.Name).State)" -eq 'Online') { Start-VM -Name $role.Name }
-            else { Start-ClusterGroup -Name $role.Name | Out-Null }
+            else { Start-ClusterGroup -Name $role.Name -Wait 0 | Out-Null }
         }
     }
     catch {
