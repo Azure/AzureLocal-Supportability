@@ -305,7 +305,7 @@ This read-only check covers the two MOC services the restart depends on: the MOC
 | Windows Failover Cluster Manager | not-evident | Scope checked: **Roles** on every machine, while the VM had no IPv4 address. The ARB VM's role shows **Running** because the cluster tracks only the VM's power state, which stays Running. |
 | Windows Admin Center (standalone host) | shown | Scope checked: the cluster's alerts, and the **Events** tool's System and Application logs on the machine that owns the role, while the VM had no IPv4 address. Once the scheduled resource bridge health check has run, the alerts show the health fault `ARCVMStack.ARBStatusUnhealthy`, "Arc Resource Bridge is offline." Before it runs there is no alert for the ARB VM, and the events only record the VM's network adapter connecting, because the host doesn't see the guest's IPv4 configuration. This comes from the data Windows Admin Center's own tool scripts return on a node, not from a view of the rendered page. |
 | Windows Admin Center in the Azure portal | absent | Not characterized. |
-| Component / tool log files (on disk) | absent | Not characterized. |
+| Component / tool log files (on disk) | not-evident | Scope checked: the MOC node agent log `C:\ProgramData\wssdagent\log\wssdagent.log` on every machine and the MOC cloud agent log `wssdcloudagent.log` under the `MocArb\WorkingDirectory\CloudStore\log` folder on the infrastructure volume, while the VM had no IPv4 address. The node agent log only records its routine cluster queries and change notifications for the ARB VM, with no error, and the cloud agent log has no entry for it, because MOC tracks the VM's power state, not the guest's network configuration. The bridge's own logs are inside the guest. |
 
 ## Mitigation Details
 
