@@ -195,24 +195,54 @@ Before you restart the ARB VM, rule out an unhealthy MOC: if MOC is unhealthy, t
 
 **Changes:** installs the `Support.AksArc` PowerShell module for all users if it's missing. It doesn't change MOC, the ARB VM, or the cluster.
 
+Run it in Windows PowerShell 5.1 (`powershell.exe`), signed in directly to the machine, not over a remote PowerShell session: the module stops without running its checks otherwise.
+
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
+    if ($PSVersionTable.PSEdition -ne 'Desktop') {
+        Write-Output 'MOC_CHECK_UNAVAILABLE: run this step in Windows PowerShell 5.1 (powershell.exe), not PowerShell 7.'
+        return
+    }
     try {
         if (-not (Get-Module -ListAvailable -Name Support.AksArc)) {
             Install-Module -Name Support.AksArc -Repository PSGallery -Force
         }
         Import-Module Support.AksArc -Force
-        $results = @(Test-SupportAksArcKnownIssues)
     }
     catch {
-        Write-Output "MOC_CHECK_UNAVAILABLE: Support.AksArc could not be installed or run: $($_.Exception.Message)"
+        Write-Output "MOC_CHECK_UNAVAILABLE: Support.AksArc could not be installed or loaded: $($_.Exception.Message)"
         return
     }
-    $failed = @($results | Where-Object { "$($_.Status)" -ne 'Passed' -and "$($_.TestName)" -ne 'Validate MOC is on Latest Patch Version' })
-    $patch = @($results | Where-Object { "$($_.Status)" -ne 'Passed' -and "$($_.TestName)" -eq 'Validate MOC is on Latest Patch Version' })
-    foreach ($r in $patch) { Write-Output "Not blocking: $($r.TestName): $($r.Message)" }
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = @(Test-SupportAksArcKnownIssues 2>&1)
+    }
+    catch {
+        $out = @($_)
+    }
+    $errors = @($out | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })
+    $results = @($out | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] -and $null -ne $_ -and $null -ne $_.PSObject.Properties['TestName'] })
+    foreach ($e in $errors) { Write-Output "Error: $($e.Exception.Message)" }
+    $critical = @($errors | Where-Object { "$($_.Exception.Message)" -like '*Critical Test*' })
+    $remote = @($errors | Where-Object { "$($_.Exception.Message)" -like '*not over remote powershell*' })
+    if ($remote.Count -gt 0) {
+        Write-Output 'MOC_CHECK_UNAVAILABLE: the module could not reach every machine over PowerShell remoting and ran no checks.'
+        return
+    }
+    if ($critical.Count -gt 0) {
+        Write-Output 'MOC_CHECK_FAILED: a critical MOC check failed, so the module stopped.'
+        return
+    }
+    if ($results.Count -eq 0) {
+        Write-Output 'MOC_CHECK_UNAVAILABLE: the module returned no check results.'
+        return
+    }
+    $patchTest = 'Validate MOC is on Latest Patch Version'
+    $failed = @($results | Where-Object { "$($_.Status)" -in 'Failed', 'Error' -and "$($_.TestName)" -ne $patchTest })
+    $notBlocking = @($results | Where-Object { ("$($_.Status)" -in 'Failed', 'Error' -and "$($_.TestName)" -eq $patchTest) -or "$($_.Status)" -eq 'Warning' })
+    foreach ($r in $notBlocking) { Write-Output "Not blocking: $($r.TestName) ($($r.Status)): $($r.Message)" }
     if ($failed.Count -gt 0) {
         foreach ($r in $failed) { Write-Output "Failed: $($r.TestName): $($r.Message)" }
         Write-Output "MOC_CHECK_FAILED: $($failed.Count) MOC check(s) failed."
@@ -224,9 +254,9 @@ Before you restart the ARB VM, rule out an unhealthy MOC: if MOC is unhealthy, t
 
 | Result | What it means | What to do |
 | --- | --- | --- |
-| `MOC_CHECK_PASSED` | No MOC health check failed. A line that starts with `Not blocking:` reports that a newer MOC patch is available; that alone doesn't make MOC unhealthy and doesn't explain a missing IPv4 address. | Go to [Step 4](#step-4-approve-the-restart). |
-| `MOC_CHECK_FAILED` | At least one MOC health check failed. Each failed check is listed on a `Failed:` line. | Go to [Step 3](#step-3-fix-moc-only-if-step-2-printed-moc_check_failed). |
-| `MOC_CHECK_UNAVAILABLE` | The module couldn't be installed or run, for example because the machines can't reach the PowerShell Gallery through a proxy or the cluster is disconnected. | Run [Step 2b](#step-2b-check-moc-by-hand-only-if-step-2-printed-moc_check_unavailable). |
+| `MOC_CHECK_PASSED` | No MOC health check failed. A line that starts with `Not blocking:` reports a newer MOC patch or a `Warning` test to review; neither makes MOC unhealthy or explains a missing IPv4 address. | Go to [Step 4](#step-4-approve-the-restart). |
+| `MOC_CHECK_FAILED` | At least one MOC health check failed (each is listed on a `Failed:` line), or a critical check failed and the module stopped (shown on an `Error:` line). | Go to [Step 3](#step-3-fix-moc-only-if-step-2-printed-moc_check_failed). |
+| `MOC_CHECK_UNAVAILABLE` | The checks didn't run: the module couldn't be installed (for example, the machines can't reach the PowerShell Gallery through a proxy, or the cluster is disconnected), the step ran in PowerShell 7 or over a remote session, or the module returned no results. | If the message names PowerShell 7 or remoting, sign in directly to the machine, open Windows PowerShell 5.1, and run Step 2 again. Otherwise run [Step 2b](#step-2b-check-moc-by-hand-only-if-step-2-printed-moc_check_unavailable). |
 
 The known-issue checks look at MOC, not at the ARB VM's network, so they pass while the ARB VM has no IPv4 address. Step 1 is the check for that.
 
@@ -284,28 +314,37 @@ This read-only check covers the two MOC services the restart depends on: the MOC
 
 ### Step 3: Fix MOC (only if Step 2 printed MOC_CHECK_FAILED)
 
-This step runs the remediation that ships with `Support.AksArc` for the checks that failed. It can update MOC to the latest patch version and restart MOC services.
+**Operator action.** The cluster administrator, signed in directly to a machine in the cluster (its console or a Remote Desktop session) in Windows PowerShell 5.1, fixes the MOC checks that failed by following [Test for issues with remediation](../AKS/Support-aksarc-module.md#test-for-issues-with-remediation) in the Support.AksArc module article. Don't run `Invoke-SupportAksArcRemediation` on its own: run without a test name, it applies the fix for every check that didn't pass, and some fixes stop and remove VMs. That article checks that no solution update is running, keeps fixes that remove VMs behind the VM owner's approval, and describes what each fix changes. Its fixes can update MOC and restart MOC services, and they can't be undone. They don't restart the ARB VM. Done when that article's fix completes and the check below prints `MOC_FIXED`.
 
-**Changes:** fixes the MOC problems the module found, which can update MOC and restart its services. It doesn't restart the ARB VM.
-
-**Plan for:** MOC operations (creating or changing Azure Local VMs and AKS clusters) can be briefly unavailable while it runs.
+This read-only check runs the module's known-issue checks again on the same machine. It changes nothing.
 
 ```powershell
 & {
-    $ErrorActionPreference = 'Stop'
+    $before = $Error.Count
     try {
-        Import-Module Support.AksArc -Force
-        Invoke-SupportAksArcRemediation | Out-Host
+        $results = @(Test-SupportAksArcKnownIssues | Where-Object { $null -ne $_ -and $null -ne $_.PSObject.Properties['TestName'] })
     }
     catch {
-        Write-Output "MOC_REMEDIATION_FAILED: $($_.Exception.Message)"
+        $results = @()
+    }
+    $new = $Error.Count - $before
+    $errors = @(if ($new -gt 0) { $Error[0..($new - 1)] | Where-Object { "$($_.Exception.Message)" -like '*Critical Test*' -or "$($_.Exception.Message)" -like '*not over remote powershell*' } })
+    $patchTest = 'Validate MOC is on Latest Patch Version'
+    $failed = @($results | Where-Object { "$($_.Status)" -in 'Failed', 'Error' -and "$($_.TestName)" -ne $patchTest })
+    foreach ($e in $errors) { Write-Output "Error: $($e.Exception.Message)" }
+    foreach ($r in $failed) { Write-Output "Failed: $($r.TestName): $($r.Message)" }
+    if ($errors.Count -gt 0 -or $results.Count -eq 0 -or $failed.Count -gt 0) {
+        Write-Output 'MOC_STILL_FAILED: a MOC check still fails, or the checks did not run.'
         return
     }
-    Write-Output 'MOC_REMEDIATION_DONE'
+    Write-Output "MOC_FIXED: $($results.Count) checks ran; no MOC health check failed."
 }
 ```
 
-If it prints `MOC_REMEDIATION_DONE`, run [Step 2](#step-2-check-moc-with-supportaksarc) once more, then [Step 1](#step-1-check-the-resource-bridge-vm). Continue with Step 4 only if Step 2 prints `MOC_CHECK_PASSED` and Step 1 still prints `ARB_VM_NO_IPV4`; if Step 1 now prints `ARB_VM_HAS_IPV4`, fixing MOC was enough. If it prints `MOC_REMEDIATION_FAILED`, or Step 2 still prints `MOC_CHECK_FAILED`, contact Microsoft Support with the output.
+| Result | What it means | What to do |
+| --- | --- | --- |
+| `MOC_FIXED` | No MOC health check fails now. | Go back to [Step 1](#step-1-check-the-resource-bridge-vm). Continue with Step 4 only if Step 1 prints `ARB_VM_NO_IPV4`; if it prints `ARB_VM_HAS_IPV4`, fixing MOC was enough. |
+| `MOC_STILL_FAILED` | A MOC check still fails, or the checks didn't run. | Don't restart the ARB VM. Contact Microsoft Support with the output; see [When to contact Microsoft Support](#when-to-contact-microsoft-support). |
 
 ### Step 4: Approve the restart
 
@@ -439,7 +478,7 @@ Run this on the machine that owns the ARB VM's role (Step 1 names it). It checks
 
 ### Step 6: Turn off the ARB VM (only if Step 5 printed ARB_VM_STOP_NEEDS_FORCE)
 
-`Stop-VM -Force` turns off a VM whose guest can't respond to a shutdown request.
+`Stop-VM -TurnOff` turns the VM off at once, without asking the guest to shut down. Use it only when the guest can't take a shutdown request or didn't finish one (`Stop-VM -Force` would only ask the guest again).
 
 > [!WARNING]
 > Turning off the VM is like pulling its power. If the guest is still writing to its disk, data that wasn't written yet is lost. Use this step only after Step 5 printed `ARB_VM_STOP_NEEDS_FORCE`.
@@ -472,7 +511,7 @@ Run this on the machine that owns the ARB VM's role (Step 1 names it). It checks
         return
     }
     try {
-        Stop-VM -Name $role.Name -Force
+        Stop-VM -Name $role.Name -TurnOff
     }
     catch {
         Write-Output "ARB_VM_STOP_FAILED: $($_.Exception.Message)"
@@ -585,7 +624,9 @@ This read-only check waits up to 4 minutes for the ARB VM to get its IPv4 addres
 
 ## Rollback
 
-The procedure changes no configuration, so there is nothing to undo. Starting the ARB VM again is part of the procedure: the result table of [Step 7](#step-7-start-the-arb-vm) covers a VM that doesn't start.
+Steps 1, 2b, 4, and 8 only read state, and restarting the ARB VM (Steps 5 to 7) changes no configuration, so there is nothing to undo for them. Starting the ARB VM again is part of the procedure: the result table of [Step 7](#step-7-start-the-arb-vm) covers a VM that doesn't start.
+
+Step 2 can install the `Support.AksArc` module for all users. To remove it, run `Uninstall-Module -Name Support.AksArc -AllVersions` in Windows PowerShell 5.1. The MOC fixes of Step 3 have no rollback, as the Support.AksArc module article describes.
 
 ## When to contact Microsoft Support
 
