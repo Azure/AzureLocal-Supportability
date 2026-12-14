@@ -96,7 +96,7 @@ Run this block once, on a machine where [Issue Validation](#issue-validation) pr
                 continue
             }
             Copy-Item -LiteralPath $path -Destination $state.Staging -ToSession $session -Recurse -Force -ErrorAction Stop
-            $note = Invoke-Command -Session $session -ErrorAction Stop -ArgumentList $state.Staging, $state.Dest, $state.Aside, (, $expected) -ScriptBlock {
+            $note = Invoke-Command -Session $session -ErrorAction Stop -ArgumentList $state.Staging, $state.Dest, $state.Aside, $expected -ScriptBlock {
                 param($Staging, $Dest, $Aside, $Expected)
                 $copied = @(Get-ChildItem -LiteralPath $Staging -Recurse -File -Force -ErrorAction Stop | ForEach-Object { '{0}|{1}' -f $_.FullName.Substring($Staging.Length), $_.Length } | Sort-Object)
                 if (@(Compare-Object -ReferenceObject $Expected -DifferenceObject $copied).Count -gt 0) {
