@@ -122,7 +122,11 @@ Run this check to find out whether your cluster is running into any of the known
     $failed = @($results | Where-Object { "$($_.Status)" -in 'Failed', 'Error' })
     $warned = @($results | Where-Object { "$($_.Status)" -eq 'Warning' })
     if ($critical.Count -gt 0) { "SUPPORT_AKSARC_CRITICAL_TEST_FAILED: $($critical[0])" }
-    elseif ($results.Count -eq 0 -and @($testErrors).Count -gt 0) { "SUPPORT_AKSARC_TEST_ERROR: $(@($testErrors)[0])" }
+    elseif ($results.Count -eq 0 -and @($testErrors).Count -gt 0) {
+        $remote = @(@($testErrors) | Where-Object { "$_" -match 'not over remote powershell' })
+        if ($remote.Count -gt 0) { "SUPPORT_AKSARC_TEST_ERROR: $($remote[0])" } else { "SUPPORT_AKSARC_TEST_ERROR: $(@($testErrors)[-1])" }
+        @($testErrors) | Where-Object { "$_" -match 'Remote PowerShell is not available on node' } | ForEach-Object { "  $_" }
+    }
     elseif ($results.Count -eq 0) { 'SUPPORT_AKSARC_TEST_DID_NOT_RUN: the test returned no results.' }
     elseif ($failed.Count -gt 0) { "SUPPORT_AKSARC_ISSUES_FOUND: $($failed.Count) of $($results.Count) tests show Failed or Error." }
     elseif ($warned.Count -gt 0) { "SUPPORT_AKSARC_WARNINGS_ONLY: $($warned.Count) of $($results.Count) tests show Warning; none failed." }
