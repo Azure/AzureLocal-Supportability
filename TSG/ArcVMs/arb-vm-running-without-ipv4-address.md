@@ -51,10 +51,11 @@
 - In the Azure portal, the Arc resource bridge resource shows **Status: Offline**. Azure Local VM and AKS Arc operations from Azure fail or time out. Azure shows `Offline` only about 20 minutes after the bridge stops answering, so for the first minutes it can still show `Running`.
 - On the cluster, Failover Cluster Manager shows the ARB VM's role as **Running**, so nothing looks wrong there.
 - `Get-VM | Get-VMNetworkAdapter` for the ARB VM shows no IPv4 address in `IPAddresses`, only an IPv6 link-local address, or an empty list. A healthy ARB VM shows two IPv4 addresses: the VM's own address and the Kubernetes API server address.
+- `Get-HealthFault` lists the health fault `ARCVMStack.ARBStatusUnhealthy`, "Arc Resource Bridge is offline. Auto-remediation will be attempted. If the issue persists, contact Microsoft Support." Windows Admin Center shows it as a cluster alert. Azure Local raises it only when its scheduled resource bridge health check runs, which can be hours after the bridge went offline. Its automatic fix only starts a cluster role that isn't Online, so it doesn't fix this problem.
 - In Hyper-V Manager, the VM's console doesn't show a login prompt for a running system. It can show an **Emergency Mode** prompt, a list of services that failed to start, or the Hyper-V **Virtual Machine Boot Summary** with "No operating system was loaded".
 - It typically starts after a power loss, an unexpected shutdown, or storage that was briefly unavailable while the VM was starting.
 
-In MOC, the ARB VM is named with a long hexadecimal string followed by `-control-plane-` and a number. In Hyper-V and the cluster, the VM and its role carry that name plus a short suffix, for example `<45 hex characters>-control-plane-0-<8 hex characters>`.
+In MOC, the ARB VM is named with a long hexadecimal string followed by `-control-plane-` and a number, or by `-control-plan` and five random characters. In Hyper-V and the cluster, the VM and its role carry that name plus a short suffix, for example `<45 hex characters>-control-plane-0-<8 hex characters>` or `<45 hex characters>-control-plan<5 random characters>-<8 hex characters>`.
 
 ## Is this the right article?
 
@@ -239,9 +240,9 @@ Run it in Windows PowerShell 5.1 (`powershell.exe`), signed in directly to the m
         Write-Output 'MOC_CHECK_UNAVAILABLE: the module returned no check results.'
         return
     }
-    $patchTest = 'Validate MOC is on Latest Patch Version'
-    $failed = @($results | Where-Object { "$($_.Status)" -in 'Failed', 'Error' -and "$($_.TestName)" -ne $patchTest })
-    $notBlocking = @($results | Where-Object { ("$($_.Status)" -in 'Failed', 'Error' -and "$($_.TestName)" -eq $patchTest) -or "$($_.Status)" -eq 'Warning' })
+    $patchTests = 'Validate MOC is on Latest Patch Version', 'MOC Not on Latest Patch Version'
+    $failed = @($results | Where-Object { "$($_.Status)" -in 'Failed', 'Error' -and "$($_.TestName)" -notin $patchTests })
+    $notBlocking = @($results | Where-Object { ("$($_.Status)" -in 'Failed', 'Error' -and "$($_.TestName)" -in $patchTests) -or "$($_.Status)" -eq 'Warning' })
     foreach ($r in $notBlocking) { Write-Output "Not blocking: $($r.TestName) ($($r.Status)): $($r.Message)" }
     if ($failed.Count -gt 0) {
         foreach ($r in $failed) { Write-Output "Failed: $($r.TestName): $($r.Message)" }
@@ -254,7 +255,7 @@ Run it in Windows PowerShell 5.1 (`powershell.exe`), signed in directly to the m
 
 | Result | What it means | What to do |
 | --- | --- | --- |
-| `MOC_CHECK_PASSED` | No MOC health check failed. A line that starts with `Not blocking:` reports a newer MOC patch or a `Warning` test to review; neither makes MOC unhealthy or explains a missing IPv4 address. | Go to [Step 4](#step-4-approve-the-restart). |
+| `MOC_CHECK_PASSED` | No MOC health check failed. A line that starts with `Not blocking:` reports a newer MOC patch, a MOC patch check that couldn't run (for example, because the MOC release catalog couldn't be downloaded), or a `Warning` test to review; none of them makes MOC unhealthy or explains a missing IPv4 address. | Go to [Step 4](#step-4-approve-the-restart). |
 | `MOC_CHECK_FAILED` | At least one MOC health check failed (each is listed on a `Failed:` line), or a critical check failed and the module stopped (shown on an `Error:` line). | Go to [Step 3](#step-3-fix-moc-only-if-step-2-printed-moc_check_failed). |
 | `MOC_CHECK_UNAVAILABLE` | The checks didn't run: the module couldn't be installed (for example, the machines can't reach the PowerShell Gallery through a proxy, or the cluster is disconnected), the step ran in PowerShell 7, the module couldn't reach every machine over PowerShell remoting, or it returned no results. | If the message names PowerShell 7, open Windows PowerShell 5.1 and run Step 2 once more. If it names remoting and you ran Step 2 over a remote session, sign in directly to the machine and run Step 2 once more; if you were already signed in directly, fix PowerShell remoting to the machine named on an `Error:` line, or run Step 2b. Otherwise run [Step 2b](#step-2b-check-moc-by-hand-only-if-step-2-printed-moc_check_unavailable). |
 
@@ -297,22 +298,20 @@ This read-only check covers the two MOC services the restart depends on: the MOC
 
 | Surface | Status | Evidence |
 | --- | --- | --- |
-| PowerShell on an Azure Local node | shown | Step 1 prints the role `Online`, the VM `Running`, `IPv4 addresses: none`, matching MAC addresses, and `ARB_VM_NO_IPV4`. `Get-VMNetworkAdapter` for the ARB VM, run on the machine that owns its role, shows no IPv4 address in `IPAddresses`. |
+| PowerShell on an Azure Local node | shown | Step 1 prints the role `Online`, the VM `Running`, `IPv4 addresses: none`, matching MAC addresses, and `ARB_VM_NO_IPV4`. `Get-VMNetworkAdapter` for the ARB VM, run on the machine that owns its role, shows no IPv4 address in `IPAddresses`. After the scheduled resource bridge health check has run, `Get-HealthFault` lists the fault `ARCVMStack.ARBStatusUnhealthy`. |
 | Azure portal | shown | **Azure Arc** > **Resource bridges** (or the cluster's resource group) > the cluster's Arc resource bridge resource shows **Status** `Offline`. Azure changes the status only after it stops hearing from the bridge, about 20 minutes after the VM lost its addresses, so a bridge that still shows `Running` doesn't rule this problem out; Step 1 checks the VM directly. |
 | Windows event logs | not-evident | Scope checked: the machine that owns the ARB VM's role, while the VM had no IPv4 address, in the Hyper-V Worker, Hyper-V VMMS, FailoverClustering, Health-Hci, System, and Application logs. The host only records that the VM started and that its role is Online (for example Hyper-V-Worker Event ID 18601, "successfully booted an operating system", and Health-Hci Event ID 8710 with `CounterValue` 2, Online), because it doesn't see the guest's network configuration. |
 | Cluster logs using Get-ClusterLog | not-evident | Scope checked: the cluster log of every machine, while the VM had no IPv4 address. It records the ARB VM's resources as Online only, because the cluster tracks the VM's power state, not the guest's network. |
 | Windows Failover Cluster Manager | not-evident | Scope checked: **Roles** on every machine, while the VM had no IPv4 address. The ARB VM's role shows **Running** because the cluster tracks only the VM's power state, which stays Running. |
-| Windows Admin Center (standalone host) | not-evident | Scope checked: the cluster's dashboard alerts and the **Events** tool's System and Application logs on the machine that owns the role, while the VM had no IPv4 address. There is no alert for the ARB VM, and the events only record the VM's network adapter connecting, because the host doesn't see the guest's IPv4 configuration. This comes from the data Windows Admin Center's own tool scripts return on a node, not from a view of the rendered page. |
+| Windows Admin Center (standalone host) | shown | Scope checked: the cluster's alerts, and the **Events** tool's System and Application logs on the machine that owns the role, while the VM had no IPv4 address. Once the scheduled resource bridge health check has run, the alerts show the health fault `ARCVMStack.ARBStatusUnhealthy`, "Arc Resource Bridge is offline." Before it runs there is no alert for the ARB VM, and the events only record the VM's network adapter connecting, because the host doesn't see the guest's IPv4 configuration. This comes from the data Windows Admin Center's own tool scripts return on a node, not from a view of the rendered page. |
 | Windows Admin Center in the Azure portal | absent | Not characterized. |
 | Component / tool log files (on disk) | absent | Not characterized. |
 
 ## Mitigation Details
 
-### If Step 1 prints ARB_VM_MAC_MISMATCH
-
-**Operator action.** The cluster administrator opens a support request in the Azure portal with the full output of Step 1, and doesn't restart or change the ARB VM. The guest configures its IPv4 addresses on the network adapter with the MAC address MOC recorded, so with a different MAC address it can't configure them, and a restart doesn't change that. Done when the support request in the Azure portal includes the Step 1 output.
-
 ### Step 3: Fix MOC (only if Step 2 printed MOC_CHECK_FAILED)
+
+This applies only when Step 2 printed `MOC_CHECK_FAILED`. If it printed `MOC_CHECK_PASSED`, go to [Step 4](#step-4-approve-the-restart).
 
 **Operator action.** The cluster administrator, signed in directly to a machine in the cluster (its console or a Remote Desktop session) in Windows PowerShell 5.1, fixes the MOC checks that failed by following [Test for issues with remediation](../AKS/Support-aksarc-module.md#test-for-issues-with-remediation) in the Support.AksArc module article. Don't run `Invoke-SupportAksArcRemediation` on its own: run without a test name, it applies the fix for every check that didn't pass, and some fixes stop and remove VMs. That article checks that no solution update is running, keeps fixes that remove VMs behind the VM owner's approval, and describes what each fix changes. Its fixes can update MOC and restart MOC services, and they can't be undone. They don't restart the ARB VM. Done when that article's fix completes and the check below prints `MOC_FIXED`.
 
@@ -329,8 +328,8 @@ This read-only check runs the module's known-issue checks again on the same mach
     }
     $new = $Error.Count - $before
     $errors = @(if ($new -gt 0) { $Error[0..($new - 1)] | Where-Object { "$($_.Exception.Message)" -like '*Critical Test*' -or "$($_.Exception.Message)" -like '*not over remote powershell*' } })
-    $patchTest = 'Validate MOC is on Latest Patch Version'
-    $failed = @($results | Where-Object { "$($_.Status)" -in 'Failed', 'Error' -and "$($_.TestName)" -ne $patchTest })
+    $patchTests = 'Validate MOC is on Latest Patch Version', 'MOC Not on Latest Patch Version'
+    $failed = @($results | Where-Object { "$($_.Status)" -in 'Failed', 'Error' -and "$($_.TestName)" -notin $patchTests })
     foreach ($e in $errors) { Write-Output "Error: $($e.Exception.Message)" }
     foreach ($r in $failed) { Write-Output "Failed: $($r.TestName): $($r.Message)" }
     if ($errors.Count -gt 0 -or $results.Count -eq 0 -or $failed.Count -gt 0) {
@@ -504,7 +503,7 @@ Run this on the machine that owns the ARB VM's role (Step 1 names it). It checks
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
-    $roles = @(Get-ClusterGroup | Where-Object { $_.GroupType -eq 'VirtualMachine' -and $_.Name -match '^[0-9a-f]{40,50}-control-plane-\d+' })
+    $roles = @(Get-ClusterGroup | Where-Object { $_.GroupType -eq 'VirtualMachine' -and $_.Name -match '^[0-9a-f]{40,50}-control-plan' })
     if ($roles.Count -ne 1) {
         Write-Output "ARB_VM_STOP_FAILED: expected one ARB VM role, found $($roles.Count). Nothing was changed."
         return
@@ -543,7 +542,7 @@ Run this on the machine that owns the ARB VM's role (Step 1 names it). It checks
 | Result | What it means | What to do |
 | --- | --- | --- |
 | `ARB_VM_STOPPED` | The VM is Off. | Go to [Step 7](#step-7-start-the-arb-vm). |
-| `ARB_VM_STOP_FAILED` | The VM couldn't be turned off, or it has IPv4 addresses now. | Don't try anything else on the VM. Contact Microsoft Support with the output; see [When to contact Microsoft Support](#when-to-contact-microsoft-support). |
+| `ARB_VM_STOP_FAILED` | The VM couldn't be turned off, it has IPv4 addresses now, or exactly one ARB VM role couldn't be found. | Don't try anything else on the VM. Contact Microsoft Support with the output; see [When to contact Microsoft Support](#when-to-contact-microsoft-support). |
 | `ARB_VM_ON_ANOTHER_MACHINE` | This machine doesn't own the role. | Run Step 6 on the machine it names. |
 
 ### Step 7: Start the ARB VM
@@ -555,7 +554,7 @@ Run this on the machine that owns the ARB VM's role. It starts the VM through it
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
-    $roles = @(Get-ClusterGroup | Where-Object { $_.GroupType -eq 'VirtualMachine' -and $_.Name -match '^[0-9a-f]{40,50}-control-plane-\d+' })
+    $roles = @(Get-ClusterGroup | Where-Object { $_.GroupType -eq 'VirtualMachine' -and $_.Name -match '^[0-9a-f]{40,50}-control-plan' })
     if ($roles.Count -ne 1) {
         Write-Output "ARB_VM_START_FAILED: expected one ARB VM role, found $($roles.Count). Nothing was started."
         return
@@ -592,8 +591,14 @@ Run this on the machine that owns the ARB VM's role. It starts the VM through it
 | Result | What it means | What to do |
 | --- | --- | --- |
 | `ARB_VM_STARTED` | The role is Online and the VM is Running. | Go to [Verify the fix](#verify-the-fix). |
-| `ARB_VM_START_FAILED` | The VM didn't start within 2 minutes. | Run Step 7 once more. If it prints `ARB_VM_START_FAILED` again, contact Microsoft Support with the output; see [When to contact Microsoft Support](#when-to-contact-microsoft-support). |
+| `ARB_VM_START_FAILED` | The VM didn't start within 2 minutes, or exactly one ARB VM role couldn't be found. | Run Step 7 once more. If it prints `ARB_VM_START_FAILED` again, contact Microsoft Support with the output; see [When to contact Microsoft Support](#when-to-contact-microsoft-support). |
 | `ARB_VM_ON_ANOTHER_MACHINE` | This machine doesn't own the role. | Run Step 7 on the machine it names. |
+
+### If Step 1 prints ARB_VM_MAC_MISMATCH
+
+This applies only when Step 1 printed `ARB_VM_MAC_MISMATCH`. For any other result, follow Step 1's result table.
+
+**Operator action.** The cluster administrator opens a support request in the Azure portal with the full output of Step 1, and doesn't restart or change the ARB VM. The guest configures its IPv4 addresses on the network adapter with the MAC address MOC recorded, so with a different MAC address it can't configure them, and a restart doesn't change that. Done when the support request in the Azure portal includes the Step 1 output.
 
 ## Verify the fix
 
@@ -604,7 +609,7 @@ This read-only check waits up to 4 minutes for the ARB VM to get its IPv4 addres
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
-    $roles = @(Get-ClusterGroup | Where-Object { $_.GroupType -eq 'VirtualMachine' -and $_.Name -match '^[0-9a-f]{40,50}-control-plane-\d+' })
+    $roles = @(Get-ClusterGroup | Where-Object { $_.GroupType -eq 'VirtualMachine' -and $_.Name -match '^[0-9a-f]{40,50}-control-plan' })
     if ($roles.Count -ne 1) {
         Write-Output "ARB_STATE_UNAVAILABLE: expected one ARB VM role, found $($roles.Count)."
         return
@@ -633,6 +638,7 @@ This read-only check waits up to 4 minutes for the ARB VM to get its IPv4 addres
 | `ARB_VM_HAS_IPV4` | The guest started and configured its addresses. A healthy bridge shows two IPv4 addresses. | Check the bridge in Azure (below). |
 | `ARB_VM_STILL_NO_IPV4` | The guest hasn't configured its addresses yet. | Run Step 8 once more. If it prints `ARB_VM_STILL_NO_IPV4` again, contact Microsoft Support with the output of Steps 1, 5, and 8. |
 | `ARB_VM_ON_ANOTHER_MACHINE` | This machine doesn't own the role. | Run Step 8 on the machine it names. |
+| `ARB_STATE_UNAVAILABLE` | Exactly one ARB VM role couldn't be found. | Run [Step 1](#step-1-check-the-resource-bridge-vm). If it also can't find the ARB VM, contact Microsoft Support with the output of Steps 1, 7, and 8. |
 
 **Operator action.** After Step 8 prints `ARB_VM_HAS_IPV4`, the cluster administrator opens the Arc resource bridge resource of this cluster in the Azure portal and checks its **Status**. It shows **Running** again after the Kubernetes services in the bridge start, typically a few minutes after Step 8 printed `ARB_VM_HAS_IPV4`. If it still shows **Offline** 30 minutes after Step 8 printed `ARB_VM_HAS_IPV4`, contact Microsoft Support. Done when the Azure portal shows the resource bridge **Status** as **Running**.
 
