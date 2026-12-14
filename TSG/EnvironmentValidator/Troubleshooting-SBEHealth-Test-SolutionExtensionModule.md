@@ -156,6 +156,12 @@ Run the Event ID 17205 query above (or open the `HealthCheckResult.*.json`) and 
   the staged content does not match the manifest. Open the referenced report to see whether it
   is *hash mismatches* (files were changed or corrupted), *extra files* (content was added, for
   example a hand copied or partially extracted stage), or *missing files* (an incomplete stage).
+- **"SolutionExtension content failed integrity check" after `Start-SolutionUpdate` for an update
+  that includes a new SBE**, with a path under `SBE\Installed\Content` or `SBECache`: the update's
+  health check can leave the `SBEStagedMetadata` machine environment variable pointing at the new
+  SBE's metadata, so the SBE content being checked doesn't match it. Follow
+  [SBE fails health check with content integrity issues](../SolutionExtension/HealthCheck-known-issues/SBE-HealthCheck-content-integrity-failure.md)
+  instead of re-staging the package in step 2.
 - **A certificate or module-load error:** the `SolutionExtension` module is present but is not
   correctly signed, or its manifest is malformed.
 - **"could not find the SBE Metadata directory"** for an installed SBE version: the SBE is

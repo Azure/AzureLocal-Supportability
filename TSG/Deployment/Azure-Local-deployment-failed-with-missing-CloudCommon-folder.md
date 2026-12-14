@@ -3,6 +3,8 @@ Azure Local cluster deployment fails with below error message:
 ```
 Type 'CleanUpDeploymentPackageAndNugetStoreOnNonSeedNodes' of Role 'BareMetal' raised an exception:\n\nThe specified module 'CloudCommon' was not loaded because no valid module file was found in any module directory.\nat CleanUpDeploymentPackageAndNugetStoreOnNonSeedNodes, C:\\CloudDeployment\\Classes\\BareMetal\\BareMetal.psm1: line 557\nat <ScriptBlock>, C:\\CloudDeployment\\ECEngine\\InvokeInterfaceInternal.psm1: line 139\nat Invoke-EceInterfaceInternal, C:\\CloudDeployment\\ECEngine\\InvokeInterfaceInternal.psm1: line 134\
 ```
+
+This article applies when the error appears while you **deploy a new cluster**. If the same error appears during a **solution upgrade** of an existing cluster, use [Solution upgrade failed at CleanUpDeploymentPackageAndNugetStoreOnNonSeedNodes step](../Upgrade/Known-issue-Solution-upgrade-failed-at-CleanUpDeploymentPackageAndNugetStoreOnNonSeedNodes-step.md) instead: the error text is the same, but the cause and the way to resume are different.
 # Issue Validation
 Azure Local Cluster Deployment of 2411.3 (or earlier) fails after the Azure Local AzureEdgeLifecyleManager Extension was installed or updated to Version 30.2503.0.881.
 

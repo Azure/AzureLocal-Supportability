@@ -179,6 +179,35 @@ while `SBEInstalledMetadata` still points at a metadata directory that has a rea
 
 ### 2. Reconcile the installed SBE by re-running the update
 
+First check whether an update is in a failed state, because that decides which update to run: finish the failed one, or start the latest Solution Builder Extension update. Run this read-only check on one machine in the cluster.
+
+```powershell
+& {
+    $updates = $null
+    try {
+        $updates = @(Get-SolutionUpdate -ErrorAction Stop)
+    }
+    catch {
+        Write-Output "UPDATE_STATE_UNAVAILABLE: Get-SolutionUpdate failed on $env:COMPUTERNAME. Error: $($_.Exception.Message)"
+        return
+    }
+    $failed = @($updates | Where-Object { "$($_.State)" -like '*Failed' })
+    if ($failed.Count -gt 0) {
+        Write-Output "FAILED_UPDATE_FOUND: $($failed.Count) update(s) in a failed state."
+        foreach ($u in $failed) { Write-Output "  $($u.DisplayName) | $($u.State) | $($u.ResourceId)" }
+    }
+    else {
+        Write-Output "NO_FAILED_UPDATE: no update is in a failed state."
+    }
+}
+```
+
+| Result | What it means | What to do |
+| --- | --- | --- |
+| `FAILED_UPDATE_FOUND` | An update is in a failed state. | Continue with this step: re-run that update to completion, because another update can't start while it's failed. If it isn't a Solution Builder Extension update or a combined solution and SBE update, then also install the latest available Solution Builder Extension update and let it run to completion. |
+| `NO_FAILED_UPDATE` | No update is in a failed state. | Continue with this step: install the latest available Solution Builder Extension update and let it run to completion. |
+| `UPDATE_STATE_UNAVAILABLE` | The update state couldn't be read. | Fix the error it prints and run the check once more. If it prints `UPDATE_STATE_UNAVAILABLE` again, go to **When to escalate**. |
+
 Do not edit the environment variables by hand. Instead, re-run the **Solution Builder
 Extension update** to completion so the platform re-stages the SBE and re-populates
 `SBEInstalledContent` and `SBEInstalledMetadata` consistently. This is the verbatim
@@ -203,15 +232,99 @@ Re-run the same **update readiness** check that first surfaced this warning, and
 re-evaluate SBE health. If you are not sure what that means: in the Azure portal, open the
 cluster's **Updates** page and run the update readiness (validation) check again; or on a node,
 an administrator can trigger a fresh system health check with `Invoke-SolutionUpdatePrecheck
--SystemHealth`:
+-SystemHealth`. Run it once from one node of the cluster, in a PowerShell session you keep open, because it first notes the
+`HealthCheckDate` of the last check so that the next block can tell when the new check has finished:
 
 ```powershell
-# Trigger a fresh system health check (this re-runs the SBE health checks)
-Invoke-SolutionUpdatePrecheck -SystemHealth
-
-# Wait a few minutes, then check the health state
-Get-SolutionUpdateEnvironment | Format-List HealthState, HealthCheckDate
+# Note when the last health check finished, then trigger a fresh system health check (this re-runs the SBE health checks)
+. {
+    Remove-Variable -Name healthCheckBefore -ErrorAction SilentlyContinue
+    try {
+        $current = Get-SolutionUpdateEnvironment -ErrorAction Stop
+    } catch {
+        "HEALTH_CHECK_STATE_UNAVAILABLE: couldn't read the update environment, so nothing was recorded and no check was started. Error: $($_.Exception.Message)"
+        return
+    }
+    if ($null -eq $current) {
+        "HEALTH_CHECK_STATE_UNAVAILABLE: the update environment returned nothing, so nothing was recorded and no check was started."
+        return
+    }
+    if ("$($current.HealthState)" -eq 'InProgress') {
+        'HEALTH_CHECK_ALREADY_RUNNING: a health check is running now. Wait until HealthState is no longer InProgress, then run this block again.'
+        return
+    }
+    if ($null -eq $current.HealthCheckDate -or $current.HealthCheckDate -eq [datetime]::MinValue) {
+        $healthCheckBefore = [datetime]::UtcNow
+        "HealthCheckDate before the check: none (no earlier result); noted the current UTC time instead: $healthCheckBefore"
+    } else {
+        $healthCheckBefore = $current.HealthCheckDate
+        "HealthCheckDate before the check: $healthCheckBefore"
+    }
+    Invoke-SolutionUpdatePrecheck -SystemHealth
+}
 ```
+
+- `HealthCheckDate before the check:` followed by a date: the value is recorded and the check has
+  started. Continue with the next block. If it says `none (no earlier result)`, the update service
+  had no earlier result (it reports the placeholder date 1/1/0001), so the block noted the current
+  UTC time instead and the next block waits for a result written after it.
+- `HEALTH_CHECK_ALREADY_RUNNING`: a check that may have read the variables before your repair is still
+  running. Nothing was recorded or started. Wait for that check to finish, then run this block again.
+- `HEALTH_CHECK_STATE_UNAVAILABLE`: the update environment couldn't be read. Nothing was recorded or
+  started. Fix the error it shows and run this block again; if it prints this a second time, contact
+  Microsoft Support.
+
+The check usually takes a few minutes. Wait, then read the health state in the same session:
+
+```powershell
+& {
+    if (-not (Get-Variable -Name healthCheckBefore -ErrorAction SilentlyContinue)) {
+        'HEALTH_CHECK_START_NOT_RECORDED'
+        'Run the previous block in this session first.'
+        return
+    }
+    if ($null -eq $healthCheckBefore) {
+        'HEALTH_CHECK_START_NOT_RECORDED'
+        'Run the previous block in this session first.'
+        return
+    }
+    try {
+        $updateEnvironment = Get-SolutionUpdateEnvironment -ErrorAction Stop
+    } catch {
+        "HEALTH_CHECK_STATE_UNAVAILABLE: couldn't read the update environment. Error: $($_.Exception.Message)"
+        return
+    }
+    if ($null -eq $updateEnvironment -or $null -eq $updateEnvironment.HealthCheckDate -or $updateEnvironment.HealthCheckDate -eq [datetime]::MinValue) {
+        'HEALTH_CHECK_NOT_FINISHED'
+        "HealthState: $($updateEnvironment.HealthState)"
+        'HealthCheckDate: none yet'
+        return
+    }
+    if ("$($updateEnvironment.HealthState)" -ne 'InProgress' -and $updateEnvironment.HealthCheckDate -gt $healthCheckBefore) {
+        'HEALTH_CHECK_FINISHED'
+    } else {
+        'HEALTH_CHECK_NOT_FINISHED'
+    }
+    "HealthState: $($updateEnvironment.HealthState)"
+    "HealthCheckDate: $($updateEnvironment.HealthCheckDate)"
+    "HealthCheckDate before the check: $healthCheckBefore"
+}
+```
+
+- `HEALTH_CHECK_FINISHED`: `HealthState` isn't `InProgress` and `HealthCheckDate` is later than
+  before the check, so the result shown is from the new check.
+- `HEALTH_CHECK_NOT_FINISHED`: the check hasn't finished. Wait and run the block again. The update
+  service can wait up to two hours before the check starts, and `HealthCheckDate` doesn't change
+  while it waits. `HealthCheckDate` is a UTC time, so compare it only with the value noted before
+  the check, not with your local clock. If it still hasn't changed after about five hours, run
+  `Invoke-SolutionUpdatePrecheck -SystemHealth` once more; if it doesn't change after that either,
+  contact Microsoft Support.
+- `HEALTH_CHECK_STATE_UNAVAILABLE`: the update environment couldn't be read, so this result says nothing
+  about the check. Fix the error it shows and run the block again; if it prints this a second time,
+  contact Microsoft Support.
+- `HEALTH_CHECK_START_NOT_RECORDED`: the session doesn't hold the value noted before the check, or the
+  previous block stopped with `HEALTH_CHECK_ALREADY_RUNNING`. Run the previous block in this session
+  until it starts a check, then run this block again.
 
 The `-SystemHealth` switch is what actually re-runs the health checks (a bare
 `Invoke-SolutionUpdatePrecheck` does not re-evaluate them); it re-reads the two environment

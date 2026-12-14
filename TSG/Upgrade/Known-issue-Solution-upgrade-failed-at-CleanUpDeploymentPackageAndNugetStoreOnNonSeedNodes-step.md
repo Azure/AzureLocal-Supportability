@@ -1,6 +1,8 @@
 The issue is during solution upgrade, the step to clean up deployment package on other node is failing due to module missing. This TSG will explain how to mitigate the issue and resume upgrade.
 # Symptoms
-This exception message will be thrown during Solution upgrade and can be seen from the Portal. 
+This exception message will be thrown during Solution upgrade and can be seen from the Portal.
+
+This article applies when the error appears during a **solution upgrade** of an existing cluster. If the same error appears while you **deploy a new cluster**, use [Azure Local deployment failed with missing CloudCommon folder](../Deployment/Azure-Local-deployment-failed-with-missing-CloudCommon-folder.md) instead: the error text is the same, but the cause and the fix are different.
 
 **Exception**:
 
