@@ -4,7 +4,7 @@ The Azure portal may still reflect the OS on the node to be Azure Local, version
 # Issue Validation
 In the Azure portal, navigate to either the cluster overview page or the node-specific page within Machine - Azure Arc.  The operating system version may still be reflected at 10.20349.X.X (22H2).
 
-To check from a node instead, first sign in to Azure with `Connect-AzAccount` using an account that can read the Azure Local cluster resource and the cluster's Azure Arc machines. `Invoke-AzRestMethod` needs the Az.Accounts module and `Get-AzConnectedMachine` needs the Az.ConnectedMachine module. Then run this on each node. It prints two results:
+To check from the cluster's nodes instead of the portal, first sign in to Azure with `Connect-AzAccount` using an account that can read the Azure Local cluster resource and the cluster's Azure Arc machines. `Invoke-AzRestMethod` needs the Az.Accounts module and `Get-AzConnectedMachine` needs the Az.ConnectedMachine module. Then run this on each node. It prints two results:
 
 - The first compares the OS version in this node's entry under `reportedProperties.nodes` on the Azure Local cluster resource (the census data the cluster overview page shows, and that `Sync-AzureStackHCI` refreshes) with the build the node is running. It finds the cluster resource from `(Get-AzureStackHCI).AzureResourceUri`.
 - The second compares the OS version on the node's Azure Arc machine (the value the Machine - Azure Arc page shows, which the Azure Connected Machine agent reports) with the same build. It reads the Arc machine name, resource group and subscription with `azcmagent show`.

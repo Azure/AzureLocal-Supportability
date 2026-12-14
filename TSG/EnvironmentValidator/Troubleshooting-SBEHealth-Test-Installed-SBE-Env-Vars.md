@@ -232,7 +232,7 @@ Re-run the same **update readiness** check that first surfaced this warning, and
 re-evaluate SBE health. If you are not sure what that means: in the Azure portal, open the
 cluster's **Updates** page and run the update readiness (validation) check again; or on a node,
 an administrator can trigger a fresh system health check with `Invoke-SolutionUpdatePrecheck
--SystemHealth`. Run it in a PowerShell session you keep open, because it first notes the
+-SystemHealth`. Run it once from one node of the cluster, in a PowerShell session you keep open, because it first notes the
 `HealthCheckDate` of the last check so that the next block can tell when the new check has finished:
 
 ```powershell
@@ -276,8 +276,12 @@ The check usually takes a few minutes. Wait, then read the health state in the s
 
 ```powershell
 & {
-    $recorded = Get-Variable -Name healthCheckBefore -ErrorAction SilentlyContinue
-    if (-not $recorded -or $null -eq $recorded.Value) {
+    if (-not (Get-Variable -Name healthCheckBefore -ErrorAction SilentlyContinue)) {
+        'HEALTH_CHECK_START_NOT_RECORDED'
+        'Run the previous block in this session first.'
+        return
+    }
+    if ($null -eq $healthCheckBefore) {
         'HEALTH_CHECK_START_NOT_RECORDED'
         'Run the previous block in this session first.'
         return

@@ -27,7 +27,7 @@ In order to mitigate this issue, we must do the following:
 
 ## 1. Empty the contents of UdiSessions folder
 
-Run this on each affected node. It first measures the folder, the same as the Issue Validation command, and removes the contents only if the folder is larger than its 256 MB quota.
+Run this on each affected node. It first measures the folder, the same as the Issue Validation command, and removes the contents only if the folder is larger than its 256 MB quota. It is safe to run when it has nothing to do: if the folder is at or below its quota, it removes nothing.
 
 **Changes:** deletes the files and subfolders inside C:\Observability\Download\UdiSessions on this node when the folder is over 256 MB. It doesn't delete the UdiSessions folder itself, or anything else under C:\Observability.
 
