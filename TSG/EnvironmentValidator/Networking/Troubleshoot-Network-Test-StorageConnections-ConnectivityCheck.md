@@ -62,7 +62,7 @@ Environment Checker records each storage connectivity result on the machine that
 
 The check reads the newest storage connectivity results from both places and uses the newer of the two. Only the machine that ran the validation has these records, so the other machines print `STORAGE_CONNECTIVITY_CHECK_UNAVAILABLE`. The check also prints `STORAGE_CONNECTIVITY_CHECK_UNAVAILABLE` when it can't read the event log, or a report file newer than the event log's results, because either could hold newer results.
 
-Environment Checker cuts very long event messages short, so a result in the event log can be unreadable. The check counts those results: one written as a warning counts as not passed, and one it can't classify makes the result `STORAGE_CONNECTIVITY_CHECK_UNAVAILABLE`.
+Environment Checker cuts very long event messages short, so a result in the event log can be unreadable. The check counts an unreadable result written within a minute of the newest run's readable results as part of that run: one written as a warning counts as not passed, and one it can't classify makes the result `STORAGE_CONNECTIVITY_CHECK_UNAVAILABLE`. An unreadable result written after the newest readable run can belong to a later run, so it also makes the result `STORAGE_CONNECTIVITY_CHECK_UNAVAILABLE`.
 
 ```powershell
 & {
@@ -146,17 +146,31 @@ Environment Checker cuts very long event messages short, so a result in the even
             $inWindow = @($parsed | Where-Object { $_.Time -ge $windowStart } | Sort-Object -Property Time -Descending)
             $runResults = @()
             $unreadableAfter = $windowStart.AddTicks(-1)
+            $runUnreadable = @()
+            $newerUnreadable = @()
             if ($inWindow.Count -gt 0) {
                 $run = $inWindow[0].Run
                 $runResults = @($inWindow | Where-Object { $_.Run -eq $run } | ForEach-Object { $_.Result })
                 # A run writes its results together, so an unreadable result no newer than the last result of an earlier run belongs to that earlier run.
                 $earlier = @($inWindow | Where-Object { $_.Run -ne $run })
                 if ($earlier.Count -gt 0) { $unreadableAfter = $earlier[0].Time }
+                # An unreadable result counts for this run only if it was written within a minute of the run's readable results.
+                $runTimes = @($inWindow | Where-Object { $_.Run -eq $run } | ForEach-Object { $_.Time } | Sort-Object)
+                $burstStart = $runTimes[0].AddMinutes(-1)
+                $burstEnd = $runTimes[$runTimes.Count - 1].AddMinutes(1)
+                $candidates = @($unparsed | Where-Object { $_.Time -gt $unreadableAfter })
+                $runUnreadable = @($candidates | Where-Object { $_.Time -ge $burstStart -and $_.Time -le $burstEnd })
+                # A newer unreadable result can belong to a later run whose results can't be read.
+                $newerUnreadable = @($candidates | Where-Object { $_.Time -gt $burstEnd })
+            }
+            else {
+                $runUnreadable = @($unparsed | Where-Object { $_.Time -gt $unreadableAfter })
             }
             $eventPick = [pscustomobject]@{
                 Time       = $newestTime.ToUniversalTime()
                 Results    = $runResults
-                Unreadable = @($unparsed | Where-Object { $_.Time -gt $unreadableAfter })
+                Unreadable = $runUnreadable
+                Newer      = $newerUnreadable
                 Source     = 'the AzStackHciEnvironmentChecker event log'
             }
         }
@@ -171,8 +185,10 @@ Environment Checker cuts very long event messages short, so a result in the even
             ForEach-Object { Get-Item -LiteralPath (Join-Path -Path $_ -ChildPath 'AzStackHciEnvironmentReport.json') -Force -ErrorAction SilentlyContinue } |
             Where-Object { $_ } | Sort-Object -Property FullName -Unique | Sort-Object -Property LastWriteTimeUtc -Descending)
         $reportPick = $null
+        # A file can be rewritten later with older results, so read every file newer than the event log's results and use the newest results.
         foreach ($file in $files) {
             if ($eventPick -and $file.LastWriteTimeUtc -le $eventPick.Time) { break }
+            if ($reportPick -and $file.LastWriteTimeUtc -le $reportPick.Time) { break }
             try {
                 $report = ConvertFrom-CheckerJson (Get-Content -LiteralPath $file.FullName -Raw -ErrorAction Stop)
             }
@@ -198,8 +214,9 @@ Environment Checker cuts very long event messages short, so a result in the even
                     $reportTime = $file.LastWriteTimeUtc
                     $timeNote = ' (the results carry no time, so the file time is used)'
                 }
-                $reportPick = [pscustomobject]@{ Time = $reportTime; Results = $inFile; Unreadable = @(); Source = "the report file $($file.FullName)$timeNote" }
-                break
+                if (-not $reportPick -or $reportTime -gt $reportPick.Time) {
+                    $reportPick = [pscustomobject]@{ Time = $reportTime; Results = $inFile; Unreadable = @(); Newer = @(); Source = "the report file $($file.FullName)$timeNote" }
+                }
             }
         }
 
@@ -211,6 +228,10 @@ Environment Checker cuts very long event messages short, so a result in the even
             return
         }
 
+        if (@($pick.Newer).Count -gt 0) {
+            "STORAGE_CONNECTIVITY_CHECK_UNAVAILABLE: $(@($pick.Newer).Count) storage connectivity result(s) on $env:COMPUTERNAME, recorded after the newest readable run in $($pick.Source), couldn't be read, so the newest run's result can't be determined. Rerun the validation, then this check."
+            return
+        }
         $results = @($pick.Results)
         $unreadable = @($pick.Unreadable)
         $failed = @($results | Where-Object { (Get-CheckStatus $_) -ne 'SUCCESS' })
