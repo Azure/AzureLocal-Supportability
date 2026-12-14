@@ -227,7 +227,11 @@ A rule like this can exist on one node and not on the others, so run the block o
                 }
             })
         $endpointRules = @($rules | Where-Object { $_.Match -eq 'Endpoint only' -and "$($_.Source)" -eq 'Local' })
-        $otherRules = @($rules | Where-Object { -not ($_.Match -eq 'Endpoint only' -and "$($_.Source)" -eq 'Local') })
+        # A rule scoped only to other single addresses can't block the endpoint, so it doesn't need review
+        $otherRules = @($rules | Where-Object {
+            -not ($_.Match -eq 'Endpoint only' -and "$($_.Source)" -eq 'Local') -and
+            -not ($_.Match -like 'Other addresses*' -and @("$($_.RemoteAddress)" -split ',' | Where-Object { -not ($_ -as [ipaddress]) }).Count -eq 0)
+        })
         $blockDefault = @($profiles | Where-Object { "$($_.DefaultOutboundAction)" -eq 'Block' })
         if ($addresses.Count -eq 0) {
             "MOCSTACK_NAME_NOT_RESOLVED: $env:COMPUTERNAME can't resolve $Endpoint, so the list below can't show which rules match the endpoint."
