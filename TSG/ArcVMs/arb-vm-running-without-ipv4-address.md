@@ -374,6 +374,10 @@ This read-only check confirms, right before the restart, that the problem is sti
         Write-Output 'ARB_RESTART_NOT_READY: a solution update is running or starting.'
         return
     }
+    if (@($updates | Where-Object { "$($_.State)" -eq 'ScheduledToInstall' }).Count -gt 0 -and $schedules.Count -eq 0) {
+        Write-Output 'ARB_RESTART_NOT_READY: a solution update is scheduled to install, but its start time could not be read.'
+        return
+    }
     $limitTicks = [DateTime]::UtcNow.AddHours(1).Ticks
     foreach ($sch in $schedules) {
         $startUtc = [DateTime]$sch.StartTimeUtc
