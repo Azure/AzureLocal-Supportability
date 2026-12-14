@@ -183,7 +183,7 @@ ARB_VM_NO_IPV4
 | `ARB_VM_MAC_MISMATCH` | The VM's MAC address doesn't match the one MOC recorded. A restart won't help. | Don't restart. Go to [If Step 1 prints ARB_VM_MAC_MISMATCH](#if-step-1-prints-arb_vm_mac_mismatch). |
 | `ARB_UPDATE_IN_PROGRESS` | A solution update is running. | Don't change the ARB VM. Wait for the update to finish or fail, then run Step 1 again. If the update failed with the ARB offline, see [Update fails with ARB offline](../Update/Update-fails-with-ARB-offline.md). |
 | `ARB_ROLE_NOT_ONLINE` | The ARB VM's cluster role isn't Online. | Not this article. See [Update fails with ARB offline](../Update/Update-fails-with-ARB-offline.md). |
-| `ARB_VM_NOT_RUNNING` | The VM is Off, Saved, or Paused. | Not this article. Start the role with `Start-ClusterGroup` as described in [Update fails with ARB offline](../Update/Update-fails-with-ARB-offline.md), then run Step 1 again. |
+| `ARB_VM_NOT_RUNNING` | The VM is Off, Saved, or Paused while its role is Online. | Not this article. Starting the role doesn't change a VM in this state, and the steps here don't apply. Contact Microsoft Support with the output of Step 1. |
 | `ARB_VM_HAS_IPV4` | The VM has IPv4 addresses. | Not this article. If Azure still shows the bridge Offline, contact Microsoft Support. |
 | `MOC_UNHEALTHY` | MOC didn't answer. | Go to [Step 2](#step-2-check-moc-with-supportaksarc) and fix MOC first. |
 | `ARB_VM_ON_ANOTHER_MACHINE` | The VM couldn't be read from this machine. | Run Step 1 on the machine it names. |
@@ -348,7 +348,7 @@ This read-only check runs the module's known-issue checks again on the same mach
 
 ### Step 4: Approve the restart
 
-**Stop here and confirm.** The person who owns this cluster approves restarting the ARB VM now: Azure Local VM and AKS Arc management from Azure will be unavailable for about 5 to 10 minutes, and no solution update or ARB update may be running. Then run the check below on the machine that owns the ARB VM's role (Step 1 names it). Done when the owner approved and the check prints `ARB_RESTART_READY`.
+**Stop here and confirm.** The person who owns this cluster first confirms in the Azure portal that the Arc resource bridge resource of this cluster shows **Status** `Offline`. Step 1 reads the guest's addresses through Hyper-V, which reports none when the guest can't send them to the host, even if the bridge works ([Get-VMNetworkAdapter doesn't report IP addresses](https://learn.microsoft.com/troubleshoot/windows-server/virtualization/get-vmnetworkadapter-doesnt-report-ip-addresses)). Azure hears from the bridge itself, so `Offline` confirms the bridge is down. If it shows `Running`, don't restart: check again once 20 minutes have passed since Step 1 first printed `ARB_VM_NO_IPV4`, and if it still shows `Running`, the bridge works and this article doesn't apply. The owner then approves restarting the ARB VM now: Azure Local VM and AKS Arc management from Azure will be unavailable for about 5 to 10 minutes, no solution update or ARB update may be running, and none may be scheduled to start in the next hour. Then run the check below on the machine that owns the ARB VM's role (Step 1 names it). Done when the owner approved and the check prints `ARB_RESTART_READY`.
 
 This read-only check confirms, right before the restart, that the problem is still present on this machine. It changes nothing.
 
@@ -356,7 +356,12 @@ This read-only check confirms, right before the restart, that the problem is sti
 & {
     $ErrorActionPreference = 'Stop'
     try {
-        $active = @(Get-SolutionUpdate | Where-Object { "$($_.State)" -match '^(Downloading|Preparing|HealthChecking|Installing)' })
+        $updates = @(Get-SolutionUpdate)
+        $active = @($updates | Where-Object { "$($_.State)" -match '^(Downloading|Preparing|HealthChecking|Installing)' })
+        $schedules = @()
+        if (Get-Command -Name Get-SolutionUpdateSchedule -ErrorAction SilentlyContinue) {
+            $schedules = @(Get-SolutionUpdateSchedule | Where-Object { "$($_.State)" -in 'Pending', 'NotReady', 'Triggering' })
+        }
         $mocVm = @(Get-MocVirtualMachine -Group management)
         $mocNic = @(Get-MocNetworkInterface -Group management)
         $groups = @(Get-ClusterGroup)
@@ -366,9 +371,18 @@ This read-only check confirms, right before the restart, that the problem is sti
         Write-Output "ARB_RESTART_NOT_READY: the current state could not be read: $($_.Exception.Message)"
         return
     }
-    if ($active.Count -gt 0) {
-        Write-Output 'ARB_RESTART_NOT_READY: a solution update is running.'
+    if ($active.Count -gt 0 -or @($schedules | Where-Object { "$($_.State)" -eq 'Triggering' }).Count -gt 0) {
+        Write-Output 'ARB_RESTART_NOT_READY: a solution update is running or starting.'
         return
+    }
+    $limitTicks = [DateTime]::UtcNow.AddHours(1).Ticks
+    foreach ($sch in $schedules) {
+        $startUtc = [DateTime]$sch.StartTimeUtc
+        if ($startUtc.Kind -eq 'Local') { $startUtc = $startUtc.ToUniversalTime() }
+        if ($startUtc.Ticks -lt $limitTicks) {
+            Write-Output "ARB_RESTART_NOT_READY: solution update $($sch.Target.UpdateName) is scheduled to start at $($startUtc.ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)) UTC, within the next hour."
+            return
+        }
     }
     if ($mocVm.Count -ne 1) {
         Write-Output "ARB_RESTART_NOT_READY: expected one resource bridge VM in MOC, found $($mocVm.Count)."
@@ -401,7 +415,7 @@ This read-only check confirms, right before the restart, that the problem is sti
 | Result | What it means | What to do |
 | --- | --- | --- |
 | `ARB_RESTART_READY` | The problem is still present and nothing blocks the restart. | With the owner's approval, go to [Step 5](#step-5-shut-down-the-arb-vm). |
-| `ARB_RESTART_NOT_READY` | The problem isn't present any more, or something blocks the restart. Nothing was changed. | Don't restart. Run [Step 1](#step-1-check-the-resource-bridge-vm) and follow its result. |
+| `ARB_RESTART_NOT_READY` | The problem isn't present any more, or something blocks the restart, such as a solution update that is running or scheduled to start within the next hour. Nothing was changed. | Don't restart. If an update is running or scheduled, wait until it finishes or fails, then run [Step 1](#step-1-check-the-resource-bridge-vm). Otherwise run Step 1 and follow its result. |
 | `ARB_VM_ON_ANOTHER_MACHINE` | This machine doesn't own the role. | Run this check on the machine it names. |
 
 > [!WARNING]
