@@ -53,17 +53,19 @@ The fix has three parts: copy the CloudCommon folder from a machine that has it 
 
 ## Step 1: Copy the CloudCommon folder from the seed node
 
-Run this block once, on a machine where [Issue Validation](#issue-validation) printed `CLOUDCOMMON_PRESENT`, usually the seed node. It opens a PowerShell remoting session to each other machine in the cluster that is Up, and copies `C:\Program Files\WindowsPowerShell\Modules\CloudCommon` to each machine that doesn't have the folder. It doesn't change a machine that already has the folder, and it removes the sessions when it's done.
+Run this block once, on a machine where [Issue Validation](#issue-validation) printed `CLOUDCOMMON_PRESENT`, usually the seed node. It opens a PowerShell remoting session to each other machine in the cluster that is Up. On each machine whose CloudCommon folder is missing or has no module file, it copies `C:\Program Files\WindowsPowerShell\Modules\CloudCommon` to a temporary folder under `C:\ProgramData` first, checks that every file arrived with the same size, and only then moves it into place, so a copy that fails partway never looks like a module. A folder that exists without a module file is renamed aside, not deleted. It doesn't change a machine whose folder already has a module file, and it removes the sessions when it's done.
 
-**Changes:** creates `C:\Program Files\WindowsPowerShell\Modules\CloudCommon` on each machine that doesn't have it, as a copy of the folder on this machine. Machines that already have the folder, and running workloads, aren't affected. To undo the copy on a machine, remove that folder from it; the upgrade then fails again at this step.
+**Changes:** creates `C:\Program Files\WindowsPowerShell\Modules\CloudCommon` on each machine where it's missing or has no module file, as a copy of the folder on this machine, and renames a folder without a module file to `CloudCommon.incomplete-<date and time>` under `C:\ProgramData`. Machines whose folder has a module file, and running workloads, aren't affected. To undo the copy on a machine, remove that folder from it; the upgrade then fails again at this step.
 
 ```powershell
 & {
     $path = Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules\CloudCommon'
-    if (-not (Test-Path -LiteralPath $path -PathType Container)) {
-        Write-Output "CLOUDCOMMON_COPY_NOT_RUN: $path doesn't exist on $env:COMPUTERNAME. Run this block on a machine that has the folder."
+    $sourceFiles = @(Get-ChildItem -LiteralPath $path -Recurse -File -Force -ErrorAction SilentlyContinue)
+    if (@($sourceFiles | Where-Object { $_.Extension -in '.psd1', '.psm1' }).Count -eq 0) {
+        Write-Output "CLOUDCOMMON_COPY_NOT_RUN: $path on $env:COMPUTERNAME is missing or has no module file. Run this block on a machine that has the module."
         return
     }
+    $expected = @($sourceFiles | ForEach-Object { '{0}|{1}' -f $_.FullName.Substring($path.Length), $_.Length } | Sort-Object)
     try {
         $nodes = @(Get-ClusterNode -ErrorAction Stop | Where-Object { "$($_.State)" -eq 'Up' -and "$($_.Name)" -ne $env:COMPUTERNAME } | ForEach-Object { "$($_.Name)" })
     }
@@ -72,17 +74,44 @@ Run this block once, on a machine where [Issue Validation](#issue-validation) pr
         return
     }
     $failed = 0
+    $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss', [Globalization.CultureInfo]::InvariantCulture)
     foreach ($node in $nodes) {
         $session = $null
         try {
             $session = New-PSSession -ComputerName $node -ErrorAction Stop
-            $remotePath = Invoke-Command -Session $session -ErrorAction Stop -ScriptBlock { Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules\CloudCommon' }
-            if (Invoke-Command -Session $session -ErrorAction Stop -ScriptBlock { param($p) Test-Path -LiteralPath $p } -ArgumentList $remotePath) {
-                Write-Output "CLOUDCOMMON_ALREADY_PRESENT: $node already has $remotePath. Not changed."
+            $state = Invoke-Command -Session $session -ErrorAction Stop -ArgumentList $stamp -ScriptBlock {
+                param($Stamp)
+                $dest = Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules\CloudCommon'
+                $hasModule = @(Get-ChildItem -LiteralPath $dest -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.psd1', '.psm1' }).Count -gt 0
+                [pscustomobject]@{
+                    Dest      = $dest
+                    Exists    = Test-Path -LiteralPath $dest
+                    HasModule = $hasModule
+                    Staging   = Join-Path $env:ProgramData "CloudCommon-copy-$Stamp"
+                    Aside     = Join-Path $env:ProgramData "CloudCommon.incomplete-$Stamp"
+                }
+            }
+            if ($state.HasModule) {
+                Write-Output "CLOUDCOMMON_ALREADY_PRESENT: $node already has the module in $($state.Dest). Not changed."
                 continue
             }
-            Copy-Item -LiteralPath $path -Destination $remotePath -ToSession $session -Recurse -Force -ErrorAction Stop
-            Write-Output "CLOUDCOMMON_COPIED: copied $path from $env:COMPUTERNAME to $remotePath on $node."
+            Copy-Item -LiteralPath $path -Destination $state.Staging -ToSession $session -Recurse -Force -ErrorAction Stop
+            $note = Invoke-Command -Session $session -ErrorAction Stop -ArgumentList $state.Staging, $state.Dest, $state.Aside, (, $expected) -ScriptBlock {
+                param($Staging, $Dest, $Aside, $Expected)
+                $copied = @(Get-ChildItem -LiteralPath $Staging -Recurse -File -Force -ErrorAction Stop | ForEach-Object { '{0}|{1}' -f $_.FullName.Substring($Staging.Length), $_.Length } | Sort-Object)
+                if (@(Compare-Object -ReferenceObject $Expected -DifferenceObject $copied).Count -gt 0) {
+                    Remove-Item -LiteralPath $Staging -Recurse -Force -ErrorAction SilentlyContinue
+                    throw "the copy in $Staging didn't match the source files, so it was removed"
+                }
+                $moved = ''
+                if (Test-Path -LiteralPath $Dest) {
+                    Move-Item -LiteralPath $Dest -Destination $Aside -ErrorAction Stop
+                    $moved = " The folder that had no module file was renamed to $Aside."
+                }
+                Move-Item -LiteralPath $Staging -Destination $Dest -ErrorAction Stop
+                $moved
+            }
+            Write-Output "CLOUDCOMMON_COPIED: copied $($expected.Count) files from $env:COMPUTERNAME to $($state.Dest) on $node.$note"
         }
         catch {
             $failed++
@@ -100,7 +129,7 @@ Run this block once, on a machine where [Issue Validation](#issue-validation) pr
 | Result | What to do |
 | --- | --- |
 | `CLOUDCOMMON_COPY_DONE` | Go to Step 2. |
-| `CLOUDCOMMON_COPY_INCOMPLETE` | Fix the cause each `CLOUDCOMMON_COPY_FAILED` line names, for example PowerShell remoting to that machine, and run the block again. It skips machines that already have the folder. If it fails again, contact Microsoft Support. |
+| `CLOUDCOMMON_COPY_INCOMPLETE` | Fix the cause each `CLOUDCOMMON_COPY_FAILED` line names, for example PowerShell remoting to that machine, and run the block again. It skips machines that already have the module. If it fails again, contact Microsoft Support. |
 | `CLOUDCOMMON_COPY_NOT_RUN` | Run the block on the machine the line describes, or fix the cause it names. |
 
 ## Step 2: Unblock the CloudCommon files
