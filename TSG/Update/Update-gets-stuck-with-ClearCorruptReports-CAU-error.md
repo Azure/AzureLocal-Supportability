@@ -17,13 +17,134 @@ While attempting to update your cluster, you may run into this issue and fail wi
 # Issue Validation
 Any indication about the ClearCorruptReports not being present is enough signal to safely confirm that it is the same issue and the following mitigation can be applied.
 
+To confirm it on a machine, run this read-only check on each machine of the cluster. It starts a new Windows PowerShell process and asks which `Invoke-CauRun` command that new session uses, because the update's Cluster-Aware Updating health check runs `Invoke-CauRun` in a new session too. A check in the window you already have open can show a different answer: once a module is loaded in a session, its commands win over every other module on the machine, so a session that already loaded Cluster-Aware Updating keeps reporting that copy. The check changes nothing.
+
+```powershell
+& {
+    try {
+        $answer = @(powershell.exe -NoProfile -NonInteractive -Command {
+            $cmd = Get-Command -Name Invoke-CauRun -ErrorAction Stop
+            if ($cmd.Parameters.ContainsKey('ClearCorruptReports')) { 'PRESENT' } else { 'ABSENT' }
+            "Invoke-CauRun comes from module $($cmd.ModuleName) $($cmd.Version) in $($cmd.Module.ModuleBase)"
+        } 2>&1)
+        if ($LASTEXITCODE -ne 0 -or $answer.Count -lt 1 -or @('PRESENT', 'ABSENT') -notcontains "$($answer[0])") {
+            Write-Output "CLEAR_CORRUPT_REPORTS_UNAVAILABLE: a new Windows PowerShell session on $env:COMPUTERNAME couldn't inspect Invoke-CauRun: $(@($answer) -join ' ')"
+            return
+        }
+        Write-Output "CLEAR_CORRUPT_REPORTS_$($answer[0]): on $env:COMPUTERNAME. $($answer[1])"
+        Write-Output "Operating system build: $([Environment]::OSVersion.Version.Build)"
+    }
+    catch {
+        Write-Output "CLEAR_CORRUPT_REPORTS_UNAVAILABLE: couldn't start a new Windows PowerShell session on ${env:COMPUTERNAME}: $($_.Exception.Message)"
+    }
+}
+```
+
+| Result | What it means | What to do |
+| --- | --- | --- |
+| `CLEAR_CORRUPT_REPORTS_ABSENT` | A new session on this machine uses an `Invoke-CauRun` without the `-ClearCorruptReports` parameter, so a recovery that passes it fails with this error. | This article applies. Go to [Mitigation Details](#mitigation-details). |
+| `CLEAR_CORRUPT_REPORTS_PRESENT` | `Invoke-CauRun` on this machine has the parameter. | If every machine prints it, this isn't the cause of the error. Contact Microsoft Support with the full error text. |
+| `CLEAR_CORRUPT_REPORTS_UNAVAILABLE` | The check couldn't start a new session or find `Invoke-CauRun`. The line says why. | Fix the cause the line names, for example sign in with an administrator account, and run the check again. If it still prints this, contact Microsoft Support. |
+
 # Cause
 In ECE CAU action plan, the CauPreHealthCheck and EvalCauRetryApplicability interfaces check if currently there is any state that needs to be cleared. We do this by running `Get-CauRun` cmdlet, and if it returns RunFailed then action plan will try to run the ForceRecovery. We have recently shipped an improvement in this step which utilizes a newly added parameter, ClearCorruptReports for additional cleanup.
 
 However, the parameter ClearCorruptReports is available in the CAU engine only on 24H2+ OS builds, and the fix mentioned above does not check for OS version. So, a system which is running OS version 23H2 or below trying to run the ForceRecovery with ClearCorruptReports option will always hit this error.
 
 # Mitigation Details
-The only mitigation is to manually reset the CAU state by running the force recovery in powershell.
-1. Confirm all the nodes are UP, and then run the following cmdlet from any of the cluster nodes `Invoke-CauRun -ForceRecovery -Force`
-2. Once this cmdlet completes successfully, confirm the state was reset by running `Get-CauRun` and ensure the return value is `RunNotInProgress`
-3. Retry the update.
+The only mitigation is to manually reset the CAU state by running the force recovery in PowerShell. Run every block below in an elevated Windows PowerShell session on a machine of the cluster.
+
+## Step 1: Confirm all the machines are up
+
+This check reads the state of each machine in the cluster and changes nothing.
+
+```powershell
+& {
+    try {
+        $nodes = @(Get-ClusterNode -ErrorAction Stop)
+    }
+    catch {
+        Write-Output "CLUSTER_NODES_UNKNOWN: couldn't read the cluster machines: $($_.Exception.Message)"
+        return
+    }
+    $notUp = @($nodes | Where-Object { "$($_.State)" -ne 'Up' })
+    if ($nodes.Count -eq 0) { Write-Output 'CLUSTER_NODES_UNKNOWN: no cluster machine was returned.' }
+    elseif ($notUp.Count -eq 0) { Write-Output "CLUSTER_NODES_ALL_UP: all $($nodes.Count) machines are Up." }
+    else { Write-Output "CLUSTER_NODES_NOT_ALL_UP: $(@($notUp | ForEach-Object { '{0} is {1}' -f $_.Name, $_.State }) -join '; ')" }
+}
+```
+
+Continue only when it prints `CLUSTER_NODES_ALL_UP`. For `CLUSTER_NODES_NOT_ALL_UP`, bring the machines it names back up first, then run the check once more. For `CLUSTER_NODES_UNKNOWN`, fix the cause the line names and run it once more. If it still doesn't print `CLUSTER_NODES_ALL_UP`, contact Microsoft Support.
+
+## Step 2: Reset the CAU state
+
+Run this block once. It runs `Invoke-CauRun -ForceRecovery -Force` only on the machine that owns the cluster's `Cluster Group`, so you can run it on any machine: the others print which machine to use and change nothing. It runs the recovery only while `Get-CauRun` reports `RunFailed`, the state that makes the update retry the recovery and fail.
+
+> [!WARNING]
+> `Invoke-CauRun -ForceRecovery` overrides the mechanism that keeps two update coordinators from updating the cluster at the same time. Run it only when no update is running on the cluster.
+
+**Changes:** clears the state that the failed Cluster-Aware Updating run left on the cluster. It doesn't install updates, restart machines, or affect running workloads.
+
+```powershell
+& {
+    try {
+        $owner = "$((Get-ClusterGroup -Name 'Cluster Group' -ErrorAction Stop).OwnerNode.Name)"
+    }
+    catch {
+        Write-Output "CAU_RECOVERY_NOT_RUN: couldn't read which machine owns the Cluster Group: $($_.Exception.Message)"
+        return
+    }
+    if ($owner -ne $env:COMPUTERNAME) {
+        Write-Output "CAU_RECOVERY_SKIPPED_NOT_OWNER: $owner owns the Cluster Group. Run this step there. Nothing was changed."
+        return
+    }
+    try {
+        $run = @(Get-CauRun -ErrorAction Stop)
+    }
+    catch {
+        Write-Output "CAU_RECOVERY_NOT_RUN: couldn't read the CAU run state: $($_.Exception.Message)"
+        return
+    }
+    if ($run.Count -eq 0 -or "$($run[0])" -ne 'RunFailed') {
+        Write-Output "CAU_RECOVERY_NOT_NEEDED: Get-CauRun reports $(if ($run.Count) { "$($run[0])" } else { 'nothing' }), not RunFailed. Nothing was changed."
+        return
+    }
+    try {
+        Invoke-CauRun -ForceRecovery -Force -ErrorAction Stop | Out-Null
+        Write-Output 'CAU_RECOVERY_DONE: ran Invoke-CauRun -ForceRecovery -Force'
+    }
+    catch {
+        Write-Output "CAU_RECOVERY_FAILED: $($_.Exception.Message)"
+    }
+}
+```
+
+| Result | What to do |
+| --- | --- |
+| `CAU_RECOVERY_DONE` or `CAU_RECOVERY_NOT_NEEDED` | Go to Step 3. |
+| `CAU_RECOVERY_SKIPPED_NOT_OWNER` | Run this step on the machine the line names. |
+| `CAU_RECOVERY_NOT_RUN` or `CAU_RECOVERY_FAILED` | Fix the cause the line names and run the step again once. If it prints the same result again, contact Microsoft Support with the output. |
+
+## Step 3: Verify the CAU state was reset
+
+This check reads the CAU run state and changes nothing.
+
+```powershell
+& {
+    try {
+        $run = @(Get-CauRun -ErrorAction Stop)
+    }
+    catch {
+        Write-Output "CAU_RUN_STATE_UNKNOWN: couldn't read the CAU run state: $($_.Exception.Message)"
+        return
+    }
+    if ($run.Count -gt 0 -and "$($run[0])" -eq 'RunNotInProgress') { Write-Output 'CAU_RUN_NOT_IN_PROGRESS' }
+    else { Write-Output "CAU_RUN_NOT_CLEAR: Get-CauRun reports $(if ($run.Count) { "$($run[0])" } else { 'nothing' })." }
+}
+```
+
+Continue only when it prints `CAU_RUN_NOT_IN_PROGRESS`. For `CAU_RUN_NOT_CLEAR` or `CAU_RUN_STATE_UNKNOWN`, don't retry the update; contact Microsoft Support with the output.
+
+## Step 4: Retry the update
+
+**Operator action.** The administrator who manages the cluster retries the update, from the cluster's **Updates** page in the Azure portal or with `Get-SolutionUpdate | Where-Object State -eq 'InstallationFailed' | Start-SolutionUpdate` in PowerShell. Done when the update shows **Installing** again and doesn't fail at `CauPreHealthCheck` or `EvalCauRetryApplicability` with the `ClearCorruptReports` error.
