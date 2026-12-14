@@ -253,9 +253,9 @@ an administrator can trigger a fresh system health check with `Invoke-SolutionUp
         'HEALTH_CHECK_ALREADY_RUNNING: a health check is running now. Wait until HealthState is no longer InProgress, then run this block again.'
         return
     }
-    if ($null -eq $current.HealthCheckDate) {
-        $healthCheckBefore = [datetime]::MinValue
-        'HealthCheckDate before the check: none (no earlier health check)'
+    if ($null -eq $current.HealthCheckDate -or $current.HealthCheckDate -eq [datetime]::MinValue) {
+        $healthCheckBefore = [datetime]::UtcNow
+        "HealthCheckDate before the check: none (no earlier result); noted the current UTC time instead: $healthCheckBefore"
     } else {
         $healthCheckBefore = $current.HealthCheckDate
         "HealthCheckDate before the check: $healthCheckBefore"
@@ -264,8 +264,10 @@ an administrator can trigger a fresh system health check with `Invoke-SolutionUp
 }
 ```
 
-- `HealthCheckDate before the check:` followed by a date or `none`: the value is recorded and the check
-  has started. Continue with the next block.
+- `HealthCheckDate before the check:` followed by a date: the value is recorded and the check has
+  started. Continue with the next block. If it says `none (no earlier result)`, the update service
+  had no earlier result (it reports the placeholder date 1/1/0001), so the block noted the current
+  UTC time instead and the next block waits for a result written after it.
 - `HEALTH_CHECK_ALREADY_RUNNING`: a check that may have read the variables before your repair is still
   running. Nothing was recorded or started. Wait for that check to finish, then run this block again.
 - `HEALTH_CHECK_STATE_UNAVAILABLE`: the update environment couldn't be read. Nothing was recorded or
@@ -292,7 +294,7 @@ The check usually takes a few minutes. Wait, then read the health state in the s
         "HEALTH_CHECK_STATE_UNAVAILABLE: couldn't read the update environment. Error: $($_.Exception.Message)"
         return
     }
-    if ($null -eq $updateEnvironment -or $null -eq $updateEnvironment.HealthCheckDate) {
+    if ($null -eq $updateEnvironment -or $null -eq $updateEnvironment.HealthCheckDate -or $updateEnvironment.HealthCheckDate -eq [datetime]::MinValue) {
         'HEALTH_CHECK_NOT_FINISHED'
         "HealthState: $($updateEnvironment.HealthState)"
         'HealthCheckDate: none yet'
@@ -318,7 +320,8 @@ The check usually takes a few minutes. Wait, then read the health state in the s
   `Invoke-SolutionUpdatePrecheck -SystemHealth` once more; if it doesn't change after that either,
   contact Microsoft Support.
 - `HEALTH_CHECK_STATE_UNAVAILABLE`: the update environment couldn't be read, so this result says nothing
-  about the check. Fix the error it shows and run the block again.
+  about the check. Fix the error it shows and run the block again; if it prints this a second time,
+  contact Microsoft Support.
 - `HEALTH_CHECK_START_NOT_RECORDED`: the session doesn't hold the value noted before the check, or the
   previous block stopped with `HEALTH_CHECK_ALREADY_RUNNING`. Run the previous block in this session
   until it starts a check, then run this block again.
