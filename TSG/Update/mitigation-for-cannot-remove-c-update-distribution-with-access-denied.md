@@ -297,7 +297,7 @@ The check prints exactly one of these results on the first line, then the machin
 
 Do this step only on a machine where Step 1 printed `CAU_UPDATEDISTRIBUTION_LOCK_CONFIRMED`.
 
-**Stop here and confirm.** The administrator who manages the cluster decides how to release each holder in the Step 1 table, using the table below, and acts on this machine or on the client computer the table names. Ending a process you don't recognize can interrupt a workload, so no process is ended until its owner agrees. After each change, the administrator runs the Step 1 check on this machine again, at most three times, 15 minutes apart; if it still prints `CAU_UPDATEDISTRIBUTION_LOCK_CONFIRMED` after the third time, go to [Escalation](#escalation). Done when the Step 1 check prints `CAU_UPDATEDISTRIBUTION_LOCK_NONE` or `CAU_UPDATEDISTRIBUTION_FOLDER_ABSENT` on this machine.
+**Stop here and confirm.** The administrator who manages the cluster decides how to release each holder in the Step 1 table, using the table below, and acts on this machine or on the client computer the table names. Ending a process you don't recognize can interrupt a workload, so no process is ended until its owner agrees. The administrator also makes sure nobody retries or starts an update on this cluster until it's resumed at the end of this procedure. After each change, the administrator runs the Step 1 check on this machine again, at most three times, 15 minutes apart; if it still prints `CAU_UPDATEDISTRIBUTION_LOCK_CONFIRMED` after the third time, go to [Escalation](#escalation). Done when the Step 1 check prints `CAU_UPDATEDISTRIBUTION_LOCK_NONE` or `CAU_UPDATEDISTRIBUTION_FOLDER_ABSENT` on this machine.
 
 | Holder in the Step 1 table | What it is | What usually releases it |
 | --- | --- | --- |
@@ -312,7 +312,7 @@ Do this step only on a machine where Step 1 printed `CAU_UPDATEDISTRIBUTION_LOCK
 
 Do this step on each machine where Step 1 printed `CAU_UPDATEDISTRIBUTION_LOCK_NONE` or `CAU_UPDATEDISTRIBUTION_CHECK_UNAVAILABLE`, or where Step 2 is done.
 
-**Changes:** Deletes the `UpdateDistribution` folder on the system drive of this machine and everything in it. The **CauPreRequisites** step deletes this folder itself whenever it exists, so this is the same change the update makes. It doesn't change any other folder, service, or cluster setting. If the delete fails partway, the files it already removed stay removed.
+**Changes:** Deletes the `UpdateDistribution` folder on the system drive of this machine and everything in it, but only while no solution update is downloading, preparing, health checking, or installing and `Get-CauRun` reports `RunNotInProgress` or `RunFailed`; otherwise it deletes nothing. The **CauPreRequisites** step deletes this folder itself whenever it exists, so this is the same change the update makes. It doesn't change any other folder, service, or cluster setting. If the delete fails partway, the files it already removed stay removed.
 
 ```powershell
 & {
@@ -323,6 +323,20 @@ Do this step on each machine where Step 1 printed `CAU_UPDATEDISTRIBUTION_LOCK_N
     $folder = Join-Path -Path $env:SystemDrive -ChildPath 'UpdateDistribution'
     if (-not (Test-Path -LiteralPath $folder -PathType Container)) {
         Write-Output 'CAU_UPDATEDISTRIBUTION_ALREADY_ABSENT'
+        return
+    }
+    # Don't delete files that a running update may be using.
+    try {
+        $active = @(Get-SolutionUpdate -ErrorAction Stop | Where-Object { "$($_.State)" -in 'Downloading', 'Preparing', 'HealthChecking', 'Installing' })
+        $cauRun = @(Get-CauRun -ErrorAction Stop)
+    }
+    catch {
+        Write-Output ('CAU_UPDATEDISTRIBUTION_REMOVE_NOT_RUN: could not read the update state, so nothing was deleted: {0}' -f $_.Exception.Message)
+        return
+    }
+    $cauState = if ($cauRun.Count -gt 0) { "$($cauRun[0])" } else { 'nothing' }
+    if ($active.Count -gt 0 -or @('RunNotInProgress', 'RunFailed') -notcontains $cauState) {
+        Write-Output ('CAU_UPDATEDISTRIBUTION_REMOVE_NOT_RUN: an update may be running ({0} solution update(s) in progress; Get-CauRun reports {1}), so nothing was deleted.' -f $active.Count, $cauState)
         return
     }
     try {
@@ -338,6 +352,7 @@ Do this step on each machine where Step 1 printed `CAU_UPDATEDISTRIBUTION_LOCK_N
 | Result | What to do |
 | --- | --- |
 | `CAU_UPDATEDISTRIBUTION_REMOVED` or `CAU_UPDATEDISTRIBUTION_ALREADY_ABSENT` | Go to [Step 4](#step-4-verify-that-the-folder-is-gone-on-every-machine). |
+| `CAU_UPDATEDISTRIBUTION_REMOVE_NOT_RUN` | Nothing was deleted. If the line says the state couldn't be read, go to [Escalation](#escalation). Otherwise an update is running: don't retry or start one, wait until `Get-SolutionUpdate` shows it as failed or finished, then run this step again once. If it prints this result again, go to [Escalation](#escalation). |
 | `CAU_UPDATEDISTRIBUTION_REMOVE_FAILED` | Run [Step 1](#step-1-find-the-processes-that-hold-files-in-the-updatedistribution-folder) again on this machine, once. If it prints `CAU_UPDATEDISTRIBUTION_LOCK_CONFIRMED`, go to [Step 2](#step-2-release-the-files). If it prints anything else, the cause is likely one Step 1 can't see: a file mapped into memory, a file already marked for deletion, the file's permissions, or a process whose current folder is inside `UpdateDistribution` (for example, a Command Prompt window after `cd C:\UpdateDistribution`). Go to [Escalation](#escalation). |
 
 ### Step 4: Verify that the folder is gone on every machine
