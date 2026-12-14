@@ -13,16 +13,158 @@ This article applies when the error appears during a **solution upgrade** of an 
 Azure Local Solution Upgrade fails with the above exception message.
 Verify if the CloudCommon folder exists in C:\Program Files\WindowsPowerShell\Modules\ on non-seed nodes. If it does not exist, apply the below the mitigation. Seed node is typically the first node in the cluster.
 
+Run this read-only check on each machine in the cluster. It looks only at the machine it runs on and changes nothing.
+
+```powershell
+& {
+    $path = Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules\CloudCommon'
+    try {
+        $files = @(Get-ChildItem -LiteralPath $path -Recurse -File -Force -ErrorAction Stop)
+    }
+    catch [System.Management.Automation.ItemNotFoundException] {
+        Write-Output "CLOUDCOMMON_MISSING: $path doesn't exist on $env:COMPUTERNAME."
+        return
+    }
+    catch {
+        Write-Output "CLOUDCOMMON_CHECK_UNAVAILABLE: couldn't read $path on ${env:COMPUTERNAME}: $($_.Exception.Message)"
+        return
+    }
+    if (@($files | Where-Object { $_.Extension -in '.psd1', '.psm1' }).Count -eq 0) {
+        Write-Output "CLOUDCOMMON_MISSING: $path on $env:COMPUTERNAME has no module file ($($files.Count) files)."
+    }
+    else {
+        Write-Output "CLOUDCOMMON_PRESENT: $path on $env:COMPUTERNAME has $($files.Count) files."
+    }
+}
+```
+
+| Result | What it means | What to do |
+| --- | --- | --- |
+| `CLOUDCOMMON_MISSING` on one or more machines | Those machines don't have the CloudCommon module. | Apply the [Mitigation Details](#mitigation-details). You need at least one machine that prints `CLOUDCOMMON_PRESENT`, usually the seed node, to copy it from. |
+| `CLOUDCOMMON_PRESENT` on every machine | The module is on every machine, so this article doesn't explain the failure. | Contact Microsoft Support with the full error text. |
+| `CLOUDCOMMON_CHECK_UNAVAILABLE` | The folder couldn't be read. The line says why. | Run the check again in an elevated session. If it still prints this, contact Microsoft Support. |
+
 # Cause
 We have a change in LCM Extension that does not bootstrap the deployment package on each node anymore. Due to this, the cloudcommon module only exist in seednode (first node in the cluster) and does not exist on non-seednode.  
 
 # Mitigation Details
 
-**Manually copy the file**
+The fix has three parts: copy the CloudCommon folder from a machine that has it to the machines that don't, unblock the copied files, and then resume the solution upgrade. Run the PowerShell blocks in an elevated Windows PowerShell session, signed in with an account that is an administrator on every machine in the cluster, such as the deployment user account.
 
-- Manually copy the C:\Program Files\WindowsPowerShell\Modules\CloudCommon folder from seed node (first node in the cluster that has the CloudCommon folder) to all other nodes in the cluster to C:\Program Files\WindowsPowerShell\Modules\
-- Run ```Get-ChildItem -Path "C:\Program Files\WindowsPowerShell\Modules\CloudCommon" -Recurse | Unblock-File```
+## Step 1: Copy the CloudCommon folder from the seed node
 
-**Resume Solution Upgrade**
+Run this block once, on a machine where [Issue Validation](#issue-validation) printed `CLOUDCOMMON_PRESENT`, usually the seed node. It opens a PowerShell remoting session to each other machine in the cluster that is Up, and copies `C:\Program Files\WindowsPowerShell\Modules\CloudCommon` to each machine that doesn't have the folder. It doesn't change a machine that already has the folder, and it removes the sessions when it's done.
 
-- Click resume Solution upgrade through Azure Portal.
+**Changes:** creates `C:\Program Files\WindowsPowerShell\Modules\CloudCommon` on each machine that doesn't have it, as a copy of the folder on this machine. Machines that already have the folder, and running workloads, aren't affected. To undo the copy on a machine, remove that folder from it; the upgrade then fails again at this step.
+
+```powershell
+& {
+    $path = Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules\CloudCommon'
+    if (-not (Test-Path -LiteralPath $path -PathType Container)) {
+        Write-Output "CLOUDCOMMON_COPY_NOT_RUN: $path doesn't exist on $env:COMPUTERNAME. Run this block on a machine that has the folder."
+        return
+    }
+    try {
+        $nodes = @(Get-ClusterNode -ErrorAction Stop | Where-Object { "$($_.State)" -eq 'Up' -and "$($_.Name)" -ne $env:COMPUTERNAME } | ForEach-Object { "$($_.Name)" })
+    }
+    catch {
+        Write-Output "CLOUDCOMMON_COPY_NOT_RUN: couldn't read the cluster machines: $($_.Exception.Message)"
+        return
+    }
+    $failed = 0
+    foreach ($node in $nodes) {
+        $session = $null
+        try {
+            $session = New-PSSession -ComputerName $node -ErrorAction Stop
+            $remotePath = Invoke-Command -Session $session -ErrorAction Stop -ScriptBlock { Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules\CloudCommon' }
+            if (Invoke-Command -Session $session -ErrorAction Stop -ScriptBlock { param($p) Test-Path -LiteralPath $p } -ArgumentList $remotePath) {
+                Write-Output "CLOUDCOMMON_ALREADY_PRESENT: $node already has $remotePath. Not changed."
+                continue
+            }
+            Copy-Item -LiteralPath $path -Destination $remotePath -ToSession $session -Recurse -Force -ErrorAction Stop
+            Write-Output "CLOUDCOMMON_COPIED: copied $path from $env:COMPUTERNAME to $remotePath on $node."
+        }
+        catch {
+            $failed++
+            Write-Output "CLOUDCOMMON_COPY_FAILED: ${node}: $($_.Exception.Message)"
+        }
+        finally {
+            if ($session) { Remove-PSSession -Session $session -ErrorAction SilentlyContinue }
+        }
+    }
+    if ($failed -eq 0) { Write-Output "CLOUDCOMMON_COPY_DONE: $($nodes.Count) other machine(s) checked." }
+    else { Write-Output "CLOUDCOMMON_COPY_INCOMPLETE: $failed machine(s) failed; the lines above name them and the error." }
+}
+```
+
+| Result | What to do |
+| --- | --- |
+| `CLOUDCOMMON_COPY_DONE` | Go to Step 2. |
+| `CLOUDCOMMON_COPY_INCOMPLETE` | Fix the cause each `CLOUDCOMMON_COPY_FAILED` line names, for example PowerShell remoting to that machine, and run the block again. It skips machines that already have the folder. If it fails again, contact Microsoft Support. |
+| `CLOUDCOMMON_COPY_NOT_RUN` | Run the block on the machine the line describes, or fix the cause it names. |
+
+## Step 2: Unblock the CloudCommon files
+
+Run this block on each machine in the cluster. It removes the mark that Windows puts on files that came from another computer, which can stop PowerShell from loading the module.
+
+**Changes:** removes that mark from the files in `C:\Program Files\WindowsPowerShell\Modules\CloudCommon` on this machine. It doesn't change the files' content, and it changes nothing on a machine without the folder.
+
+```powershell
+& {
+    $path = Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules\CloudCommon'
+    if (-not (Test-Path -LiteralPath $path -PathType Container)) {
+        Write-Output "CLOUDCOMMON_MISSING: $path doesn't exist on $env:COMPUTERNAME. Nothing was changed."
+        return
+    }
+    try {
+        Get-ChildItem -LiteralPath $path -Recurse -File -Force -ErrorAction Stop | Unblock-File -ErrorAction Stop
+        Write-Output "CLOUDCOMMON_UNBLOCKED: $path on $env:COMPUTERNAME."
+    }
+    catch {
+        Write-Output "CLOUDCOMMON_UNBLOCK_FAILED: ${env:COMPUTERNAME}: $($_.Exception.Message)"
+    }
+}
+```
+
+| Result | What to do |
+| --- | --- |
+| `CLOUDCOMMON_UNBLOCKED` | When every machine prints it, go to [Step 3](#step-3-confirm-every-machine-has-the-module). |
+| `CLOUDCOMMON_MISSING` | This machine didn't get the folder. Go back to [Step 1](#step-1-copy-the-cloudcommon-folder-from-the-seed-node) once, then run this block again. If it still prints this result, contact Microsoft Support. |
+| `CLOUDCOMMON_UNBLOCK_FAILED` | Run the block again in an elevated session on that machine. If it fails again, contact Microsoft Support. |
+
+## Step 3: Confirm every machine has the module
+
+Run this read-only check on each machine in the cluster. It's the same check as in [Issue Validation](#issue-validation) and changes nothing.
+
+```powershell
+& {
+    $path = Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules\CloudCommon'
+    try {
+        $files = @(Get-ChildItem -LiteralPath $path -Recurse -File -Force -ErrorAction Stop)
+    }
+    catch [System.Management.Automation.ItemNotFoundException] {
+        Write-Output "CLOUDCOMMON_MISSING: $path doesn't exist on $env:COMPUTERNAME."
+        return
+    }
+    catch {
+        Write-Output "CLOUDCOMMON_CHECK_UNAVAILABLE: couldn't read $path on ${env:COMPUTERNAME}: $($_.Exception.Message)"
+        return
+    }
+    if (@($files | Where-Object { $_.Extension -in '.psd1', '.psm1' }).Count -eq 0) {
+        Write-Output "CLOUDCOMMON_MISSING: $path on $env:COMPUTERNAME has no module file ($($files.Count) files)."
+    }
+    else {
+        Write-Output "CLOUDCOMMON_PRESENT: $path on $env:COMPUTERNAME has $($files.Count) files."
+    }
+}
+```
+
+| Result | What to do |
+| --- | --- |
+| `CLOUDCOMMON_PRESENT` on every machine | Go to [Step 4](#step-4-retry-the-solution-upgrade). |
+| `CLOUDCOMMON_MISSING` on a machine | Go back to [Step 1](#step-1-copy-the-cloudcommon-folder-from-the-seed-node) once. If a machine still prints it after that, contact Microsoft Support. |
+| `CLOUDCOMMON_CHECK_UNAVAILABLE` | Run the check again in an elevated session on that machine. If it still prints this, contact Microsoft Support. |
+
+## Step 4: Retry the solution upgrade
+
+**Operator action.** The administrator who manages the cluster resumes the solution upgrade from the cluster's page in the Azure portal. This step only starts the upgrade again; it doesn't change the CloudCommon folder. Done when the portal shows the upgrade in progress again and it doesn't fail at the `CleanUpDeploymentPackageAndNugetStoreOnNonSeedNodes` step with the `CloudCommon` error.
