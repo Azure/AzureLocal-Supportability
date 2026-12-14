@@ -195,7 +195,7 @@ Before you restart the ARB VM, rule out an unhealthy MOC: if MOC is unhealthy, t
 
 **Changes:** installs the `Support.AksArc` PowerShell module for all users if it's missing. It doesn't change MOC, the ARB VM, or the cluster.
 
-Run it in Windows PowerShell 5.1 (`powershell.exe`), signed in directly to the machine, not over a remote PowerShell session: the module stops without running its checks otherwise.
+Run it in Windows PowerShell 5.1 (`powershell.exe`), signed in directly to the machine, not over a remote PowerShell session. The module also needs PowerShell remoting from this machine to every other machine that is Up; otherwise it stops without running its checks.
 
 ```powershell
 & {
@@ -256,7 +256,7 @@ Run it in Windows PowerShell 5.1 (`powershell.exe`), signed in directly to the m
 | --- | --- | --- |
 | `MOC_CHECK_PASSED` | No MOC health check failed. A line that starts with `Not blocking:` reports a newer MOC patch or a `Warning` test to review; neither makes MOC unhealthy or explains a missing IPv4 address. | Go to [Step 4](#step-4-approve-the-restart). |
 | `MOC_CHECK_FAILED` | At least one MOC health check failed (each is listed on a `Failed:` line), or a critical check failed and the module stopped (shown on an `Error:` line). | Go to [Step 3](#step-3-fix-moc-only-if-step-2-printed-moc_check_failed). |
-| `MOC_CHECK_UNAVAILABLE` | The checks didn't run: the module couldn't be installed (for example, the machines can't reach the PowerShell Gallery through a proxy, or the cluster is disconnected), the step ran in PowerShell 7 or over a remote session, or the module returned no results. | If the message names PowerShell 7 or remoting, sign in directly to the machine, open Windows PowerShell 5.1, and run Step 2 again. Otherwise run [Step 2b](#step-2b-check-moc-by-hand-only-if-step-2-printed-moc_check_unavailable). |
+| `MOC_CHECK_UNAVAILABLE` | The checks didn't run: the module couldn't be installed (for example, the machines can't reach the PowerShell Gallery through a proxy, or the cluster is disconnected), the step ran in PowerShell 7, the module couldn't reach every machine over PowerShell remoting, or it returned no results. | If the message names PowerShell 7, open Windows PowerShell 5.1 and run Step 2 once more. If it names remoting and you ran Step 2 over a remote session, sign in directly to the machine and run Step 2 once more; if you were already signed in directly, fix PowerShell remoting to the machine named on an `Error:` line, or run Step 2b. Otherwise run [Step 2b](#step-2b-check-moc-by-hand-only-if-step-2-printed-moc_check_unavailable). |
 
 The known-issue checks look at MOC, not at the ARB VM's network, so they pass while the ARB VM has no IPv4 address. Step 1 is the check for that.
 
