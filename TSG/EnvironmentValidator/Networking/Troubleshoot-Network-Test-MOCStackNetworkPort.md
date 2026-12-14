@@ -180,6 +180,8 @@ The check tries each port up to five times before it reports a failure. If a tes
 
 This read-only block lists the Windows Firewall settings on the node that can block the check: each profile's default outbound action, and each enabled outbound block rule that covers TCP 80 or 443. You don't need an elevated session for it.
 
+A rule like this can exist on one node and not on the others, so run the block on every node, not only on the node you're signed in to. The first line it prints is a result for the node it ran on, and names that node. The fix in [If a firewall rule on the node blocks the connection](#if-a-firewall-rule-on-the-node-blocks-the-connection) has to run on each node that printed `MOCSTACK_LOCAL_ENDPOINT_RULE_FOUND`.
+
 ```powershell
 # Read-only: list Windows Firewall settings on this node that can block the check
 & {
@@ -191,8 +193,7 @@ This read-only block lists the Windows Firewall settings on the node that can bl
         $Endpoint = 'internetbeacon.msedge.net'
         $addresses = @(Resolve-DnsName -Name $Endpoint -ErrorAction SilentlyContinue |
             Where-Object { $_.IPAddress } | Select-Object -ExpandProperty IPAddress -Unique)
-        "Endpoint addresses: $($addresses -join ', ')"
-        Get-NetFirewallProfile -PolicyStore ActiveStore | Format-Table Name, Enabled, DefaultOutboundAction
+        $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
         $portParts = { param($Ports) @($Ports | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
         $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -TracePolicyStore |
             Where-Object { "$($_.Direction)" -eq 'Outbound' -and "$($_.Action)" -eq 'Block' -and "$($_.Enabled)" -eq 'True' } |
@@ -225,18 +226,46 @@ This read-only block lists the Windows Firewall settings on the node that can bl
                     }
                 }
             })
-        if ($rules.Count -gt 0) { $rules | Format-List } else { 'No enabled outbound block rule on this node covers TCP 80 or 443.' }
+        $endpointRules = @($rules | Where-Object { $_.Match -eq 'Endpoint only' -and "$($_.Source)" -eq 'Local' })
+        $otherRules = @($rules | Where-Object { -not ($_.Match -eq 'Endpoint only' -and "$($_.Source)" -eq 'Local') })
+        $blockDefault = @($profiles | Where-Object { "$($_.DefaultOutboundAction)" -eq 'Block' })
+        if ($addresses.Count -eq 0) {
+            "MOCSTACK_NAME_NOT_RESOLVED: $env:COMPUTERNAME can't resolve $Endpoint, so the list below can't show which rules match the endpoint."
+        }
+        elseif ($endpointRules.Count -gt 0 -and $otherRules.Count -eq 0 -and $blockDefault.Count -eq 0) {
+            "MOCSTACK_LOCAL_ENDPOINT_RULE_FOUND: $env:COMPUTERNAME has $($endpointRules.Count) local outbound block rule(s) whose only scope is $Endpoint on TCP 80 or 443."
+        }
+        elseif ($rules.Count -gt 0 -or $blockDefault.Count -gt 0) {
+            "MOCSTACK_LOCAL_BLOCK_REVIEW: $env:COMPUTERNAME has firewall settings that can block TCP 80 or 443 and need their owner. Read the list below."
+        }
+        else {
+            "MOCSTACK_LOCAL_BLOCK_NONE: $env:COMPUTERNAME has no enabled outbound block rule that covers TCP 80 or 443, and no profile blocks outbound traffic by default."
+        }
+        "Endpoint addresses: $($addresses -join ', ')"
+        foreach ($p in $profiles) { "Profile $($p.Name): Enabled $($p.Enabled), DefaultOutboundAction $($p.DefaultOutboundAction)" }
+        if ($rules.Count -eq 0) { 'No enabled outbound block rule on this node covers TCP 80 or 443.' }
+        foreach ($r in $rules) {
+            "Rule: $($r.Rule) | Name: $($r.Name) | Source: $($r.Source) | Protocol: $($r.Protocol) | RemotePort: $($r.RemotePort) | RemoteAddress: $($r.RemoteAddress) | Match: $($r.Match)"
+        }
     }
     catch {
-        "FIREWALL_CHECK_ERROR: The firewall settings couldn't be read, so this result is incomplete. Don't treat it as clean. Error: $($_.Exception.Message)"
+        "FIREWALL_CHECK_ERROR: The firewall settings couldn't be read on $env:COMPUTERNAME, so this result is incomplete. Don't treat it as clean. Error: $($_.Exception.Message)"
     }
 }
 ```
 
-Expected result on a node that isn't blocking the check: an address after `Endpoint addresses:`, no profile with `DefaultOutboundAction` `Block`, and the line `No enabled outbound block rule on this node covers TCP 80 or 443.`
+Expected result on a node that isn't blocking the check: the first line starts with `MOCSTACK_LOCAL_BLOCK_NONE`, then an address after `Endpoint addresses:`, no profile with `DefaultOutboundAction` `Block`, and the line `No enabled outbound block rule on this node covers TCP 80 or 443.`
+
+| First line | What it means | What to do |
+| --- | --- | --- |
+| `MOCSTACK_LOCAL_BLOCK_NONE` | This node's own firewall doesn't block the check. | Nothing to fix on this node's firewall. If the port test still fails on this node, see [If your network firewall blocks the connection](#if-your-network-firewall-blocks-the-connection). |
+| `MOCSTACK_LOCAL_ENDPOINT_RULE_FOUND` | This node has local rules that block only `internetbeacon.msedge.net` on TCP 80 or 443, and nothing broader. | Run the block in [If a firewall rule on the node blocks the connection](#if-a-firewall-rule-on-the-node-blocks-the-connection) on this node. |
+| `MOCSTACK_LOCAL_BLOCK_REVIEW` | This node has a broader block rule, a policy-managed rule, or a profile that blocks outbound traffic by default. | Use the bullets below to decide who has to change what. Don't disable broad rules to pass this check. |
+| `MOCSTACK_NAME_NOT_RESOLVED` | The node can't resolve the endpoint. | Go to [If the node can't resolve the name](#if-the-node-cant-resolve-the-name) first. |
+| `FIREWALL_CHECK_ERROR` | The firewall settings couldn't be read. | See the first bullet below. |
 
 * If the block prints a line that starts with `FIREWALL_CHECK_ERROR:`, it couldn't read the firewall settings, so the result is incomplete. Don't treat it as clean. Read the error, fix the cause (for example, run the block in a local PowerShell session on the node), and run it again.
-* If nothing follows `Endpoint addresses:`, the node can't resolve the name, so the list can't show which rules match the endpoint. Go to [If the node can't resolve the name](#if-the-node-cant-resolve-the-name) first.
+* If the block prints `MOCSTACK_NAME_NOT_RESOLVED` and nothing follows `Endpoint addresses:`, the node can't resolve the name, so the list can't show which rules match the endpoint. Go to [If the node can't resolve the name](#if-the-node-cant-resolve-the-name) first.
 
 * If a rule is listed with `Match` `Endpoint only`, the rule blocks only `internetbeacon.msedge.net` addresses on TCP 80 or 443. See [If a firewall rule on the node blocks the connection](#if-a-firewall-rule-on-the-node-blocks-the-connection).
 * If a rule is listed with `Match` `Endpoint and other traffic`, the rule also blocks other addresses, other ports, or other protocols. Don't disable it, because that also removes its other restrictions. Ask the rule's owner to remove the `internetbeacon.msedge.net` addresses from it or to narrow it. Windows Firewall applies block rules before allow rules, so adding an allow rule doesn't get around it.
@@ -285,7 +314,7 @@ Then run the tests in [Manually test from the affected node](#manually-test-from
 
 ### If a firewall rule on the node blocks the connection
 
-Use this block only when [Check the node's own firewall](#check-the-nodes-own-firewall) listed a rule with `Match` `Endpoint only`. It disables a rule only when the rule's whole scope is `internetbeacon.msedge.net` addresses on TCP 80 or 443, so disabling it removes no other restriction. It changes nothing when any matching rule is broader than that, including a rule that blocks TCP 80 or 443 to any address or to an address range, or when a matching rule comes from Group Policy or another policy source, and it lists those rules so you can take them to their owner. If someone added the rule on purpose, check with your security team first.
+Use this block only when [Check the node's own firewall](#check-the-nodes-own-firewall) printed `MOCSTACK_LOCAL_ENDPOINT_RULE_FOUND`, and run it on each node that printed it: the block changes only the node it runs on. You can also run it on every node. On a node without such a rule it prints `MOCSTACK_LOCAL_NO_ENDPOINT_RULE` and changes nothing. It disables a rule only when the rule's whole scope is `internetbeacon.msedge.net` addresses on TCP 80 or 443, so disabling it removes no other restriction. It changes nothing when any matching rule is broader than that, including a rule that blocks TCP 80 or 443 to any address or to an address range, or when a matching rule comes from Group Policy or another policy source, and it lists those rules so you can take them to their owner. If someone added the rule on purpose, check with your security team first.
 
 Run the block in an elevated PowerShell session (**Run as administrator**). Changing Windows Firewall rules needs administrator rights, and the block stops without changing anything if the session isn't elevated.
 
@@ -301,7 +330,7 @@ Paste and run the whole block at once. It stops at the first error, and it chang
     $PSDefaultParameterValues = @{ '*-NetFirewall*:ErrorAction' = 'Stop' }
     $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
     if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-        'This session is not elevated, so nothing was changed. Open PowerShell with Run as administrator, then run this block again.'
+        "MOCSTACK_FIX_NOT_RUN: this session on $env:COMPUTERNAME is not elevated, so nothing was changed. Open PowerShell with Run as administrator, then run this block again."
         return
     }
     $Endpoint = 'internetbeacon.msedge.net'
@@ -313,7 +342,7 @@ Paste and run the whole block at once. It stops at the first error, and it chang
         if ($addresses.Count -gt 0) { break }
     }
     if ($addresses.Count -eq 0) {
-        "This node can't resolve $Endpoint, so nothing was changed. Fix name resolution first, then run this block again."
+        "MOCSTACK_FIX_NOT_RUN: $env:COMPUTERNAME can't resolve $Endpoint, so nothing was changed. Fix name resolution first, then run this block again."
         return
     }
     $portParts = { param($Ports) @($Ports | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
@@ -343,8 +372,9 @@ Paste and run the whole block at once. It stops at the first error, and it chang
     $broad = @($matching | Where-Object { -not $_.EndpointOnly })
     $managed = @($matching | Where-Object { $_.EndpointOnly -and "$($_.Rule.PolicyStoreSourceType)" -ne 'Local' })
     if ($matching.Count -eq 0) {
-        'No enabled outbound block rule on this node blocks TCP 80 or 443 to an internetbeacon.msedge.net address. Nothing was changed.'
+        "MOCSTACK_LOCAL_NO_ENDPOINT_RULE: no enabled outbound block rule on $env:COMPUTERNAME blocks TCP 80 or 443 to an internetbeacon.msedge.net address. Nothing was changed."
     } elseif ($broad.Count -gt 0 -or $managed.Count -gt 0) {
+        "MOCSTACK_LOCAL_RULE_NOT_CHANGED: nothing was changed on $env:COMPUTERNAME, so the connection to $Endpoint stays blocked. Resolve the rules below with their owners, then run this block again."
         foreach ($m in $broad) {
             if ($m.NamesEndpoint) {
                 "Not changed: '$($m.Rule.DisplayName)' also blocks other addresses, ports, or protocols. Don't disable it. Ask its owner to remove the $Endpoint addresses from it or to narrow it."
@@ -355,7 +385,6 @@ Paste and run the whole block at once. It stops at the first error, and it chang
         foreach ($m in $managed) {
             "Not changed: '$($m.Rule.DisplayName)' comes from Group Policy or another policy source. Ask the policy owner to remove the block for this endpoint."
         }
-        "Nothing was changed, so the connection to $Endpoint stays blocked. Resolve the rules above with their owners, then run this block again."
     } else {
         # Select each rule by exact name; -Name on the firewall cmdlets treats * ? [ ] as wildcards
         $persistent = @(Get-NetFirewallRule -PolicyStore PersistentStore)
@@ -364,18 +393,31 @@ Paste and run the whole block at once. It stops at the first error, and it chang
             if ($found.Count -ne 1) { throw "Can't find exactly one local rule named '$($m.Rule.Name)', so nothing was changed." }
             $found[0]
         })
-        foreach ($t in $targets) {
-            $t | Disable-NetFirewallRule
-            "Disabled rule '$($t.DisplayName)'. To undo: Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object { `$_.Name -eq '$($t.Name -replace "'", "''")' } | Enable-NetFirewallRule"
+        $done = @()
+        try {
+            foreach ($t in $targets) {
+                $t | Disable-NetFirewallRule
+                $done += "Disabled rule '$($t.DisplayName)'. To undo: Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object { `$_.Name -eq '$($t.Name -replace "'", "''")' } | Enable-NetFirewallRule"
+            }
         }
+        catch {
+            "MOCSTACK_FIX_FAILED: on $env:COMPUTERNAME, $($done.Count) of $($targets.Count) rule(s) were disabled before this error: $($_.Exception.Message)"
+            $done
+            return
+        }
+        "MOCSTACK_LOCAL_ENDPOINT_RULE_DISABLED: disabled $($targets.Count) rule(s) on $env:COMPUTERNAME."
+        $done
     }
 }
 ```
 
-Expected result: one `Disabled rule` line for each rule that was blocking the endpoint. Then run the re-test below.
+Expected result: `MOCSTACK_LOCAL_ENDPOINT_RULE_DISABLED`, then one `Disabled rule` line for each rule that was blocking the endpoint. Then run the re-test below on every node.
 
-* If the block prints `Not changed:` lines, no rule was changed and the connection stays blocked. Take each listed rule to its owner, then run the block again.
-* If the block prints `This node can't resolve internetbeacon.msedge.net, so nothing was changed`, go to [If the node can't resolve the name](#if-the-node-cant-resolve-the-name), and run the block again once `Resolve-DnsName -Name internetbeacon.msedge.net` returns addresses.
+* If the block prints `MOCSTACK_LOCAL_RULE_NOT_CHANGED` and `Not changed:` lines, no rule was changed and the connection stays blocked. Take each listed rule to its owner, then run the block again.
+* If the block prints `MOCSTACK_LOCAL_NO_ENDPOINT_RULE`, this node had no such rule. Make sure you ran the block on the node where the check printed `MOCSTACK_LOCAL_ENDPOINT_RULE_FOUND`.
+* If the block prints `MOCSTACK_FIX_NOT_RUN`, nothing was changed. Fix the cause the line names and run the block again.
+* If the block prints `MOCSTACK_FIX_NOT_RUN` because the node can't resolve `internetbeacon.msedge.net`, go to [If the node can't resolve the name](#if-the-node-cant-resolve-the-name), and run the block again once `Resolve-DnsName -Name internetbeacon.msedge.net` returns addresses.
+* If the block prints `MOCSTACK_FIX_FAILED`, the lines after it show each rule it disabled before the error and the command that undoes it. Read the error, fix its cause, and run the block again.
 * If the block stops with any other error, nothing after that point ran. Read the error, and if a rule was already disabled, its `Disabled rule` line shows the command that undoes it.
 
 ### If your network requires a proxy server
@@ -390,7 +432,7 @@ On a disconnected deployment, deployment and add-node validation skip this check
 
 #### After a firewall or DNS fix
 
-From the node run
+Run this on every node, not only the node you fixed, because the validation tests every node.
 
 ```powershell
 # Read-only: test both ports to the endpoint the check uses and print one result line
@@ -410,6 +452,8 @@ From the node run
 ```
 
 It should print `MOCSTACK_PORTS_OPEN`. If it prints `MOCSTACK_PORTS_BLOCKED` or `MOCSTACK_NAME_NOT_RESOLVED`, the fix hasn't taken effect on this node, so don't rerun validation yet; go back to [Troubleshooting](#troubleshooting).
+
+If you disabled a rule on a node, also run the block in [Check the node's own firewall](#check-the-nodes-own-firewall) on every node again. No node should print `MOCSTACK_LOCAL_ENDPOINT_RULE_FOUND`.
 
 When every node prints `MOCSTACK_PORTS_OPEN`, run the Environment Validator again, for example by retrying the deployment or add-node validation. The result for `AzStackHci_MOCStack_Network_Port` should change to `SUCCESS` for every node.
 
