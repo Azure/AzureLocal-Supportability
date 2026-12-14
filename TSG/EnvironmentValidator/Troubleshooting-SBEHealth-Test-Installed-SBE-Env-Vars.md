@@ -239,29 +239,61 @@ an administrator can trigger a fresh system health check with `Invoke-SolutionUp
 # Note when the last health check finished, then trigger a fresh system health check (this re-runs the SBE health checks)
 . {
     Remove-Variable -Name healthCheckBefore -ErrorAction SilentlyContinue
-    $current = Get-SolutionUpdateEnvironment
+    try {
+        $current = Get-SolutionUpdateEnvironment -ErrorAction Stop
+    } catch {
+        "HEALTH_CHECK_STATE_UNAVAILABLE: couldn't read the update environment, so nothing was recorded and no check was started. Error: $($_.Exception.Message)"
+        return
+    }
+    if ($null -eq $current) {
+        "HEALTH_CHECK_STATE_UNAVAILABLE: the update environment returned nothing, so nothing was recorded and no check was started."
+        return
+    }
     if ("$($current.HealthState)" -eq 'InProgress') {
         'HEALTH_CHECK_ALREADY_RUNNING: a health check is running now. Wait until HealthState is no longer InProgress, then run this block again.'
         return
     }
-    $healthCheckBefore = $current.HealthCheckDate
-    "HealthCheckDate before the check: $healthCheckBefore"
+    if ($null -eq $current.HealthCheckDate) {
+        $healthCheckBefore = [datetime]::MinValue
+        'HealthCheckDate before the check: none (no earlier health check)'
+    } else {
+        $healthCheckBefore = $current.HealthCheckDate
+        "HealthCheckDate before the check: $healthCheckBefore"
+    }
     Invoke-SolutionUpdatePrecheck -SystemHealth
 }
 ```
 
-If it prints `HEALTH_CHECK_ALREADY_RUNNING`, a check that may have read the variables before your repair is still running. It records nothing and starts nothing; wait for that check to finish, then run the block again.
+- `HealthCheckDate before the check:` followed by a date or `none`: the value is recorded and the check
+  has started. Continue with the next block.
+- `HEALTH_CHECK_ALREADY_RUNNING`: a check that may have read the variables before your repair is still
+  running. Nothing was recorded or started. Wait for that check to finish, then run this block again.
+- `HEALTH_CHECK_STATE_UNAVAILABLE`: the update environment couldn't be read. Nothing was recorded or
+  started. Fix the error it shows and run this block again; if it prints this a second time, contact
+  Microsoft Support.
 
 The check usually takes a few minutes. Wait, then read the health state in the same session:
 
 ```powershell
 & {
-    if (-not (Get-Variable -Name healthCheckBefore -ErrorAction SilentlyContinue)) {
+    $recorded = Get-Variable -Name healthCheckBefore -ErrorAction SilentlyContinue
+    if (-not $recorded -or $null -eq $recorded.Value) {
         'HEALTH_CHECK_START_NOT_RECORDED'
         'Run the previous block in this session first.'
         return
     }
-    $updateEnvironment = Get-SolutionUpdateEnvironment
+    try {
+        $updateEnvironment = Get-SolutionUpdateEnvironment -ErrorAction Stop
+    } catch {
+        "HEALTH_CHECK_STATE_UNAVAILABLE: couldn't read the update environment. Error: $($_.Exception.Message)"
+        return
+    }
+    if ($null -eq $updateEnvironment -or $null -eq $updateEnvironment.HealthCheckDate) {
+        'HEALTH_CHECK_NOT_FINISHED'
+        "HealthState: $($updateEnvironment.HealthState)"
+        'HealthCheckDate: none yet'
+        return
+    }
     if ("$($updateEnvironment.HealthState)" -ne 'InProgress' -and $updateEnvironment.HealthCheckDate -gt $healthCheckBefore) {
         'HEALTH_CHECK_FINISHED'
     } else {
@@ -281,6 +313,8 @@ The check usually takes a few minutes. Wait, then read the health state in the s
   the check, not with your local clock. If it still hasn't changed after about five hours, run
   `Invoke-SolutionUpdatePrecheck -SystemHealth` once more; if it doesn't change after that either,
   contact Microsoft Support.
+- `HEALTH_CHECK_STATE_UNAVAILABLE`: the update environment couldn't be read, so this result says nothing
+  about the check. Fix the error it shows and run the block again.
 - `HEALTH_CHECK_START_NOT_RECORDED`: the session doesn't hold the value noted before the check, or the
   previous block stopped with `HEALTH_CHECK_ALREADY_RUNNING`. Run the previous block in this session
   until it starts a check, then run this block again.
