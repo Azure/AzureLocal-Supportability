@@ -614,15 +614,62 @@ In converged deployments, the Storage Connections validator will create a tempor
    Get-VMNetworkAdapter -ManagementOS | Format-Table Name, SwitchName, MacAddress
    ```
 
-3. On each host, from each VM Network Adapter, ping the other host's _corresponding_ VM Network Adapter using its APIPA IP Address. For example, Host1 VMNet-711 should ping Host2 VMNet-711, and Host1 VMNet-712 should ping Host2 VMNet-712.
+3. On each host, from each VM Network Adapter, ping the other host's _corresponding_ VM Network Adapter using its APIPA IP Address. For example, Host1 VMNet-711 should ping Host2 VMNet-711, and Host1 VMNet-712 should ping Host2 VMNet-712. Run this block in the same PowerShell session as step 2, so that it reuses `$storageVlans`. It reads this host's address on each `VMNet-<VLAN>` adapter, reads the address of the adapter with the same name on each other machine over PowerShell remoting, and pings it from this host's address. It takes the other machines from the newest deployment answer file in `C:\MASLogs` (`Unattended-<date>.json`), or from the cluster if there is one. It only reads and pings, and changes nothing.
 
    ```powershell
-   # get the ipconfiguration of the VM Network Adapter
-   Get-NetIPConfiguration -InterfaceAlias "VMNet*" | % { [pscustomobject]@{Alias=$_.InterfaceAlias;IP=$_.IPv4Address.IPAddress;MAC=(Get-NetAdapter -InterfaceIndex $_.InterfaceIndex).MacAddress} } | ft -AutoSize
-
-   # Example for VMNet-711
-   ping <VMNet-711 on Host2 IP> -S <VMNet-711 on Host1 IP> -n 10
+   & {
+       $adapterNames = @('VMNet-711', 'VMNet-712'); if ($storageVlans) { $adapterNames = @($storageVlans | ForEach-Object { "VMNet-$_" }) }
+       $sameAdapterOnly = $true   # $true: ping only the adapter with the same name on each other machine
+       $otherMachines = @()
+       $newest = Get-ChildItem -Path 'C:\MASLogs' -Filter 'Unattended-*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+       if ($newest) {
+           try {
+               $answer = Get-Content -Path $newest.FullName -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+               $otherMachines = @($answer.scaleUnits[0].deploymentData.physicalNodes | Where-Object { $_ -and "$($_.name)" -ne $env:COMPUTERNAME } | ForEach-Object { "$($_.name)" })
+           }
+           catch { }
+       }
+       if ($otherMachines.Count -eq 0) {
+           $otherMachines = @(Get-ClusterNode -ErrorAction SilentlyContinue | Where-Object { "$($_.Name)" -ne $env:COMPUTERNAME } | ForEach-Object { "$($_.Name)" })
+       }
+       if ($otherMachines.Count -eq 0) {
+           'STORAGE_PING_NOT_RUN: no other machine was found in the newest C:\MASLogs\Unattended-*.json answer file or in the cluster.'
+           return
+       }
+       $lines = @(); $failed = 0; $tested = 0
+       foreach ($name in $adapterNames) {
+           $localIps = @(Get-NetIPAddress -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $_.IPAddress })
+           if ($localIps.Count -eq 0) { $lines += "  $name on $env:COMPUTERNAME has no IPv4 address; not tested."; $failed++; continue }
+           foreach ($machine in $otherMachines) {
+               try {
+                   $remote = @(Invoke-Command -ComputerName $machine -ErrorAction Stop -ArgumentList $name, $sameAdapterOnly, $adapterNames -ScriptBlock {
+                       param($Name, $SameOnly, $Names)
+                       $aliases = if ($SameOnly) { @($Name) } else { @($Names) }
+                       foreach ($alias in $aliases) {
+                           Get-NetIPAddress -InterfaceAlias $alias -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { '{0}|{1}' -f $alias, $_.IPAddress }
+                       }
+                   })
+               }
+               catch { $lines += "  ${machine}: couldn't read its adapter addresses: $($_.Exception.Message)"; $failed++; continue }
+               if ($remote.Count -eq 0) { $lines += "  ${machine}: no IPv4 address on the matching adapter; not tested."; $failed++; continue }
+               $reached = $false
+               foreach ($entry in $remote) {
+                   $remoteAlias, $remoteIp = "$entry" -split '\|', 2
+                   $reply = @(ping.exe $remoteIp -S $localIps[0] -n 4 | Where-Object { $_ -match 'TTL=' }).Count -gt 0
+                   $tested++
+                   if ($reply) { $reached = $true }
+                   $lines += '  {0} {1}[{2}] to {3}/{4}[{5}]: {6}' -f $env:COMPUTERNAME, $name, $localIps[0], $machine, $remoteAlias, $remoteIp, $(if ($reply) { 'reply' } else { 'no reply' })
+               }
+               if (-not $reached) { $failed++ }
+           }
+       }
+       if ($failed -eq 0) { "STORAGE_PING_ALL_OK: every adapter in the list reached its adapter on every other machine ($tested pings)." }
+       else { "STORAGE_PING_FAILED: $failed adapter connection(s) got no reply or couldn't be tested. The lines below show which." }
+       $lines
+   }
    ```
+
+   It prints `STORAGE_PING_ALL_OK` when every adapter got a reply, or `STORAGE_PING_FAILED` and a line for each connection that got no reply or couldn't be tested.
 
 4. If any ping fails, check the following:
 
@@ -693,16 +740,62 @@ In converged deployments, the Storage Connections validator will create a tempor
 
 2. Ping the corresponding adapter on each other node
 
-   Use `ping` to verify that the Storage Adapters can reach each other. Environment Validator generates a mapping of each adapter's IP. When performing the validation manually, it's easiest to use the `ipconfig` command to find the IP addresses of the storage adapters.
+   Use `ping` to verify that the Storage Adapters can reach each other. Run this block in the same PowerShell session as step 1, so that it reuses `$storageAdapters`. For each storage adapter, it reads this node's address and the address of the adapter with the same name on each other machine (over PowerShell remoting), and pings it from this node's address. It takes the other machines from the newest deployment answer file in `C:\MASLogs`, or from the cluster if there is one. It only reads and pings, and changes nothing.
 
    ```powershell
-   # find the IP addresses of the storage adapters
-   ipconfig
-
-   # From azloc-node3 ethernet 4, ping azloc-node1 ethernet 4
-   # -S specifies the source IP address
-   ping '<node1-eth4-IP>' -S '<node3-eth4-IP>' -n 4
+   & {
+       $adapterNames = @('ethernet 3', 'ethernet 4'); if ($storageAdapters) { $adapterNames = @($storageAdapters) }
+       $sameAdapterOnly = $true   # $true: ping only the adapter with the same name on each other machine
+       $otherMachines = @()
+       $newest = Get-ChildItem -Path 'C:\MASLogs' -Filter 'Unattended-*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+       if ($newest) {
+           try {
+               $answer = Get-Content -Path $newest.FullName -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+               $otherMachines = @($answer.scaleUnits[0].deploymentData.physicalNodes | Where-Object { $_ -and "$($_.name)" -ne $env:COMPUTERNAME } | ForEach-Object { "$($_.name)" })
+           }
+           catch { }
+       }
+       if ($otherMachines.Count -eq 0) {
+           $otherMachines = @(Get-ClusterNode -ErrorAction SilentlyContinue | Where-Object { "$($_.Name)" -ne $env:COMPUTERNAME } | ForEach-Object { "$($_.Name)" })
+       }
+       if ($otherMachines.Count -eq 0) {
+           'STORAGE_PING_NOT_RUN: no other machine was found in the newest C:\MASLogs\Unattended-*.json answer file or in the cluster.'
+           return
+       }
+       $lines = @(); $failed = 0; $tested = 0
+       foreach ($name in $adapterNames) {
+           $localIps = @(Get-NetIPAddress -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $_.IPAddress })
+           if ($localIps.Count -eq 0) { $lines += "  $name on $env:COMPUTERNAME has no IPv4 address; not tested."; $failed++; continue }
+           foreach ($machine in $otherMachines) {
+               try {
+                   $remote = @(Invoke-Command -ComputerName $machine -ErrorAction Stop -ArgumentList $name, $sameAdapterOnly, $adapterNames -ScriptBlock {
+                       param($Name, $SameOnly, $Names)
+                       $aliases = if ($SameOnly) { @($Name) } else { @($Names) }
+                       foreach ($alias in $aliases) {
+                           Get-NetIPAddress -InterfaceAlias $alias -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { '{0}|{1}' -f $alias, $_.IPAddress }
+                       }
+                   })
+               }
+               catch { $lines += "  ${machine}: couldn't read its adapter addresses: $($_.Exception.Message)"; $failed++; continue }
+               if ($remote.Count -eq 0) { $lines += "  ${machine}: no IPv4 address on the matching adapter; not tested."; $failed++; continue }
+               $reached = $false
+               foreach ($entry in $remote) {
+                   $remoteAlias, $remoteIp = "$entry" -split '\|', 2
+                   $reply = @(ping.exe $remoteIp -S $localIps[0] -n 4 | Where-Object { $_ -match 'TTL=' }).Count -gt 0
+                   $tested++
+                   if ($reply) { $reached = $true }
+                   $lines += '  {0} {1}[{2}] to {3}/{4}[{5}]: {6}' -f $env:COMPUTERNAME, $name, $localIps[0], $machine, $remoteAlias, $remoteIp, $(if ($reply) { 'reply' } else { 'no reply' })
+               }
+               if (-not $reached) { $failed++ }
+           }
+       }
+       if ($failed -eq 0) { "STORAGE_PING_ALL_OK: every adapter in the list reached its adapter on every other machine ($tested pings)." }
+       else { "STORAGE_PING_FAILED: $failed adapter connection(s) got no reply or couldn't be tested. The lines below show which." }
+       $lines
+   }
    ```
+
+   It prints `STORAGE_PING_ALL_OK` when every adapter got a reply, or `STORAGE_PING_FAILED` and a line for each connection that got no reply or couldn't be tested.
 
    If one specific ping is failing, double review the flow chart above, focussing on the specific adapter and its TOR configuration.
 
@@ -743,11 +836,59 @@ In converged deployments, the Storage Connections validator will create a tempor
 
 In switchless deployments, you can use ping to verify connectivity between the storage adapters. Reference the [Requirements](#requirements) section for the expected cabling. Depending on which Switchless topology you have deployed, which adapter connects to which other adapter will vary.
 
-   ```powershell
-   # find the IP addresses of the storage adapters
-   ipconfig
+Put your storage adapter names on the `$adapterNames` line and run this block on each node. Because the cabling decides which adapter connects to which, it pings every storage adapter on each other machine from each adapter here; the lines it prints show which pairs reply. It takes the other machines from the newest deployment answer file in `C:\MASLogs`, or from the cluster if there is one, and changes nothing.
 
-   # Ping the corresponding adapter on the other node
-   # -S specifies the source IP address
-   ping '<node1-eth4-IP>' -S '<node3-eth4-IP>' -n 4
+   ```powershell
+   & {
+       $adapterNames = @('ethernet 3', 'ethernet 4') # your storage adapter names
+       $sameAdapterOnly = $false   # $true: ping only the adapter with the same name on each other machine
+       $otherMachines = @()
+       $newest = Get-ChildItem -Path 'C:\MASLogs' -Filter 'Unattended-*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+       if ($newest) {
+           try {
+               $answer = Get-Content -Path $newest.FullName -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+               $otherMachines = @($answer.scaleUnits[0].deploymentData.physicalNodes | Where-Object { $_ -and "$($_.name)" -ne $env:COMPUTERNAME } | ForEach-Object { "$($_.name)" })
+           }
+           catch { }
+       }
+       if ($otherMachines.Count -eq 0) {
+           $otherMachines = @(Get-ClusterNode -ErrorAction SilentlyContinue | Where-Object { "$($_.Name)" -ne $env:COMPUTERNAME } | ForEach-Object { "$($_.Name)" })
+       }
+       if ($otherMachines.Count -eq 0) {
+           'STORAGE_PING_NOT_RUN: no other machine was found in the newest C:\MASLogs\Unattended-*.json answer file or in the cluster.'
+           return
+       }
+       $lines = @(); $failed = 0; $tested = 0
+       foreach ($name in $adapterNames) {
+           $localIps = @(Get-NetIPAddress -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $_.IPAddress })
+           if ($localIps.Count -eq 0) { $lines += "  $name on $env:COMPUTERNAME has no IPv4 address; not tested."; $failed++; continue }
+           foreach ($machine in $otherMachines) {
+               try {
+                   $remote = @(Invoke-Command -ComputerName $machine -ErrorAction Stop -ArgumentList $name, $sameAdapterOnly, $adapterNames -ScriptBlock {
+                       param($Name, $SameOnly, $Names)
+                       $aliases = if ($SameOnly) { @($Name) } else { @($Names) }
+                       foreach ($alias in $aliases) {
+                           Get-NetIPAddress -InterfaceAlias $alias -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { '{0}|{1}' -f $alias, $_.IPAddress }
+                       }
+                   })
+               }
+               catch { $lines += "  ${machine}: couldn't read its adapter addresses: $($_.Exception.Message)"; $failed++; continue }
+               if ($remote.Count -eq 0) { $lines += "  ${machine}: no IPv4 address on the matching adapter; not tested."; $failed++; continue }
+               $reached = $false
+               foreach ($entry in $remote) {
+                   $remoteAlias, $remoteIp = "$entry" -split '\|', 2
+                   $reply = @(ping.exe $remoteIp -S $localIps[0] -n 4 | Where-Object { $_ -match 'TTL=' }).Count -gt 0
+                   $tested++
+                   if ($reply) { $reached = $true }
+                   $lines += '  {0} {1}[{2}] to {3}/{4}[{5}]: {6}' -f $env:COMPUTERNAME, $name, $localIps[0], $machine, $remoteAlias, $remoteIp, $(if ($reply) { 'reply' } else { 'no reply' })
+               }
+               if (-not $reached) { $failed++ }
+           }
+       }
+       if ($failed -eq 0) { "STORAGE_PING_ALL_OK: every adapter in the list reached its adapter on every other machine ($tested pings)." }
+       else { "STORAGE_PING_FAILED: $failed adapter connection(s) got no reply or couldn't be tested. The lines below show which." }
+       $lines
+   }
    ```
+
+   It prints `STORAGE_PING_ALL_OK` when every adapter here reached at least one adapter on every other machine, or `STORAGE_PING_FAILED` with the pairs that didn't reply.
