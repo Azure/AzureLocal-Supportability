@@ -1,4 +1,6 @@
 The issue is during solution upgrade, the step to clean up deployment package on other node is failing due to module missing. This TSG will explain how to mitigate the issue and resume upgrade.
+
+**Severity:** the solution upgrade stops at this step and can't continue until the module is on every machine. Running workloads aren't affected.
 # Symptoms
 This exception message will be thrown during Solution upgrade and can be seen from the Portal.
 
@@ -43,6 +45,21 @@ Run this read-only check on each machine in the cluster. It looks only at the ma
 | `CLOUDCOMMON_MISSING` on one or more machines | Those machines don't have the CloudCommon module. | Apply the [Mitigation Details](#mitigation-details). You need at least one machine that prints `CLOUDCOMMON_PRESENT`, usually the seed node, to copy it from. |
 | `CLOUDCOMMON_PRESENT` on every machine | The module is on every machine, so this article doesn't explain the failure. | Contact Microsoft Support with the full error text. |
 | `CLOUDCOMMON_CHECK_UNAVAILABLE` | The folder couldn't be read. The line says why. | Run the check again in an elevated session. If it still prints this, contact Microsoft Support. |
+
+## Where this failure appears
+
+These results were read while one machine of the cluster had no `CloudCommon` folder in `C:\Program Files\WindowsPowerShell\Modules`, on that machine and on the other machine of the cluster, before any upgrade was started. The `CloudCommon` module provides `Get-ASArtifactPath`, which the update and health check commands use, so a machine without it shows errors that name `Get-ASArtifactPath` even before an upgrade reaches the step in [Symptoms](#symptoms).
+
+| Surface | Status | Evidence |
+| --- | --- | --- |
+| PowerShell on an Azure Local node | shown | The check in [Issue Validation](#issue-validation) prints `CLOUDCOMMON_MISSING` on the machine without the folder and `CLOUDCOMMON_PRESENT` on the others. During an upgrade, the exception in [Symptoms](#symptoms) names the `CleanUpDeploymentPackageAndNugetStoreOnNonSeedNodes` step. |
+| Azure portal | shown | A system health check (`Invoke-SolutionUpdatePrecheck -SystemHealth`, read with `Get-SolutionUpdateEnvironment -FullHealthCheckDetails`), which is what the **Updates** page shows as the readiness check, ended with the health state `Failure`. Its critical result for `Test-AzStackHciValidatedRecipe` reads `Environment Validator Exception` with the detail `The term 'Get-ASArtifactPath' is not recognized as the name of a cmdlet, function, script file, or operable program.` A health check run after the folder was copied back ended with `Success`. |
+| Windows event logs | shown | On the machine that ran the system health check, the `AzStackHciEnvironmentChecker` log has an error with Event ID 17203 from the provider `AzStackHciEnvironmentChecker/Operational` that reads `The term 'Get-ASArtifactPath' is not recognized as the name of a cmdlet, function, script file, or operable program.`, and an error with Event ID 17201 from the provider `AzStackHciEnvironmentChecker/Telemetry` that starts `Invoke-AzStackHciValidatedRecipeValidation failed.` and has the same text. The machine without the folder wrote no event about it while it was missing. |
+| Cluster logs using Get-ClusterLog | not-evident | Scope checked: `Get-ClusterLog -TimeSpan` for every machine, over the minutes the folder was missing and the health check ran. No line names `CloudCommon` or `Get-ASArtifactPath`, because the module isn't a cluster resource. |
+| Windows Failover Cluster Manager | not-evident | Scope checked: the state of every machine, role, and resource while the folder was missing, compared with just before. Nothing changed state and no failover clustering warning or error named the module, because a missing PowerShell module doesn't stop any cluster role. |
+| Windows Admin Center (standalone host) | shown | The data the cluster **Updates** tool receives from the machine without the folder is an error instead of the update list: `The term 'Get-ASArtifactPath' is not recognized` and `The 'Get-SolutionUpdate' command was found in the module 'Microsoft.AzureStack.Lcm.PowerShell', but the module could not be loaded.` After the folder was copied back, the same tool returned the update list. On the machine without the folder, the **Events** tool showed nothing about it, and the cluster dashboard **Alerts** had no alert about it. On the machine that ran the system health check, the **Events** tool reads the `AzStackHciEnvironmentChecker` log, which has the events in the row above. This comes from the data Windows Admin Center's own tool scripts return on a node, not from a view of the rendered page. |
+| Windows Admin Center in the Azure portal | absent | Not characterized. |
+| Component / tool log files (on disk) | shown | The system health check result file `C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\Updates\HealthCheck\System\HealthCheckResult.EnvironmentChecker.<date>.json` is on the cluster's infrastructure volume, so every machine can read it at that path. It has the detail `Exception occurred (Test-AzStackHciValidatedRecipe): The term 'Get-ASArtifactPath' is not recognized`. |
 
 # Cause
 We have a change in LCM Extension that does not bootstrap the deployment package on each node anymore. Due to this, the cloudcommon module only exist in seednode (first node in the cluster) and does not exist on non-seednode.  
