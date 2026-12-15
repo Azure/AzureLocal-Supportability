@@ -614,14 +614,16 @@ In converged deployments, the Storage Connections validator will create a tempor
    Get-VMNetworkAdapter -ManagementOS | Format-Table Name, SwitchName, MacAddress
    ```
 
-3. On each host, from each VM Network Adapter, ping the other host's _corresponding_ VM Network Adapter using its APIPA IP Address. For example, Host1 VMNet-711 should ping Host2 VMNet-711, and Host1 VMNet-712 should ping Host2 VMNet-712. Run this block in the same PowerShell session as step 2, so that it reuses `$storageVlans`. It reads this host's address on each `VMNet-<VLAN>` adapter, reads the address of the adapter with the same name on each other machine over PowerShell remoting, and pings it from this host's address. It takes the other machines from the newest deployment answer file in `C:\MASLogs` (`Unattended-<date>.json`), or from the cluster if there is one. It only reads and pings, and changes nothing.
+3. On each host, from each VM Network Adapter, ping the other host's _corresponding_ VM Network Adapter using its APIPA IP Address. For example, Host1 VMNet-711 should ping Host2 VMNet-711, and Host1 VMNet-712 should ping Host2 VMNet-712. Run this block in the same PowerShell session as step 2, so that it reuses `$storageVlans`. It reads this host's address on each `VMNet-<VLAN>` adapter, reads the address of the adapter with the same name on each other machine over PowerShell remoting, and pings it from this host's address. It tests the machines you name on the `$otherMachines = @()` line. If you leave that line empty, it takes the other machines from the newest deployment answer file in `C:\MASLogs` (`Unattended-<date>.json`), or from the cluster if there is one. It only reads and pings, and changes nothing.
 
    ```powershell
    & {
        $adapterNames = @('VMNet-711', 'VMNet-712'); if ($storageVlans) { $adapterNames = @($storageVlans | ForEach-Object { "VMNet-$_" }) }
        $sameAdapterOnly = $true   # $true: ping only the adapter with the same name on each other machine
-       $otherMachines = @()
-       $newest = Get-ChildItem -Path 'C:\MASLogs' -Filter 'Unattended-*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+       $otherMachines = @()   # names of all the other machines to test; leave empty to read them from the answer file or the cluster
+       $otherMachines = @($otherMachines | Where-Object { $_ -and "$_" -ne $env:COMPUTERNAME } | ForEach-Object { "$_" })
+       $newest = $null
+       if ($otherMachines.Count -eq 0) { $newest = Get-ChildItem -Path 'C:\MASLogs' -Filter 'Unattended-*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 }
        if ($newest) {
            try {
                $answer = Get-Content -Path $newest.FullName -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
@@ -633,7 +635,7 @@ In converged deployments, the Storage Connections validator will create a tempor
            $otherMachines = @(Get-ClusterNode -ErrorAction SilentlyContinue | Where-Object { "$($_.Name)" -ne $env:COMPUTERNAME } | ForEach-Object { "$($_.Name)" })
        }
        if ($otherMachines.Count -eq 0) {
-           'STORAGE_PING_NOT_RUN: no other machine was found in the newest C:\MASLogs\Unattended-*.json answer file or in the cluster.'
+           'STORAGE_PING_NOT_RUN: no other machine was found in the newest C:\MASLogs\Unattended-*.json answer file or in the cluster. Put the names of all the other machines on the $otherMachines = @() line at the top of this block, and run it again.'
            return
        }
        $lines = @(); $failed = 0; $tested = 0; $adapterReached = @{}; $machineReached = @{}
@@ -677,7 +679,11 @@ In converged deployments, the Storage Connections validator will create a tempor
    }
    ```
 
-   It prints `STORAGE_PING_ALL_OK` when every adapter got a reply, or `STORAGE_PING_FAILED` and a line for each connection that got no reply or couldn't be tested. If a line says it couldn't read a machine's adapter addresses, PowerShell remoting to that machine failed; that line shows how to test the machine by hand.
+   | Result | What it means | What to do |
+   | --- | --- | --- |
+   | `STORAGE_PING_ALL_OK` | Every adapter on this machine got a reply from the adapter with the same name on each other machine. | Run the block on each other machine too. |
+   | `STORAGE_PING_FAILED` | At least one connection got no reply or couldn't be tested. The lines after it name each one. If a line says it couldn't read a machine's adapter addresses, PowerShell remoting to that machine failed, and the line shows how to test that machine by hand. | Go to step 4. |
+   | `STORAGE_PING_NOT_RUN` | The block found no other machine. Before the cluster exists, only the machine the deployment runs from has the answer file. | Put the names of all the other machines on the `$otherMachines = @()` line and run the block again, once. If it still prints this result, the line is empty or has only this machine's name: correct it. |
 
 4. If any ping fails, check the following:
 
@@ -748,14 +754,16 @@ In converged deployments, the Storage Connections validator will create a tempor
 
 2. Ping the corresponding adapter on each other node
 
-   Use `ping` to verify that the Storage Adapters can reach each other. Run this block in the same PowerShell session as step 1, so that it reuses `$storageAdapters`. For each storage adapter, it reads this node's address and the address of the adapter with the same name on each other machine (over PowerShell remoting), and pings it from this node's address. Like the check, it uses an adapter's APIPA (169.254.x.x) address when the adapter has one, and its other IPv4 address otherwise. It takes the other machines from the newest deployment answer file in `C:\MASLogs`, or from the cluster if there is one. It only reads and pings, and changes nothing.
+   Use `ping` to verify that the Storage Adapters can reach each other. Run this block in the same PowerShell session as step 1, so that it reuses `$storageAdapters`. For each storage adapter, it reads this node's address and the address of the adapter with the same name on each other machine (over PowerShell remoting), and pings it from this node's address. Like the check, it uses an adapter's APIPA (169.254.x.x) address when the adapter has one, and its other IPv4 address otherwise. It tests the machines you name on the `$otherMachines = @()` line. If you leave that line empty, it takes the other machines from the newest deployment answer file in `C:\MASLogs`, or from the cluster if there is one. It only reads and pings, and changes nothing.
 
    ```powershell
    & {
        $adapterNames = @('ethernet 3', 'ethernet 4'); if ($storageAdapters) { $adapterNames = @($storageAdapters) }
        $sameAdapterOnly = $true   # $true: ping only the adapter with the same name on each other machine
-       $otherMachines = @()
-       $newest = Get-ChildItem -Path 'C:\MASLogs' -Filter 'Unattended-*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+       $otherMachines = @()   # names of all the other machines to test; leave empty to read them from the answer file or the cluster
+       $otherMachines = @($otherMachines | Where-Object { $_ -and "$_" -ne $env:COMPUTERNAME } | ForEach-Object { "$_" })
+       $newest = $null
+       if ($otherMachines.Count -eq 0) { $newest = Get-ChildItem -Path 'C:\MASLogs' -Filter 'Unattended-*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 }
        if ($newest) {
            try {
                $answer = Get-Content -Path $newest.FullName -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
@@ -767,7 +775,7 @@ In converged deployments, the Storage Connections validator will create a tempor
            $otherMachines = @(Get-ClusterNode -ErrorAction SilentlyContinue | Where-Object { "$($_.Name)" -ne $env:COMPUTERNAME } | ForEach-Object { "$($_.Name)" })
        }
        if ($otherMachines.Count -eq 0) {
-           'STORAGE_PING_NOT_RUN: no other machine was found in the newest C:\MASLogs\Unattended-*.json answer file or in the cluster.'
+           'STORAGE_PING_NOT_RUN: no other machine was found in the newest C:\MASLogs\Unattended-*.json answer file or in the cluster. Put the names of all the other machines on the $otherMachines = @() line at the top of this block, and run it again.'
            return
        }
        $lines = @(); $failed = 0; $tested = 0; $adapterReached = @{}; $machineReached = @{}
@@ -811,7 +819,11 @@ In converged deployments, the Storage Connections validator will create a tempor
    }
    ```
 
-   It prints `STORAGE_PING_ALL_OK` when every adapter got a reply, or `STORAGE_PING_FAILED` and a line for each connection that got no reply or couldn't be tested. If a line says it couldn't read a machine's adapter addresses, PowerShell remoting to that machine failed; that line shows how to test the machine by hand.
+   | Result | What it means | What to do |
+   | --- | --- | --- |
+   | `STORAGE_PING_ALL_OK` | Every adapter on this machine got a reply from the adapter with the same name on each other machine. | Run the block on each other machine too. |
+   | `STORAGE_PING_FAILED` | At least one connection got no reply or couldn't be tested. The lines after it name each one. If a line says it couldn't read a machine's adapter addresses, PowerShell remoting to that machine failed, and the line shows how to test that machine by hand. | Check each adapter that failed and its ToR configuration, as the next paragraph says. |
+   | `STORAGE_PING_NOT_RUN` | The block found no other machine. Before the cluster exists, only the machine the deployment runs from has the answer file. | Put the names of all the other machines on the `$otherMachines = @()` line and run the block again, once. If it still prints this result, the line is empty or has only this machine's name: correct it. |
 
    If one specific ping is failing, double review the flow chart above, focussing on the specific adapter and its TOR configuration.
 
@@ -852,14 +864,16 @@ In converged deployments, the Storage Connections validator will create a tempor
 
 In switchless deployments, you can use ping to verify connectivity between the storage adapters. Reference the [Requirements](#requirements) section for the expected cabling. Depending on which Switchless topology you have deployed, which adapter connects to which other adapter will vary.
 
-Put your storage adapter names on the `$adapterNames` line and run this block on each node. Because the cabling decides which adapter connects to which, it pings every storage adapter on each other machine from each adapter here, using an adapter's APIPA (169.254.x.x) address when it has one, as the check does; the lines it prints show which pairs reply. It takes the other machines from the newest deployment answer file in `C:\MASLogs`, or from the cluster if there is one, and changes nothing.
+Put your storage adapter names on the `$adapterNames` line and run this block on each node. Because the cabling decides which adapter connects to which, it pings every storage adapter on each other machine from each adapter here, using an adapter's APIPA (169.254.x.x) address when it has one, as the check does; the lines it prints show which pairs reply. It tests the machines you name on the `$otherMachines = @()` line. If you leave the line empty, it takes the other machines from the newest deployment answer file in `C:\MASLogs`, or from the cluster if there is one. It changes nothing.
 
    ```powershell
    & {
        $adapterNames = @('ethernet 3', 'ethernet 4') # your storage adapter names
        $sameAdapterOnly = $false   # $true: ping only the adapter with the same name on each other machine
-       $otherMachines = @()
-       $newest = Get-ChildItem -Path 'C:\MASLogs' -Filter 'Unattended-*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+       $otherMachines = @()   # names of all the other machines to test; leave empty to read them from the answer file or the cluster
+       $otherMachines = @($otherMachines | Where-Object { $_ -and "$_" -ne $env:COMPUTERNAME } | ForEach-Object { "$_" })
+       $newest = $null
+       if ($otherMachines.Count -eq 0) { $newest = Get-ChildItem -Path 'C:\MASLogs' -Filter 'Unattended-*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 }
        if ($newest) {
            try {
                $answer = Get-Content -Path $newest.FullName -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
@@ -871,7 +885,7 @@ Put your storage adapter names on the `$adapterNames` line and run this block on
            $otherMachines = @(Get-ClusterNode -ErrorAction SilentlyContinue | Where-Object { "$($_.Name)" -ne $env:COMPUTERNAME } | ForEach-Object { "$($_.Name)" })
        }
        if ($otherMachines.Count -eq 0) {
-           'STORAGE_PING_NOT_RUN: no other machine was found in the newest C:\MASLogs\Unattended-*.json answer file or in the cluster.'
+           'STORAGE_PING_NOT_RUN: no other machine was found in the newest C:\MASLogs\Unattended-*.json answer file or in the cluster. Put the names of all the other machines on the $otherMachines = @() line at the top of this block, and run it again.'
            return
        }
        $lines = @(); $failed = 0; $tested = 0; $adapterReached = @{}; $machineReached = @{}
@@ -915,4 +929,10 @@ Put your storage adapter names on the `$adapterNames` line and run this block on
    }
    ```
 
-   It prints `STORAGE_PING_ALL_OK` when every adapter here got a reply from an adapter on another machine and every other machine replied to at least one adapter here, or `STORAGE_PING_FAILED` with what didn't reply. Pairs that aren't cabled to each other show `no reply`; that's expected. If a line says it couldn't read a machine's adapter addresses, PowerShell remoting to that machine failed; that line shows how to test the machine by hand.
+   Pairs that aren't cabled to each other show `no reply`; that's expected. Name all the other machines on the `$otherMachines = @()` line or none: if you leave a machine off the list, the adapter cabled to it fails.
+
+   | Result | What it means | What to do |
+   | --- | --- | --- |
+   | `STORAGE_PING_ALL_OK` | Every adapter on this machine got a reply from an adapter on another machine, and every other machine replied to at least one adapter on this machine. | Run the block on each other machine too, so that every cable is tested. |
+   | `STORAGE_PING_FAILED` | An adapter on this machine reached no other machine, or another machine wasn't reached by any adapter here. The lines after it name each one. If a line says it couldn't read a machine's adapter addresses, PowerShell remoting to that machine failed, and the line shows how to test that machine by hand. | Check the cable on each adapter the lines name, against the expected cabling in [Requirements](#requirements). |
+   | `STORAGE_PING_NOT_RUN` | The block found no other machine. Before the cluster exists, only the machine the deployment runs from has the answer file. | Put the names of all the other machines on the `$otherMachines = @()` line and run the block again, once. If it still prints this result, the line is empty or has only this machine's name: correct it. |
