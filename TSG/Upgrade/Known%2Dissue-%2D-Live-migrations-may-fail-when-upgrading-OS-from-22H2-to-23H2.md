@@ -87,7 +87,7 @@ Run this block on the machine. It creates the `Parameters` key only if it doesn'
 
 ## Step 2: Apply the fix by restarting the machine without interrupting its virtual machines
 
-Restart one machine at a time, after its virtual machines have moved to other machines. Because live migrations may already be failing, moving them can fail: the block below restarts a machine only when no virtual machine still runs on it.
+Restart one machine at a time, after its virtual machines have moved to other machines. Because live migrations may already be failing, moving them can fail: the block below restarts a machine only when no virtual machine still runs on it, including virtual machines that aren't clustered roles (a drain moves only clustered roles). If it can't read the machine's virtual machines, it doesn't restart the machine.
 
 > [!WARNING]
 > Restarting a machine that still runs virtual machines stops those virtual machines. If they don't move, don't restart the machine until the workload owners have planned their shutdown.
@@ -108,6 +108,7 @@ Restart one machine at a time, after its virtual machines have moved to other ma
     try {
         Suspend-ClusterNode -Name $machine -Drain -Wait -ErrorAction Stop | Out-Null
         $left = @(Get-ClusterGroup -ErrorAction Stop | Where-Object { "$($_.OwnerNode)" -eq $machine -and "$($_.GroupType)" -eq 'VirtualMachine' -and "$($_.State)" -ne 'Offline' })
+        $left += @(Get-VM -ComputerName $machine -ErrorAction Stop | Where-Object { "$($_.State)" -notin 'Off', 'Saved' } | Where-Object { @($left | ForEach-Object { "$($_.Name)" }) -notcontains "$($_.Name)" })
     }
     catch {
         Write-Output "LM_DRAIN_FAILED: ${machine}: $($_.Exception.Message)"
