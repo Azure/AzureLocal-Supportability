@@ -46,6 +46,21 @@ To confirm it on a machine, run this read-only check on each machine of the clus
 | `CLEAR_CORRUPT_REPORTS_PRESENT` | `Invoke-CauRun` on this machine has the parameter. | If every machine prints it, this isn't the cause of the error. Contact Microsoft Support with the full error text. |
 | `CLEAR_CORRUPT_REPORTS_UNAVAILABLE` | The check couldn't start a new session or find `Invoke-CauRun`. The line says why. | Fix the cause the line names, for example sign in with an administrator account, and run the check again. If it still prints this, contact Microsoft Support. |
 
+## Where this failure appears
+
+These results were read on a machine whose new Windows PowerShell sessions use an `Invoke-CauRun` without `-ClearCorruptReports`, while that was the case. A missing parameter changes nothing on the machine until the update's Cluster-Aware Updating step runs `Invoke-CauRun -ForceRecovery -ClearCorruptReports`, so most surfaces show the problem only as that step's error, described in [Symptoms](#symptoms).
+
+| Surface | Status | Evidence |
+| --- | --- | --- |
+| PowerShell on an Azure Local node | shown | On the affected machine, the check above prints `CLEAR_CORRUPT_REPORTS_ABSENT` and names the module the new session's `Invoke-CauRun` comes from. A check in a window that already loaded the `ClusterAwareUpdating` module can still report the parameter as present, which is why the check starts a new session. |
+| Azure portal | not-evident | Scope checked: a system health check of every machine, run while the parameter was missing (`Invoke-SolutionUpdatePrecheck -SystemHealth`, read with `Get-SolutionUpdateEnvironment -FullHealthCheckDetails`), which is what the **Updates** page shows as the readiness check. None of its results names `ClearCorruptReports` or `Invoke-CauRun`, because the health check doesn't run the recovery that uses the parameter. |
+| Windows event logs | not-evident | Scope checked: on the affected machine, every event written while the parameter was missing in the Environment Checker, Azure Stack, health, update, deployment, failover clustering, Application, System, and PowerShell logs. None names `ClearCorruptReports`, because a missing parameter writes no event until a command uses it. |
+| Cluster logs using Get-ClusterLog | not-evident | Scope checked: `Get-ClusterLog -TimeSpan` for every machine, over the minutes the parameter was missing. No line names `ClearCorruptReports`, because the PowerShell module isn't a cluster resource. |
+| Windows Failover Cluster Manager | not-evident | Scope checked: the state of every machine, role, and resource while the parameter was missing, compared with just before. Nothing changed state and no failover clustering warning or error named it, because the module isn't part of any role. |
+| Windows Admin Center (standalone host) | not-evident | Scope checked: the data that Windows Admin Center's own tools receive from the affected machine while the parameter was missing: the **Events** tool (Application, System, and AzStackHciEnvironmentChecker logs), the cluster **Updates** tool, and the cluster dashboard **Alerts**. None names `ClearCorruptReports`, because they read event logs, update records, and health faults, and a missing parameter appears in none of them. This comes from the data Windows Admin Center's own tool scripts return on a node, not from a view of the rendered page. |
+| Windows Admin Center in the Azure portal | absent | Not characterized. |
+| Component / tool log files (on disk) | not-evident | Scope checked: on the affected machine, files written while the parameter was missing under every profile's `.AzStackHci` folder, `C:\CloudDeployment\Logs`, `C:\MASLogs`, and the infrastructure share's `Updates\HealthCheck` folder. None names `ClearCorruptReports`, because nothing writes about the parameter until the update's Cluster-Aware Updating step fails, as shown in [Symptoms](#symptoms). |
+
 # Cause
 In ECE CAU action plan, the CauPreHealthCheck and EvalCauRetryApplicability interfaces check if currently there is any state that needs to be cleared. We do this by running `Get-CauRun` cmdlet, and if it returns RunFailed then action plan will try to run the ForceRecovery. We have recently shipped an improvement in this step which utilizes a newly added parameter, ClearCorruptReports for additional cleanup.
 
