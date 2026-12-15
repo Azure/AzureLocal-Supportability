@@ -639,6 +639,7 @@ In converged deployments, the Storage Connections validator will create a tempor
        $lines = @(); $failed = 0; $tested = 0; $adapterReached = @{}; $machineReached = @{}
        foreach ($name in $adapterNames) {
            $localIps = @(Get-NetIPAddress -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $_.IPAddress })
+           $linkLocal = @($localIps | Where-Object { $_ -like '169.254.*' }); if ($linkLocal.Count -gt 0) { $localIps = $linkLocal }
            if ($localIps.Count -eq 0) { $lines += "  $name on $env:COMPUTERNAME has no IPv4 address; not tested."; $failed++; continue }
            foreach ($machine in $otherMachines) {
                try {
@@ -646,7 +647,9 @@ In converged deployments, the Storage Connections validator will create a tempor
                        param($Name, $SameOnly, $Names)
                        $aliases = if ($SameOnly) { @($Name) } else { @($Names) }
                        foreach ($alias in $aliases) {
-                           Get-NetIPAddress -InterfaceAlias $alias -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { '{0}|{1}' -f $alias, $_.IPAddress }
+                           $ips = @(Get-NetIPAddress -InterfaceAlias $alias -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $_.IPAddress })
+                           $linkLocal = @($ips | Where-Object { $_ -like '169.254.*' }); if ($linkLocal.Count -gt 0) { $ips = $linkLocal }
+                           foreach ($ip in $ips) { '{0}|{1}' -f $alias, $ip }
                        }
                    })
                }
@@ -745,7 +748,7 @@ In converged deployments, the Storage Connections validator will create a tempor
 
 2. Ping the corresponding adapter on each other node
 
-   Use `ping` to verify that the Storage Adapters can reach each other. Run this block in the same PowerShell session as step 1, so that it reuses `$storageAdapters`. For each storage adapter, it reads this node's address and the address of the adapter with the same name on each other machine (over PowerShell remoting), and pings it from this node's address. It takes the other machines from the newest deployment answer file in `C:\MASLogs`, or from the cluster if there is one. It only reads and pings, and changes nothing.
+   Use `ping` to verify that the Storage Adapters can reach each other. Run this block in the same PowerShell session as step 1, so that it reuses `$storageAdapters`. For each storage adapter, it reads this node's address and the address of the adapter with the same name on each other machine (over PowerShell remoting), and pings it from this node's address. Like the check, it uses an adapter's APIPA (169.254.x.x) address when the adapter has one, and its other IPv4 address otherwise. It takes the other machines from the newest deployment answer file in `C:\MASLogs`, or from the cluster if there is one. It only reads and pings, and changes nothing.
 
    ```powershell
    & {
@@ -770,6 +773,7 @@ In converged deployments, the Storage Connections validator will create a tempor
        $lines = @(); $failed = 0; $tested = 0; $adapterReached = @{}; $machineReached = @{}
        foreach ($name in $adapterNames) {
            $localIps = @(Get-NetIPAddress -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $_.IPAddress })
+           $linkLocal = @($localIps | Where-Object { $_ -like '169.254.*' }); if ($linkLocal.Count -gt 0) { $localIps = $linkLocal }
            if ($localIps.Count -eq 0) { $lines += "  $name on $env:COMPUTERNAME has no IPv4 address; not tested."; $failed++; continue }
            foreach ($machine in $otherMachines) {
                try {
@@ -777,7 +781,9 @@ In converged deployments, the Storage Connections validator will create a tempor
                        param($Name, $SameOnly, $Names)
                        $aliases = if ($SameOnly) { @($Name) } else { @($Names) }
                        foreach ($alias in $aliases) {
-                           Get-NetIPAddress -InterfaceAlias $alias -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { '{0}|{1}' -f $alias, $_.IPAddress }
+                           $ips = @(Get-NetIPAddress -InterfaceAlias $alias -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $_.IPAddress })
+                           $linkLocal = @($ips | Where-Object { $_ -like '169.254.*' }); if ($linkLocal.Count -gt 0) { $ips = $linkLocal }
+                           foreach ($ip in $ips) { '{0}|{1}' -f $alias, $ip }
                        }
                    })
                }
@@ -846,7 +852,7 @@ In converged deployments, the Storage Connections validator will create a tempor
 
 In switchless deployments, you can use ping to verify connectivity between the storage adapters. Reference the [Requirements](#requirements) section for the expected cabling. Depending on which Switchless topology you have deployed, which adapter connects to which other adapter will vary.
 
-Put your storage adapter names on the `$adapterNames` line and run this block on each node. Because the cabling decides which adapter connects to which, it pings every storage adapter on each other machine from each adapter here; the lines it prints show which pairs reply. It takes the other machines from the newest deployment answer file in `C:\MASLogs`, or from the cluster if there is one, and changes nothing.
+Put your storage adapter names on the `$adapterNames` line and run this block on each node. Because the cabling decides which adapter connects to which, it pings every storage adapter on each other machine from each adapter here, using an adapter's APIPA (169.254.x.x) address when it has one, as the check does; the lines it prints show which pairs reply. It takes the other machines from the newest deployment answer file in `C:\MASLogs`, or from the cluster if there is one, and changes nothing.
 
    ```powershell
    & {
@@ -871,6 +877,7 @@ Put your storage adapter names on the `$adapterNames` line and run this block on
        $lines = @(); $failed = 0; $tested = 0; $adapterReached = @{}; $machineReached = @{}
        foreach ($name in $adapterNames) {
            $localIps = @(Get-NetIPAddress -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $_.IPAddress })
+           $linkLocal = @($localIps | Where-Object { $_ -like '169.254.*' }); if ($linkLocal.Count -gt 0) { $localIps = $linkLocal }
            if ($localIps.Count -eq 0) { $lines += "  $name on $env:COMPUTERNAME has no IPv4 address; not tested."; $failed++; continue }
            foreach ($machine in $otherMachines) {
                try {
@@ -878,7 +885,9 @@ Put your storage adapter names on the `$adapterNames` line and run this block on
                        param($Name, $SameOnly, $Names)
                        $aliases = if ($SameOnly) { @($Name) } else { @($Names) }
                        foreach ($alias in $aliases) {
-                           Get-NetIPAddress -InterfaceAlias $alias -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { '{0}|{1}' -f $alias, $_.IPAddress }
+                           $ips = @(Get-NetIPAddress -InterfaceAlias $alias -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $_.IPAddress })
+                           $linkLocal = @($ips | Where-Object { $_ -like '169.254.*' }); if ($linkLocal.Count -gt 0) { $ips = $linkLocal }
+                           foreach ($ip in $ips) { '{0}|{1}' -f $alias, $ip }
                        }
                    })
                }

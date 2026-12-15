@@ -70,7 +70,7 @@ The fix has three parts: copy the CloudCommon folder from a machine that has it 
 
 ## Step 1: Copy the CloudCommon folder from the seed node
 
-Run this block once, on a machine where [Issue Validation](#issue-validation) printed `CLOUDCOMMON_PRESENT`, usually the seed node. It opens a PowerShell remoting session to each other machine in the cluster that is Up. On each machine whose CloudCommon folder is missing or has no module file, it copies `C:\Program Files\WindowsPowerShell\Modules\CloudCommon` to a temporary folder under `C:\ProgramData` first, checks that every file arrived with the same size, and only then moves it into place, so a copy that fails partway never looks like a module. A folder that exists without a module file is renamed aside, not deleted. It doesn't change a machine whose folder already has a module file, and it removes the sessions when it's done.
+Run this block once, on a machine where [Issue Validation](#issue-validation) printed `CLOUDCOMMON_PRESENT`, usually the seed node. It opens a PowerShell remoting session to each other machine in the cluster that is Up or Paused. A machine in any other state, such as Down, can't be reached, so the block names it and counts it as not done. On each machine whose CloudCommon folder is missing or has no module file, it copies `C:\Program Files\WindowsPowerShell\Modules\CloudCommon` to a temporary folder under `C:\ProgramData` first, checks that every file arrived with the same size, and only then moves it into place, so a copy that fails partway never looks like a module. A folder that exists without a module file is renamed aside, not deleted. It doesn't change a machine whose folder already has a module file, and it removes the sessions when it's done.
 
 **Changes:** creates `C:\Program Files\WindowsPowerShell\Modules\CloudCommon` on each machine where it's missing or has no module file, as a copy of the folder on this machine, and renames a folder without a module file to `CloudCommon.incomplete-<date and time>` under `C:\ProgramData`. Machines whose folder has a module file, and running workloads, aren't affected. To undo the copy on a machine, remove that folder from it; the upgrade then fails again at this step.
 
@@ -84,13 +84,18 @@ Run this block once, on a machine where [Issue Validation](#issue-validation) pr
     }
     $expected = @($sourceFiles | ForEach-Object { '{0}|{1}' -f $_.FullName.Substring($path.Length), $_.Length } | Sort-Object)
     try {
-        $nodes = @(Get-ClusterNode -ErrorAction Stop | Where-Object { "$($_.State)" -eq 'Up' -and "$($_.Name)" -ne $env:COMPUTERNAME } | ForEach-Object { "$($_.Name)" })
+        $others = @(Get-ClusterNode -ErrorAction Stop | Where-Object { "$($_.Name)" -ne $env:COMPUTERNAME })
     }
     catch {
         Write-Output "CLOUDCOMMON_COPY_NOT_RUN: couldn't read the cluster machines: $($_.Exception.Message)"
         return
     }
+    $nodes = @($others | Where-Object { "$($_.State)" -in 'Up', 'Paused' } | ForEach-Object { "$($_.Name)" })
     $failed = 0
+    foreach ($skipped in @($others | Where-Object { "$($_.State)" -notin 'Up', 'Paused' })) {
+        $failed++
+        Write-Output "CLOUDCOMMON_COPY_FAILED: $($skipped.Name): the machine is $($skipped.State), so it wasn't reached."
+    }
     $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss', [Globalization.CultureInfo]::InvariantCulture)
     foreach ($node in $nodes) {
         $session = $null
@@ -146,7 +151,7 @@ Run this block once, on a machine where [Issue Validation](#issue-validation) pr
 | Result | What to do |
 | --- | --- |
 | `CLOUDCOMMON_COPY_DONE` | Go to Step 2. |
-| `CLOUDCOMMON_COPY_INCOMPLETE` | Fix the cause each `CLOUDCOMMON_COPY_FAILED` line names, for example PowerShell remoting to that machine, and run the block again. It skips machines that already have the module. If it fails again, contact Microsoft Support. |
+| `CLOUDCOMMON_COPY_INCOMPLETE` | Fix the cause each `CLOUDCOMMON_COPY_FAILED` line names, for example PowerShell remoting to that machine, or a machine that is Down, and run the block again. It skips machines that already have the module. If it fails again, contact Microsoft Support. |
 | `CLOUDCOMMON_COPY_NOT_RUN` | Run the block on the machine the line describes, or fix the cause it names. |
 
 ## Step 2: Unblock the CloudCommon files
