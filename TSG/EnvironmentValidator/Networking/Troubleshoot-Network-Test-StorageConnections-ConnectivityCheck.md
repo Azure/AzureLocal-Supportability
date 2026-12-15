@@ -636,7 +636,7 @@ In converged deployments, the Storage Connections validator will create a tempor
            'STORAGE_PING_NOT_RUN: no other machine was found in the newest C:\MASLogs\Unattended-*.json answer file or in the cluster.'
            return
        }
-       $lines = @(); $failed = 0; $tested = 0
+       $lines = @(); $failed = 0; $tested = 0; $adapterReached = @{}; $machineReached = @{}
        foreach ($name in $adapterNames) {
            $localIps = @(Get-NetIPAddress -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $_.IPAddress })
            if ($localIps.Count -eq 0) { $lines += "  $name on $env:COMPUTERNAME has no IPv4 address; not tested."; $failed++; continue }
@@ -657,13 +657,18 @@ In converged deployments, the Storage Connections validator will create a tempor
                    $remoteAlias, $remoteIp = "$entry" -split '\|', 2
                    $reply = @(ping.exe $remoteIp -S $localIps[0] -n 4 | Where-Object { $_ -match 'TTL=' }).Count -gt 0
                    $tested++
-                   if ($reply) { $reached = $true }
+                   if ($reply) { $reached = $true; $adapterReached[$name] = $true; $machineReached[$machine] = $true }
                    $lines += '  {0} {1}[{2}] to {3}/{4}[{5}]: {6}' -f $env:COMPUTERNAME, $name, $localIps[0], $machine, $remoteAlias, $remoteIp, $(if ($reply) { 'reply' } else { 'no reply' })
                }
-               if (-not $reached) { $failed++ }
+               if (-not $reached -and $sameAdapterOnly) { $failed++ }
            }
        }
-       if ($failed -eq 0) { "STORAGE_PING_ALL_OK: every adapter in the list reached its adapter on every other machine ($tested pings)." }
+       if (-not $sameAdapterOnly) {
+           # Each adapter is cabled to one machine, so each adapter must reach some machine, and each machine must be reached.
+           foreach ($name in $adapterNames) { if (-not $adapterReached[$name]) { $failed++; $lines += "  $name on $env:COMPUTERNAME reached no adapter on another machine." } }
+           foreach ($machine in $otherMachines) { if (-not $machineReached[$machine]) { $failed++; $lines += "  No adapter on $env:COMPUTERNAME reached $machine." } }
+       }
+       if ($failed -eq 0) { "STORAGE_PING_ALL_OK: every adapter connection the check needs got a reply ($tested pings)." }
        else { "STORAGE_PING_FAILED: $failed adapter connection(s) got no reply or couldn't be tested. The lines below show which." }
        $lines
    }
@@ -762,7 +767,7 @@ In converged deployments, the Storage Connections validator will create a tempor
            'STORAGE_PING_NOT_RUN: no other machine was found in the newest C:\MASLogs\Unattended-*.json answer file or in the cluster.'
            return
        }
-       $lines = @(); $failed = 0; $tested = 0
+       $lines = @(); $failed = 0; $tested = 0; $adapterReached = @{}; $machineReached = @{}
        foreach ($name in $adapterNames) {
            $localIps = @(Get-NetIPAddress -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $_.IPAddress })
            if ($localIps.Count -eq 0) { $lines += "  $name on $env:COMPUTERNAME has no IPv4 address; not tested."; $failed++; continue }
@@ -783,13 +788,18 @@ In converged deployments, the Storage Connections validator will create a tempor
                    $remoteAlias, $remoteIp = "$entry" -split '\|', 2
                    $reply = @(ping.exe $remoteIp -S $localIps[0] -n 4 | Where-Object { $_ -match 'TTL=' }).Count -gt 0
                    $tested++
-                   if ($reply) { $reached = $true }
+                   if ($reply) { $reached = $true; $adapterReached[$name] = $true; $machineReached[$machine] = $true }
                    $lines += '  {0} {1}[{2}] to {3}/{4}[{5}]: {6}' -f $env:COMPUTERNAME, $name, $localIps[0], $machine, $remoteAlias, $remoteIp, $(if ($reply) { 'reply' } else { 'no reply' })
                }
-               if (-not $reached) { $failed++ }
+               if (-not $reached -and $sameAdapterOnly) { $failed++ }
            }
        }
-       if ($failed -eq 0) { "STORAGE_PING_ALL_OK: every adapter in the list reached its adapter on every other machine ($tested pings)." }
+       if (-not $sameAdapterOnly) {
+           # Each adapter is cabled to one machine, so each adapter must reach some machine, and each machine must be reached.
+           foreach ($name in $adapterNames) { if (-not $adapterReached[$name]) { $failed++; $lines += "  $name on $env:COMPUTERNAME reached no adapter on another machine." } }
+           foreach ($machine in $otherMachines) { if (-not $machineReached[$machine]) { $failed++; $lines += "  No adapter on $env:COMPUTERNAME reached $machine." } }
+       }
+       if ($failed -eq 0) { "STORAGE_PING_ALL_OK: every adapter connection the check needs got a reply ($tested pings)." }
        else { "STORAGE_PING_FAILED: $failed adapter connection(s) got no reply or couldn't be tested. The lines below show which." }
        $lines
    }
@@ -858,7 +868,7 @@ Put your storage adapter names on the `$adapterNames` line and run this block on
            'STORAGE_PING_NOT_RUN: no other machine was found in the newest C:\MASLogs\Unattended-*.json answer file or in the cluster.'
            return
        }
-       $lines = @(); $failed = 0; $tested = 0
+       $lines = @(); $failed = 0; $tested = 0; $adapterReached = @{}; $machineReached = @{}
        foreach ($name in $adapterNames) {
            $localIps = @(Get-NetIPAddress -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $_.IPAddress })
            if ($localIps.Count -eq 0) { $lines += "  $name on $env:COMPUTERNAME has no IPv4 address; not tested."; $failed++; continue }
@@ -879,16 +889,21 @@ Put your storage adapter names on the `$adapterNames` line and run this block on
                    $remoteAlias, $remoteIp = "$entry" -split '\|', 2
                    $reply = @(ping.exe $remoteIp -S $localIps[0] -n 4 | Where-Object { $_ -match 'TTL=' }).Count -gt 0
                    $tested++
-                   if ($reply) { $reached = $true }
+                   if ($reply) { $reached = $true; $adapterReached[$name] = $true; $machineReached[$machine] = $true }
                    $lines += '  {0} {1}[{2}] to {3}/{4}[{5}]: {6}' -f $env:COMPUTERNAME, $name, $localIps[0], $machine, $remoteAlias, $remoteIp, $(if ($reply) { 'reply' } else { 'no reply' })
                }
-               if (-not $reached) { $failed++ }
+               if (-not $reached -and $sameAdapterOnly) { $failed++ }
            }
        }
-       if ($failed -eq 0) { "STORAGE_PING_ALL_OK: every adapter in the list reached its adapter on every other machine ($tested pings)." }
+       if (-not $sameAdapterOnly) {
+           # Each adapter is cabled to one machine, so each adapter must reach some machine, and each machine must be reached.
+           foreach ($name in $adapterNames) { if (-not $adapterReached[$name]) { $failed++; $lines += "  $name on $env:COMPUTERNAME reached no adapter on another machine." } }
+           foreach ($machine in $otherMachines) { if (-not $machineReached[$machine]) { $failed++; $lines += "  No adapter on $env:COMPUTERNAME reached $machine." } }
+       }
+       if ($failed -eq 0) { "STORAGE_PING_ALL_OK: every adapter connection the check needs got a reply ($tested pings)." }
        else { "STORAGE_PING_FAILED: $failed adapter connection(s) got no reply or couldn't be tested. The lines below show which." }
        $lines
    }
    ```
 
-   It prints `STORAGE_PING_ALL_OK` when every adapter here reached at least one adapter on every other machine, or `STORAGE_PING_FAILED` with the pairs that didn't reply.
+   It prints `STORAGE_PING_ALL_OK` when every adapter here got a reply from an adapter on another machine and every other machine replied to at least one adapter here, or `STORAGE_PING_FAILED` with what didn't reply. Pairs that aren't cabled to each other show `no reply`; that's expected.
