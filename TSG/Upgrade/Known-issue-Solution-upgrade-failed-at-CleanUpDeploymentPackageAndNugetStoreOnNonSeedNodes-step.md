@@ -70,7 +70,7 @@ The fix has three parts: copy the CloudCommon folder from a machine that has it 
 
 ## Step 1: Copy the CloudCommon folder from the seed node
 
-Run this block once, on a machine where [Issue Validation](#issue-validation) printed `CLOUDCOMMON_PRESENT`, usually the seed node. It opens a PowerShell remoting session to each other machine in the cluster that is Up or Paused. A machine in any other state, such as Down, can't be reached, so the block names it and counts it as not done. On each machine whose CloudCommon folder is missing or has no module file, it copies `C:\Program Files\WindowsPowerShell\Modules\CloudCommon` to a temporary folder under `C:\ProgramData` first, checks that every file arrived with the same size, and only then moves it into place, so a copy that fails partway never looks like a module. A folder that exists without a module file is renamed aside, not deleted. It doesn't change a machine whose folder already has a module file, and it removes the sessions when it's done.
+Run this block once, on a machine where [Issue Validation](#issue-validation) printed `CLOUDCOMMON_PRESENT`, usually the seed node. It opens a PowerShell remoting session to each other machine in the cluster that is Up or Paused. A machine in any other state, such as Down, can't be reached, so the block names it and counts it as not done. On each machine whose CloudCommon folder is missing or has no module file, it copies `C:\Program Files\WindowsPowerShell\Modules\CloudCommon` to a temporary folder in `C:\Program Files\WindowsPowerShell` first, where only administrators can change files, so the module keeps those permissions when it's moved into place. It checks that every file arrived with the same size, and only then moves it into place, so a copy that fails partway never looks like a module. A folder that exists without a module file is renamed aside, not deleted. It doesn't change a machine whose folder already has a module file, and it removes the sessions when it's done.
 
 **Changes:** creates `C:\Program Files\WindowsPowerShell\Modules\CloudCommon` on each machine where it's missing or has no module file, as a copy of the folder on this machine, and renames a folder without a module file to `CloudCommon.incomplete-<date and time>` under `C:\ProgramData`. Machines whose folder has a module file, and running workloads, aren't affected. To undo the copy on a machine, remove that folder from it; the upgrade then fails again at this step.
 
@@ -109,7 +109,7 @@ Run this block once, on a machine where [Issue Validation](#issue-validation) pr
                     Dest      = $dest
                     Exists    = Test-Path -LiteralPath $dest
                     HasModule = $hasModule
-                    Staging   = Join-Path $env:ProgramData "CloudCommon-copy-$Stamp"
+                    Staging   = Join-Path $env:ProgramFiles "WindowsPowerShell\CloudCommon-copy-$Stamp"
                     Aside     = Join-Path $env:ProgramData "CloudCommon.incomplete-$Stamp"
                 }
             }
