@@ -108,7 +108,8 @@ Restart one machine at a time, after its virtual machines have moved to other ma
     try {
         Suspend-ClusterNode -Name $machine -Drain -Wait -ErrorAction Stop | Out-Null
         $left = @(Get-ClusterGroup -ErrorAction Stop | Where-Object { "$($_.OwnerNode)" -eq $machine -and "$($_.GroupType)" -eq 'VirtualMachine' -and "$($_.State)" -ne 'Offline' })
-        $left += @(Get-VM -ComputerName $machine -ErrorAction Stop | Where-Object { "$($_.State)" -notin 'Off', 'Saved' } | Where-Object { @($left | ForEach-Object { "$($_.Name)" }) -notcontains "$($_.Name)" })
+        $running = @(Invoke-Command -ComputerName $machine -ErrorAction Stop -ScriptBlock { @(Get-VM -ErrorAction Stop | Where-Object { "$($_.State)" -notin 'Off', 'Saved' } | ForEach-Object { "$($_.Name)" }) })
+        $left += @($running | Where-Object { @($left | ForEach-Object { "$($_.Name)" }) -notcontains "$_" } | ForEach-Object { [pscustomobject]@{ Name = "$_" } })
     }
     catch {
         Write-Output "LM_DRAIN_FAILED: ${machine}: $($_.Exception.Message)"
