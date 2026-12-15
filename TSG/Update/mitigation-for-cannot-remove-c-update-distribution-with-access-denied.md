@@ -327,7 +327,7 @@ Do this step only on a machine where Step 1 printed `CAU_UPDATEDISTRIBUTION_LOCK
 
 Do this step on each machine where Step 1 printed `CAU_UPDATEDISTRIBUTION_LOCK_NONE` or `CAU_UPDATEDISTRIBUTION_CHECK_UNAVAILABLE`, or where Step 2 is done.
 
-**Changes:** Deletes the `UpdateDistribution` folder on the system drive of this machine and everything in it, but only while no solution update is downloading, preparing, health checking, or installing and `Get-CauRun` reports `RunNotInProgress` or `RunFailed`; otherwise it deletes nothing. The **CauPreRequisites** step deletes this folder itself whenever it exists, so this is the same change the update makes. It doesn't change any other folder, service, or cluster setting. If the delete fails partway, the files it already removed stay removed.
+**Changes:** Deletes the `UpdateDistribution` folder on the system drive of this machine and everything in it, but only while no solution update is downloading, preparing, health checking, installing, or scheduled to install, no update schedule is pending or starting, and `Get-CauRun` reports `RunNotInProgress` or `RunFailed`; otherwise it deletes nothing. The **CauPreRequisites** step deletes this folder itself whenever it exists, so this is the same change the update makes. It doesn't change any other folder, service, or cluster setting. If the delete fails partway, the files it already removed stay removed.
 
 ```powershell
 & {
@@ -342,7 +342,11 @@ Do this step on each machine where Step 1 printed `CAU_UPDATEDISTRIBUTION_LOCK_N
     }
     # Don't delete files that a running update may be using.
     try {
-        $active = @(Get-SolutionUpdate -ErrorAction Stop | Where-Object { "$($_.State)" -in 'Downloading', 'Preparing', 'HealthChecking', 'Installing' })
+        $active = @(Get-SolutionUpdate -ErrorAction Stop | Where-Object { "$($_.State)" -in 'Downloading', 'Preparing', 'HealthChecking', 'Installing', 'ScheduledToInstall' })
+        $schedules = @()
+        if (Get-Command Get-SolutionUpdateSchedule -ErrorAction SilentlyContinue) {
+            $schedules = @(Get-SolutionUpdateSchedule -ErrorAction Stop | Where-Object { "$($_.State)" -in 'Pending', 'NotReady', 'Triggering' })
+        }
         $cauRun = @(Get-CauRun -ErrorAction Stop)
     }
     catch {
@@ -350,8 +354,8 @@ Do this step on each machine where Step 1 printed `CAU_UPDATEDISTRIBUTION_LOCK_N
         return
     }
     $cauState = if ($cauRun.Count -gt 0) { "$($cauRun[0])" } else { 'nothing' }
-    if ($active.Count -gt 0 -or @('RunNotInProgress', 'RunFailed') -notcontains $cauState) {
-        Write-Output ('CAU_UPDATEDISTRIBUTION_REMOVE_NOT_RUN: an update may be running ({0} solution update(s) in progress; Get-CauRun reports {1}), so nothing was deleted.' -f $active.Count, $cauState)
+    if ($active.Count -gt 0 -or $schedules.Count -gt 0 -or @('RunNotInProgress', 'RunFailed') -notcontains $cauState) {
+        Write-Output ('CAU_UPDATEDISTRIBUTION_REMOVE_NOT_RUN: an update may be running or about to start ({0} solution update(s) in progress or scheduled; {1} update schedule(s) pending or starting; Get-CauRun reports {2}), so nothing was deleted.' -f $active.Count, $schedules.Count, $cauState)
         return
     }
     try {
@@ -367,7 +371,7 @@ Do this step on each machine where Step 1 printed `CAU_UPDATEDISTRIBUTION_LOCK_N
 | Result | What to do |
 | --- | --- |
 | `CAU_UPDATEDISTRIBUTION_REMOVED` or `CAU_UPDATEDISTRIBUTION_ALREADY_ABSENT` | Go to [Step 4](#step-4-verify-that-the-folder-is-gone-on-every-machine). |
-| `CAU_UPDATEDISTRIBUTION_REMOVE_NOT_RUN` | Nothing was deleted. If the line says the state couldn't be read, go to [Escalation](#escalation). Otherwise an update is running: don't retry or start one, wait until `Get-SolutionUpdate` shows it as failed or finished, then run this step again once. If it prints this result again, go to [Escalation](#escalation). |
+| `CAU_UPDATEDISTRIBUTION_REMOVE_NOT_RUN` | Nothing was deleted. If the line says the state couldn't be read, go to [Escalation](#escalation). Otherwise an update is running or about to start: don't retry or start one. If an update is running, wait until `Get-SolutionUpdate` shows it as failed or finished. If an update or an update schedule is waiting to start, wait until it has run, or ask the person who scheduled it to cancel or move it. Then run this step again once. If it prints this result again, go to [Escalation](#escalation). |
 | `CAU_UPDATEDISTRIBUTION_REMOVE_FAILED` | Run [Step 1](#step-1-find-the-processes-that-hold-files-in-the-updatedistribution-folder) again on this machine, once. If it prints `CAU_UPDATEDISTRIBUTION_LOCK_CONFIRMED`, go to [Step 2](#step-2-release-the-files). If it prints anything else, the cause is likely one Step 1 can't see: a file mapped into memory, a file already marked for deletion, the file's permissions, or a process whose current folder is inside `UpdateDistribution` (for example, a Command Prompt window after `cd C:\UpdateDistribution`). Go to [Escalation](#escalation). |
 
 ### Step 4: Verify that the folder is gone on every machine
