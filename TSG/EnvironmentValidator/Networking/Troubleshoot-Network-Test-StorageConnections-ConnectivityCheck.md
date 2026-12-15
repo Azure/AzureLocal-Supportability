@@ -434,7 +434,7 @@ The simplest way to validate any configuration changes is to run the storage con
 | --- | --- | --- |
 | 10.2505 to 10.2510 | `Invoke-AzStackHciNetworkValidation`, the network validator, which runs this check with its other network tests | `-DeployAnswerFile`, `-PSSession`, and `-ProxyEnabled` |
 | 10.2601 | `Invoke-AzureLocalNetworkStorageConnectionValidation` | `-DeployAnswerFile` and `-PSSession` |
-| 10.2605 to 10.2610 | `Invoke-AzStackHciNetworkStorageConnectionValidation` | `-DeployAnswerFile` and `-PSSession` |
+| 10.2605 and later | `Invoke-AzStackHciNetworkStorageConnectionValidation` | `-DeployAnswerFile` and `-PSSession` |
 
 `-DeployAnswerFile` is the deployment answer file, `-PSSession` is a PowerShell session to every machine in the deployment, and `-ProxyEnabled` says whether the deployment uses a proxy. All three commands also take `-PassThru`, which returns the results instead of printing them. The 10.2601 and later commands test storage connections only when they get sessions to at least two machines. For other versions, and for the network validator's other parameters, see the `Network` tab on [Evaluate the deployment readiness of your environment for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/manage/use-environment-checker).
 
@@ -477,11 +477,11 @@ Run this block on one machine in the deployment; it connects to every machine it
     elseif ($version.Major -eq 10 -and $version.Minor -eq 2601) {
         $command = 'Invoke-AzureLocalNetworkStorageConnectionValidation'
     }
-    elseif ($version.Major -eq 10 -and $version.Minor -ge 2605 -and $version.Minor -le 2610) {
+    elseif ($version.Major -eq 10 -and $version.Minor -ge 2605) {
         $command = 'Invoke-AzStackHciNetworkStorageConnectionValidation'
     }
     if (-not $command) {
-        "STORAGE_CHECK_VERSION_NOT_COVERED: AzStackHci.EnvironmentChecker $($version) is installed. This article gives the command for versions 10.2505 to 10.2510, 10.2601, and 10.2605 to 10.2610 only, so the block ran nothing. For this version, see the Network tab of 'Evaluate the deployment readiness of your environment for Azure Local' on Microsoft Learn, or run the deployment validation again."
+        "STORAGE_CHECK_VERSION_NOT_COVERED: AzStackHci.EnvironmentChecker $($version) is installed. This article gives the command for versions 10.2505 to 10.2510, 10.2601, and 10.2605 and later only, so the block ran nothing. For this version, see the Network tab of 'Evaluate the deployment readiness of your environment for Azure Local' on Microsoft Learn, or run the deployment validation again."
         return
     }
 
@@ -514,8 +514,14 @@ Run this block on one machine in the deployment; it connects to every machine it
         "STORAGE_CHECK_NO_MODULE: AzStackHci.EnvironmentChecker $($version) couldn't be loaded. Error: $($_.Exception.Message)"
         return
     }
-    if (-not (Get-Command -Name $command -Module AzStackHci.EnvironmentChecker -ErrorAction SilentlyContinue)) {
+    $commandInfo = Get-Command -Name $command -Module AzStackHci.EnvironmentChecker -ErrorAction SilentlyContinue
+    if (-not $commandInfo) {
         "STORAGE_CHECK_VERSION_NOT_COVERED: AzStackHci.EnvironmentChecker $($version) doesn't have $command, so the block ran nothing. Run the deployment validation again instead."
+        return
+    }
+    $missing = @('DeployAnswerFile', 'PSSession') | Where-Object { -not $commandInfo.Parameters.ContainsKey($_) }
+    if ($missing) {
+        "STORAGE_CHECK_VERSION_NOT_COVERED: in AzStackHci.EnvironmentChecker $($version), $command doesn't take -$($missing -join ' or -'), so the block ran nothing. Run the deployment validation again instead."
         return
     }
 
@@ -575,7 +581,7 @@ The block prints one result line, then each storage connection result with its `
 | `STORAGE_CHECK_FAILED` | At least one storage connection result failed. The `Detail` of each failed result names the adapters that couldn't reach each other. | Follow the [Remediation Steps](#remediation-steps) for those connections, then run the block once more. |
 | `STORAGE_CHECK_NO_RESULT` | The command ran but returned no storage connection result, for example because the storage intent didn't need the test. | Run the deployment validation again; it shows whether the check applies. |
 | `STORAGE_CHECK_NO_MODULE` | The AzStackHci.EnvironmentChecker module isn't installed or couldn't be loaded. | Run the deployment validation again instead. |
-| `STORAGE_CHECK_VERSION_NOT_COVERED` | The installed module version isn't in the table above, so the block didn't pick a command. | See the `Network` tab on [Evaluate the deployment readiness of your environment for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/manage/use-environment-checker), or run the deployment validation again. |
+| `STORAGE_CHECK_VERSION_NOT_COVERED` | The installed module version isn't in the table above, or that version doesn't have the command in the table or doesn't take its parameters. The block ran nothing. | See the `Network` tab on [Evaluate the deployment readiness of your environment for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/manage/use-environment-checker), or run the deployment validation again. |
 | `STORAGE_CHECK_NO_ANSWER_FILE` | The block couldn't find or read the deployment answer file. | Put the full path of the answer file on the `$answerFilePath` line and run the block once more. |
 | `STORAGE_CHECK_NOT_RUN` | The answer file lists fewer than two machines, so the check doesn't apply. | Nothing to test with this check. |
 | `STORAGE_CHECK_SESSION_FAILED` | A PowerShell session to one machine couldn't be opened, so nothing was tested. | Fix the cause in the error. If your account can't open the session, change the `$credential` line to `$credential = Get-Credential` and enter an account that is an administrator on every machine. Then run the block once more. If it prints `STORAGE_CHECK_SESSION_FAILED` again, use [Manual Validation](#manual-validation). |
