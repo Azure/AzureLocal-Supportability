@@ -653,7 +653,7 @@ In converged deployments, the Storage Connections validator will create a tempor
                        }
                    })
                }
-               catch { $lines += "  ${machine}: couldn't read its adapter addresses: $($_.Exception.Message)"; $failed++; continue }
+               catch { $lines += "  ${machine}: couldn't read its adapter addresses over PowerShell remoting: $($_.Exception.Message) To test it by hand, run Get-NetIPAddress -AddressFamily IPv4 on ${machine}. Then, for each storage adapter address it shows, run ping.exe with that address and -S $($localIps[0]) here."; $failed++; continue }
                if ($remote.Count -eq 0) { $lines += "  ${machine}: no IPv4 address on the matching adapter; not tested."; $failed++; continue }
                $reached = $false
                foreach ($entry in $remote) {
@@ -677,7 +677,7 @@ In converged deployments, the Storage Connections validator will create a tempor
    }
    ```
 
-   It prints `STORAGE_PING_ALL_OK` when every adapter got a reply, or `STORAGE_PING_FAILED` and a line for each connection that got no reply or couldn't be tested.
+   It prints `STORAGE_PING_ALL_OK` when every adapter got a reply, or `STORAGE_PING_FAILED` and a line for each connection that got no reply or couldn't be tested. If a line says it couldn't read a machine's adapter addresses, PowerShell remoting to that machine failed; that line shows how to test the machine by hand.
 
 4. If any ping fails, check the following:
 
@@ -787,7 +787,7 @@ In converged deployments, the Storage Connections validator will create a tempor
                        }
                    })
                }
-               catch { $lines += "  ${machine}: couldn't read its adapter addresses: $($_.Exception.Message)"; $failed++; continue }
+               catch { $lines += "  ${machine}: couldn't read its adapter addresses over PowerShell remoting: $($_.Exception.Message) To test it by hand, run Get-NetIPAddress -AddressFamily IPv4 on ${machine}. Then, for each storage adapter address it shows, run ping.exe with that address and -S $($localIps[0]) here."; $failed++; continue }
                if ($remote.Count -eq 0) { $lines += "  ${machine}: no IPv4 address on the matching adapter; not tested."; $failed++; continue }
                $reached = $false
                foreach ($entry in $remote) {
@@ -811,7 +811,7 @@ In converged deployments, the Storage Connections validator will create a tempor
    }
    ```
 
-   It prints `STORAGE_PING_ALL_OK` when every adapter got a reply, or `STORAGE_PING_FAILED` and a line for each connection that got no reply or couldn't be tested.
+   It prints `STORAGE_PING_ALL_OK` when every adapter got a reply, or `STORAGE_PING_FAILED` and a line for each connection that got no reply or couldn't be tested. If a line says it couldn't read a machine's adapter addresses, PowerShell remoting to that machine failed; that line shows how to test the machine by hand.
 
    If one specific ping is failing, double review the flow chart above, focussing on the specific adapter and its TOR configuration.
 
@@ -891,7 +891,7 @@ Put your storage adapter names on the `$adapterNames` line and run this block on
                        }
                    })
                }
-               catch { $lines += "  ${machine}: couldn't read its adapter addresses: $($_.Exception.Message)"; $failed++; continue }
+               catch { $lines += "  ${machine}: couldn't read its adapter addresses over PowerShell remoting: $($_.Exception.Message) To test it by hand, run Get-NetIPAddress -AddressFamily IPv4 on ${machine}. Then, for each storage adapter address it shows, run ping.exe with that address and -S $($localIps[0]) here."; $failed++; continue }
                if ($remote.Count -eq 0) { $lines += "  ${machine}: no IPv4 address on the matching adapter; not tested."; $failed++; continue }
                $reached = $false
                foreach ($entry in $remote) {
@@ -915,4 +915,4 @@ Put your storage adapter names on the `$adapterNames` line and run this block on
    }
    ```
 
-   It prints `STORAGE_PING_ALL_OK` when every adapter here got a reply from an adapter on another machine and every other machine replied to at least one adapter here, or `STORAGE_PING_FAILED` with what didn't reply. Pairs that aren't cabled to each other show `no reply`; that's expected.
+   It prints `STORAGE_PING_ALL_OK` when every adapter here got a reply from an adapter on another machine and every other machine replied to at least one adapter here, or `STORAGE_PING_FAILED` with what didn't reply. Pairs that aren't cabled to each other show `no reply`; that's expected. If a line says it couldn't read a machine's adapter addresses, PowerShell remoting to that machine failed; that line shows how to test the machine by hand.
