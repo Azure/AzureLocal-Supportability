@@ -8,6 +8,21 @@ A solution update fails at the **CauPreRequisites** step with an error like this
 Type 'CauPreRequisites' of Role 'CAU' raised an exception: Could not finish cau prerequisites due to error 'Cannot remove item C:\UpdateDistribution\staging\metadata\Windows11.0-KB5046618-x64\amd64_composition-core-merged-deployment_31bf3856ad364e35_10.0.25398.1251_none_ccd3faae2a7089dd.manifest: Access to the path is denied.'
 ```
 
+## Where this failure appears
+
+These results were read on the machine that had an `UpdateDistribution` folder with a file held open by a process, while it was held, and on the other machine of the cluster. A file left in this folder doesn't change anything else on the machine until an update's **CauPreRequisites** step tries to delete it, so most surfaces don't show it before that.
+
+| Surface | Status | Evidence |
+| --- | --- | --- |
+| PowerShell on an Azure Local node | shown | On the machine that has the folder, the Step 1 check prints `CAU_UPDATEDISTRIBUTION_LOCK_CONFIRMED` and a row for each process that holds a file, with its name, process ID, and an example file. `Remove-Item -LiteralPath C:\UpdateDistribution -Recurse -Force` fails on that machine with `The process cannot access the file '<file>' because it is being used by another process.` |
+| Azure portal | not-evident | Scope checked: a system health check of every machine, run while the file was held (`Invoke-SolutionUpdatePrecheck -SystemHealth`, read with `Get-SolutionUpdateEnvironment -FullHealthCheckDetails`), which is what the **Updates** page shows as the readiness check. None of its results names `UpdateDistribution`, because the health check doesn't look at this folder; only the update's **CauPreRequisites** step does. |
+| Windows event logs | not-evident | Scope checked: on the machine that has the folder, every event written while the file was held in the Environment Checker, Azure Stack, health, update, deployment, failover clustering, Application, System, and PowerShell logs. None names `UpdateDistribution`, because holding a file open, and a delete that fails, write no event. |
+| Cluster logs using Get-ClusterLog | not-evident | Scope checked: `Get-ClusterLog -TimeSpan` for every machine, over the minutes the file was held. No line names `UpdateDistribution`, because the folder isn't a cluster resource. |
+| Windows Failover Cluster Manager | not-evident | Scope checked: the state of every machine, role, and resource while the file was held, compared with just before. Nothing changed state and no failover clustering warning or error named the folder, because the folder isn't part of any role. |
+| Windows Admin Center (standalone host) | not-evident | Scope checked: the data that Windows Admin Center's own tools receive from the machine that has the folder while the file was held: the **Events** tool (Application, System, and AzStackHciEnvironmentChecker logs), the cluster **Updates** tool, and the cluster dashboard **Alerts**. None names `UpdateDistribution`, because they read event logs, update records, and health faults, and the folder appears in none of them. This comes from the data Windows Admin Center's own tool scripts return on a node, not from a view of the rendered page. |
+| Windows Admin Center in the Azure portal | absent | Not characterized. |
+| Component / tool log files (on disk) | not-evident | Scope checked: on the machine that has the folder, files written while the file was held under every profile's `.AzStackHci` folder, `C:\CloudDeployment\Logs`, `C:\MASLogs`, and the infrastructure share's `Updates\HealthCheck` folder. None names `UpdateDistribution`, because nothing writes about the folder until an update's **CauPreRequisites** step fails to delete it, as shown in [Symptoms](#symptoms). |
+
 ## Cause
 
 Before Cluster-Aware Updating starts, the **CauPreRequisites** step checks for an `UpdateDistribution` folder on the system drive (`C:\UpdateDistribution`). This folder is left over from an earlier update attempt. If it exists, the step deletes it and everything in it. If any file in it can't be deleted, the step stops with the error above, and the update fails.
