@@ -114,7 +114,7 @@ Storage Intent is not configured on the cluster MyCluster.
 
    | Result | What it means | What to do |
    | --- | --- | --- |
-   | `STORAGE_INTENT_OK` | At least one intent has `IsStorageIntentSet` equal to `True`, so this validator passes. | Go to [Step 5](#step-5-retry-add-server-operation). |
+   | `STORAGE_INTENT_OK` | At least one intent has `IsStorageIntentSet` equal to `True`, so this validator passes. | Check that the storage intent is provisioned with the status check in [Step 4](#step-4-verify-storage-intent-creation), item 2, before you retry in [Step 5](#step-5-retry-add-server-operation). |
    | `STORAGE_INTENT_MISSING` | No intent has `IsStorageIntentSet` equal to `True`. | Go to [Step 2](#step-2-determine-storage-network-design). |
    | `STORAGE_INTENT_CHECK_UNAVAILABLE` | `Get-NetIntent` failed, so the check couldn't read the intents. | Confirm that the Cluster service is running on this machine and run the check once more. If it prints this result again, contact Microsoft Support. |
 
@@ -180,13 +180,43 @@ If storage should share adapters with other traffic, you will need to remove cur
    }
    ```
 
-   If it prints `STORAGE_INTENT_MISSING`, go back to [Step 3](#step-3-add-storage-intent) once. If it still prints `STORAGE_INTENT_MISSING` after that, or prints `STORAGE_INTENT_CHECK_UNAVAILABLE`, contact Microsoft Support.
+   | Result | What to do |
+   | --- | --- |
+   | `STORAGE_INTENT_OK` | Continue with item 2 below. |
+   | `STORAGE_INTENT_MISSING` | Go back to [Step 3](#step-3-add-storage-intent) once. If it still prints `STORAGE_INTENT_MISSING` after that, contact Microsoft Support. |
+   | `STORAGE_INTENT_CHECK_UNAVAILABLE` | Contact Microsoft Support. |
 
-2. Monitor intent provisioning:
+2. Check that the storage intent is provisioned on every machine. This check is read-only. It prints one result on the first line, then the status of each machine that isn't ready:
 
    ```powershell
-   Get-NetIntentStatus
+   & {
+       try {
+           $status = @(Get-NetIntentStatus -ErrorAction Stop | Where-Object { $_.IsStorageIntentSet -eq $true })
+       }
+       catch {
+           Write-Output ('STORAGE_INTENT_STATUS_UNAVAILABLE: {0}' -f $_.Exception.Message)
+           return
+       }
+       if ($status.Count -eq 0) {
+           Write-Output 'STORAGE_INTENT_STATUS_UNAVAILABLE: Get-NetIntentStatus returned no status for a storage intent.'
+           return
+       }
+       $notReady = @($status | Where-Object { "$($_.ConfigurationStatus)" -ne 'Success' -or "$($_.ProvisioningStatus)" -ne 'Completed' })
+       if ($notReady.Count -eq 0) {
+           Write-Output ('STORAGE_INTENT_PROVISIONED: {0} machine(s) report ConfigurationStatus Success and ProvisioningStatus Completed.' -f $status.Count)
+       }
+       else {
+           Write-Output 'STORAGE_INTENT_NOT_READY'
+           foreach ($s in $notReady) { Write-Output ('Intent {0} on {1}: ConfigurationStatus {2}, ProvisioningStatus {3}' -f $s.IntentName, $s.Host, $s.ConfigurationStatus, $s.ProvisioningStatus) }
+       }
+   }
    ```
+
+   | Result | What to do |
+   | --- | --- |
+   | `STORAGE_INTENT_PROVISIONED` | Go to [Step 5](#step-5-retry-add-server-operation). |
+   | `STORAGE_INTENT_NOT_READY` | Provisioning can take several minutes. Run the check again after 5 minutes, up to 3 times. If it still prints this result, follow [Troubleshoot-Network-Test-Cluster-Intent-Status](./Troubleshoot-Network-Test-Cluster-Intent-Status.md) for the machines it lists. |
+   | `STORAGE_INTENT_STATUS_UNAVAILABLE` | Run the check once more. If it prints this result again, contact Microsoft Support. |
 
 3. Verify storage network connectivity:
 
@@ -200,7 +230,7 @@ If storage should share adapters with other traffic, you will need to remove cur
 
 ##### Step 5: Retry Add-Server Operation
 
-**Operator action.** After the check in Step 4 prints `STORAGE_INTENT_OK`, the administrator retries the Add-Server operation in the Azure portal, or with the PowerShell command that started it. Done when the Add-Server operation passes this validator.
+**Operator action.** After the checks in Step 4 print `STORAGE_INTENT_OK` and `STORAGE_INTENT_PROVISIONED`, the administrator retries the Add-Server operation in the Azure portal, or with the PowerShell command that started it. Done when the Add-Server operation passes this validator.
 
 ---
 

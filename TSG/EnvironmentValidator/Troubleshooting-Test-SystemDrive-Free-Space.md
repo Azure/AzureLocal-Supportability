@@ -258,31 +258,52 @@ services. Don't run it during an upgrade either.
 `C:\Windows\Temp`, and the temporary folder of the account that runs it, and stops
 and restarts the `wuauserv` and BITS services. Files in use are skipped. It doesn't
 change any other folder, service, or setting. If a solution update is downloading,
-preparing, health checking, installing, or scheduled to install, it changes nothing.
+preparing, health checking, installing, or scheduled to install, an update schedule is
+pending or starting, or `Get-CauRun` doesn't report `RunNotInProgress` or `RunFailed`,
+it changes nothing.
 
 ```powershell
 & {
+    # Don't stop the services or delete files while an update may be running.
     try {
         $active = @(Get-SolutionUpdate -ErrorAction Stop | Where-Object { "$($_.State)" -in 'Downloading', 'Preparing', 'HealthChecking', 'Installing', 'ScheduledToInstall' })
+        $schedules = @()
+        if (Get-Command Get-SolutionUpdateSchedule -ErrorAction SilentlyContinue) {
+            $schedules = @(Get-SolutionUpdateSchedule -ErrorAction Stop | Where-Object { "$($_.State)" -in 'Pending', 'NotReady', 'Triggering' })
+        }
+        $cauRun = @(Get-CauRun -ErrorAction Stop)
     }
     catch {
-        Write-Output ('SYSTEM_DRIVE_RECLAIM_NOT_RUN: could not read the solution update state, so nothing was deleted: {0}' -f $_.Exception.Message)
+        Write-Output ('SYSTEM_DRIVE_RECLAIM_NOT_RUN: could not read the update state, so nothing was deleted: {0}' -f $_.Exception.Message)
         return
     }
-    if ($active.Count -gt 0) {
-        Write-Output ('SYSTEM_DRIVE_RECLAIM_NOT_RUN: {0} solution update(s) in progress or scheduled, so nothing was deleted.' -f $active.Count)
+    $cauState = if ($cauRun.Count -gt 0) { "$($cauRun[0])" } else { 'nothing' }
+    if ($active.Count -gt 0 -or $schedules.Count -gt 0 -or @('RunNotInProgress', 'RunFailed') -notcontains $cauState) {
+        Write-Output ('SYSTEM_DRIVE_RECLAIM_NOT_RUN: an update may be running or about to start ({0} solution update(s) in progress or scheduled; {1} update schedule(s) pending or starting; Get-CauRun reports {2}), so nothing was deleted.' -f $active.Count, $schedules.Count, $cauState)
         return
     }
+    $notes = @()
     $beforeGB = [math]::Floor((Get-PSDrive -Name C -ErrorAction Stop).Free / 1GB * 10) / 10
     try {
         Stop-Service -Name wuauserv, bits -ErrorAction Stop
         Remove-Item 'C:\Windows\SoftwareDistribution\Download\*' -Recurse -Force -ErrorAction SilentlyContinue
     }
     catch {
-        Write-Output ('Note: the Windows Update cache was not cleared: {0}' -f $_.Exception.Message)
+        $notes += ('Note: the Windows Update cache was not cleared: {0}' -f $_.Exception.Message)
     }
     finally {
-        Start-Service -Name wuauserv, bits -ErrorAction SilentlyContinue
+        try {
+            Start-Service -Name wuauserv, bits -ErrorAction Stop
+        }
+        catch {
+            $notes += ('Note: a service did not start: {0}' -f $_.Exception.Message)
+        }
+    }
+    $stopped = @(Get-Service -Name wuauserv, bits -ErrorAction SilentlyContinue | Where-Object { "$($_.Status)" -ne 'Running' } | ForEach-Object { $_.Name })
+    if ($stopped.Count -gt 0) {
+        Write-Output ('SYSTEM_DRIVE_SERVICES_NOT_RUNNING: {0} is not running after the block stopped and restarted it, so the temporary files were not deleted.' -f ($stopped -join ', '))
+        $notes | ForEach-Object { Write-Output $_ }
+        return
     }
     Remove-Item C:\Windows\Temp\* -Recurse -Force -ErrorAction SilentlyContinue
     if (-not [string]::IsNullOrWhiteSpace($env:TEMP)) {
@@ -292,6 +313,7 @@ preparing, health checking, installing, or scheduled to install, it changes noth
     $afterGB = [math]::Floor($afterFree / 1GB * 10) / 10
     if ($afterFree -lt 30GB) { Write-Output 'SYSTEM_DRIVE_LOW_CONFIRMED' } else { Write-Output 'SYSTEM_DRIVE_LOW_NONE' }
     Write-Output ('Machine {0}: {1} GB free on C: before, {2} GB after. The check needs at least 30 GB free.' -f $env:COMPUTERNAME, $beforeGB, $afterGB)
+    $notes | ForEach-Object { Write-Output $_ }
 }
 ```
 
@@ -299,7 +321,8 @@ preparing, health checking, installing, or scheduled to install, it changes noth
 | --- | --- |
 | `SYSTEM_DRIVE_LOW_NONE` | Go to [4. Verify the fix](#4-verify-the-fix). |
 | `SYSTEM_DRIVE_LOW_CONFIRMED` | The machine is still low. Continue with the paragraph below. |
-| `SYSTEM_DRIVE_RECLAIM_NOT_RUN` | Nothing was deleted. Wait until `Get-SolutionUpdate` shows the update as failed or finished, then run this block once more. If it prints this result again, see [When to escalate](#when-to-escalate). |
+| `SYSTEM_DRIVE_SERVICES_NOT_RUNNING` | The Windows Update or BITS service that the line names didn't start again. Start it with `Start-Service -Name wuauserv, bits`, and check that `Get-Service -Name wuauserv, bits` shows both as `Running`. If a service doesn't start, see [When to escalate](#when-to-escalate). Then run this block once more. |
+| `SYSTEM_DRIVE_RECLAIM_NOT_RUN` | Nothing was deleted. The line says why. Wait until `Get-SolutionUpdate` shows the update as failed or finished, no update schedule is pending or starting, and `Get-CauRun` reports `RunNotInProgress` or `RunFailed`, then run this block once more. If it prints this result again, see [When to escalate](#when-to-escalate). |
 
 **Stop here and confirm.** If the machine is still low after the quick fix, the
 administrator who manages the cluster decides which of the remaining steps below to
