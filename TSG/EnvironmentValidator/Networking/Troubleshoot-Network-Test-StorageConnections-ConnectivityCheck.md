@@ -447,7 +447,7 @@ Run the following block on one machine in the deployment, in an elevated Windows
 > [!WARNING]
 > If the block is stopped partway, or the session to a machine is lost while the check runs, the validator may not remove its changes, and storage traffic on that machine can stay interrupted. Even when the check finishes, the storage adapters can keep the storage VLAN and have DHCP off. Before you run the block, record each machine's adapter settings with the compare block below, and run that block again afterwards. For each setting that differs, it prints the command that sets it back. Run those commands only for the storage adapters you want back as they were. Or follow the cleanup step for your deployment type under **Manual Validation**.
 
-Run this block on each machine, before and after the check. Its first run on a machine saves the VLAN, DHCP state, IPv4 addresses, and default routes with their metrics of every adapter to `adapter-settings-before.json` in the `AzureLocal-StorageConnectionsCheck` folder under `$env:ProgramData`, and prints `STORAGE_SETTINGS_RECORDED`. Each later run compares the adapters with that record.
+Run this block on each machine, before and after the check. Its first run on a machine saves the VLAN, DHCP state, IPv4 addresses, and default routes (with their metrics, and whether DHCP assigned them) of every adapter to `adapter-settings-before.json` in the `AzureLocal-StorageConnectionsCheck` folder under `$env:ProgramData`, and prints `STORAGE_SETTINGS_RECORDED`. Each later run compares the adapters with that record.
 
 **Changes:** the first run creates the `AzureLocal-StorageConnectionsCheck` folder under `$env:ProgramData` and saves one file in it. No adapter or network setting changes.
 
@@ -474,8 +474,8 @@ Run this block on each machine, before and after the check. Its first run on a m
                 Name          = $name
                 VlanId        = $(if ($vlan.Count -gt 0) { "$(@($vlan[0].RegistryValue)[0])" } else { '' })
                 Dhcp          = $(if ($ipInterface.Count -gt 0) { "$($ipInterface[0].Dhcp)" } else { '' })
-                Addresses     = @(& $read { Get-NetIPAddress -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction Stop } | ForEach-Object { '{0}/{1}' -f $_.IPAddress, $_.PrefixLength } | Sort-Object)
-                DefaultRoutes = @(& $read { Get-NetRoute -InterfaceAlias $name -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop } | ForEach-Object { '{0}|{1}' -f $_.NextHop, $_.RouteMetric } | Sort-Object)
+                Addresses     = @(& $read { Get-NetIPAddress -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction Stop } | ForEach-Object { '{0}/{1}|{2}' -f $_.IPAddress, $_.PrefixLength, $_.PrefixOrigin } | Sort-Object)
+                DefaultRoutes = @(& $read { Get-NetRoute -InterfaceAlias $name -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop } | ForEach-Object { '{0}|{1}|{2}' -f $_.NextHop, $_.RouteMetric, $_.Protocol } | Sort-Object)
             }
         })
         $switches = @()
@@ -489,7 +489,7 @@ Run this block on each machine, before and after the check. Its first run on a m
     if (-not (Test-Path -LiteralPath $recordPath -PathType Leaf)) {
         try {
             $null = New-Item -Path $folder -ItemType Directory -Force -ErrorAction Stop
-            $record = [pscustomobject]@{ RecordFormat = 2; Computer = $env:COMPUTERNAME; RecordedUtc = [DateTime]::UtcNow.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture); Adapters = $now; Switches = $switches }
+            $record = [pscustomobject]@{ RecordFormat = 3; Computer = $env:COMPUTERNAME; RecordedUtc = [DateTime]::UtcNow.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture); Adapters = $now; Switches = $switches }
             ConvertTo-Json -InputObject $record -Depth 4 | Set-Content -LiteralPath $recordPath -Encoding UTF8 -ErrorAction Stop
         }
         catch {
@@ -506,7 +506,7 @@ Run this block on each machine, before and after the check. Its first run on a m
             "STORAGE_SETTINGS_UNAVAILABLE: $recordPath couldn't be read. Error: $($_.Exception.Message)"
             return
         }
-        if ("$($before.RecordFormat)" -ne '2') {
+        if ("$($before.RecordFormat)" -ne '3') {
             "STORAGE_SETTINGS_UNAVAILABLE: $recordPath was saved by another version of this block and lacks settings this one compares, so nothing was compared. Remove the record and run this block again before the next check."
             return
         }
@@ -524,56 +524,60 @@ Run this block on each machine, before and after the check. Its first run on a m
                 $lines += "  ${name}: DHCP was $($old.Dhcp), now $($new.Dhcp)."
                 $lines += "    To set it back: Set-NetIPInterface -InterfaceAlias $(& $quote $name) -AddressFamily IPv4 -Dhcp $($old.Dhcp)"
             }
-            # With DHCP on, before or now, DHCP manages the adapter's addresses and default route, so no command is printed for them.
-            $dhcpManaged = ("$($old.Dhcp)" -eq 'Enabled' -or "$($new.Dhcp)" -eq 'Enabled')
+            # Each address is saved as <address>/<prefix length>|<origin>, and each default route as <next hop>|<metric>|<protocol>.
+            # DHCP restores the addresses and routes it assigned, so no command is printed for those; a manual one gets a command.
             $dhcpDifference = $false
             $oldAddresses = @($old.Addresses | Where-Object { $_ })
             $newAddresses = @($new.Addresses | Where-Object { $_ })
-            foreach ($address in $newAddresses) {
-                if ($address -in $oldAddresses) { continue }
-                $lines += "  ${name}: has address $address, which it didn't have before."
-                if ($dhcpManaged) { $dhcpDifference = $true }
+            $oldKeys = @($oldAddresses | ForEach-Object { ("$_" -split '\|')[0] })
+            $newKeys = @($newAddresses | ForEach-Object { ("$_" -split '\|')[0] })
+            foreach ($entry in $newAddresses) {
+                $address, $origin = "$entry" -split '\|'
+                if ($address -in $oldKeys) { continue }
+                $lines += "  ${name}: has address $address ($origin), which it didn't have before."
+                if ($origin -eq 'Dhcp') { $dhcpDifference = $true }
                 elseif ($address -notlike '169.254.*') { $lines += "    To remove it: Remove-NetIPAddress -InterfaceAlias $(& $quote $name) -IPAddress $(& $quote ($address -split '/')[0]) -Confirm:`$false" }
             }
-            foreach ($address in $oldAddresses) {
-                if ($address -in $newAddresses) { continue }
-                $lines += "  ${name}: no longer has address $address."
-                # Link-local (169.254.x.x) addresses come back by themselves; only a static address needs adding back.
-                if ($dhcpManaged) { $dhcpDifference = $true }
+            foreach ($entry in $oldAddresses) {
+                $address, $origin = "$entry" -split '\|'
+                if ($address -in $newKeys) { continue }
+                $lines += "  ${name}: no longer has address $address ($origin)."
+                # Link-local (169.254.x.x) addresses come back by themselves; only a manual address needs adding back.
+                if ($origin -eq 'Dhcp') { $dhcpDifference = $true }
                 elseif ($address -notlike '169.254.*') {
                     $ip, $length = $address -split '/'
                     $lines += "    To add it back: New-NetIPAddress -InterfaceAlias $(& $quote $name) -IPAddress $(& $quote $ip) -PrefixLength $length"
                 }
             }
-            # Each default route is saved as <next hop>|<route metric>.
             $oldRoutes = @($old.DefaultRoutes | Where-Object { $_ })
             $newRoutes = @($new.DefaultRoutes | Where-Object { $_ })
             $newHops = @($newRoutes | ForEach-Object { ("$_" -split '\|')[0] })
             $oldHops = @($oldRoutes | ForEach-Object { ("$_" -split '\|')[0] })
             foreach ($route in $oldRoutes) {
-                if ($route -in $newRoutes) { continue }
-                $hop, $metric = "$route" -split '\|'
-                if ($hop -in $newHops) {
-                    $nowMetric = @($newRoutes | Where-Object { ("$_" -split '\|')[0] -eq $hop } | ForEach-Object { ("$_" -split '\|')[1] }) -join ', '
-                    $lines += "  ${name}: the default route through $hop has metric $nowMetric, but had $metric."
-                    if ($dhcpManaged) { $dhcpDifference = $true }
+                $hop, $metric, $protocol = "$route" -split '\|'
+                $same = @($newRoutes | Where-Object { ("$_" -split '\|')[0] -eq $hop })
+                if (@($same | Where-Object { ("$_" -split '\|')[1] -eq $metric }).Count -gt 0) { continue }
+                if ($same.Count -gt 0) {
+                    $nowMetric = @($same | ForEach-Object { ("$_" -split '\|')[1] }) -join ', '
+                    $lines += "  ${name}: the default route through $hop ($protocol) has metric $nowMetric, but had $metric."
+                    if ($protocol -eq 'Dhcp') { $dhcpDifference = $true }
                     else { $lines += "    To set it back: Set-NetRoute -InterfaceAlias $(& $quote $name) -DestinationPrefix '0.0.0.0/0' -NextHop $(& $quote $hop) -RouteMetric $metric" }
                 }
                 else {
-                    $lines += "  ${name}: no longer has its default route through $hop (metric $metric)."
-                    if ($dhcpManaged) { $dhcpDifference = $true }
+                    $lines += "  ${name}: no longer has its default route through $hop (metric $metric, $protocol)."
+                    if ($protocol -eq 'Dhcp') { $dhcpDifference = $true }
                     else { $lines += "    To add it back: New-NetRoute -InterfaceAlias $(& $quote $name) -DestinationPrefix '0.0.0.0/0' -NextHop $(& $quote $hop) -RouteMetric $metric" }
                 }
             }
             foreach ($route in $newRoutes) {
-                $hop = ("$route" -split '\|')[0]
+                $hop, $metric, $protocol = "$route" -split '\|'
                 if ($hop -in $oldHops) { continue }
-                $lines += "  ${name}: has a default route through $hop, which it didn't have before."
-                if ($dhcpManaged) { $dhcpDifference = $true }
+                $lines += "  ${name}: has a default route through $hop ($protocol), which it didn't have before."
+                if ($protocol -eq 'Dhcp') { $dhcpDifference = $true }
                 else { $lines += "    To remove it: Remove-NetRoute -InterfaceAlias $(& $quote $name) -DestinationPrefix '0.0.0.0/0' -NextHop $(& $quote $hop) -Confirm:`$false" }
             }
             if ($dhcpDifference) {
-                $lines += "    DHCP manages the addresses and default route of ${name}, so no command is printed for them. Set DHCP back first if its line above says so. To confirm the lease (read-only): Get-NetIPAddress -InterfaceAlias $(& $quote $name) -AddressFamily IPv4 | Format-Table IPAddress, PrefixOrigin, ValidLifetime"
+                $lines += "    DHCP assigned the addresses or default routes marked (Dhcp) on ${name}, so no command is printed for them. Set DHCP back first if its line above says so. To confirm the lease (read-only): Get-NetIPAddress -InterfaceAlias $(& $quote $name) -AddressFamily IPv4 | Format-Table IPAddress, PrefixOrigin, ValidLifetime"
             }
         }
         $oldNames = @($oldAdapters | ForEach-Object { "$($_.Name)" })
@@ -587,7 +591,7 @@ Run this block on each machine, before and after the check. Its first run on a m
 
     $result
     $lines
-    $now | Format-Table Name, VlanId, Dhcp, @{n='IPv4 addresses';e={$_.Addresses -join ', '}}, @{n='Default route (metric)';e={@($_.DefaultRoutes | ForEach-Object { $hop, $metric = "$_" -split '\|'; "$hop ($metric)" }) -join ', '}} -AutoSize | Out-Host
+    $now | Format-Table Name, VlanId, Dhcp, @{n='IPv4 addresses';e={@($_.Addresses | ForEach-Object { ("$_" -split '\|')[0] }) -join ', '}}, @{n='Default route (metric)';e={@($_.DefaultRoutes | ForEach-Object { $hop, $metric = "$_" -split '\|'; "$hop ($metric)" }) -join ', '}} -AutoSize | Out-Host
 }
 ```
 
@@ -595,7 +599,7 @@ Run this block on each machine, before and after the check. Its first run on a m
 | --- | --- | --- |
 | `STORAGE_SETTINGS_RECORDED` | This was the first run on this machine. It saved the current settings. | Run the storage connection check, then run this block again on this machine. |
 | `STORAGE_SETTINGS_UNCHANGED` | Every adapter has the settings that were recorded before the check. | Nothing to set back on this machine. |
-| `STORAGE_SETTINGS_CHANGED` | At least one setting differs from the record. The lines after it name each difference. | For each storage adapter you want back as it was, run the command its line prints, then run this block again, once. A VLAN command restarts the adapter. Only a link-local (169.254.x.x) address that changed needs no step. For an adapter whose line says that DHCP manages its addresses and default route, set DHCP back if its line says so, then run the read-only lease check the line prints; don't remove or add its addresses or routes by hand. An adapter that isn't found now: find out why, for example whether it was disabled or renamed, before you continue; don't run the storage connection check again until it's back. An adapter or virtual switch that didn't exist before: the check left it behind; follow the cleanup step for your deployment type under [Manual Validation](#manual-validation). If a setting you set back is still listed, follow that cleanup step too. |
+| `STORAGE_SETTINGS_CHANGED` | At least one setting differs from the record. The lines after it name each difference. | For each storage adapter you want back as it was, run the command its line prints, then run this block again, once. A VLAN command restarts the adapter. Only a link-local (169.254.x.x) address that changed needs no step. For an address or default route marked `(Dhcp)`, DHCP assigned it, so no command is printed: set DHCP back if a line says so, then run the read-only lease check the block prints. Don't add or remove those by hand. An adapter that isn't found now: find out why, for example whether it was disabled or renamed, before you continue; don't run the storage connection check again until it's back. An adapter or virtual switch that didn't exist before: the check left it behind; follow the cleanup step for your deployment type under [Manual Validation](#manual-validation). If a setting you set back is still listed, follow that cleanup step too. |
 | `STORAGE_SETTINGS_UNAVAILABLE` | A setting couldn't be read, the record couldn't be read or saved, or the record was saved by another version of this block. The block saved no record and printed no command, so an incomplete record can't lead to a wrong command. The line shows the error. | Fix the cause in the error, then run the block again, once. If it prints `STORAGE_SETTINGS_UNAVAILABLE` again, compare the settings by hand with `Get-NetAdapterAdvancedProperty`, `Get-NetIPInterface`, `Get-NetIPAddress`, and `Get-NetRoute`. |
 
 The record stays until you remove it. Remove it when you're done, and before you check again later, so that the next first run records fresh settings:
