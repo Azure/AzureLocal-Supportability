@@ -69,7 +69,9 @@ As each solution extension is executing partner authored logic, the extension ma
 
 Run this step last, on each machine you checked above. It reruns the read-only check
 for the standardized SBE log folders, prints one result on its first line, and
-changes nothing.
+changes nothing. The result says whether there are standardized SBE logs to review on
+this machine. It doesn't say whether the failure is fixed: only the status of the
+operation that failed shows that.
 
 ```powershell
 & {
@@ -97,8 +99,8 @@ changes nothing.
 
 | Result | What it means | What to do |
 | --- | --- | --- |
-| `SBE_LOGS_NONE` | None of the standardized SBE log folders exists on this machine, so nothing is left to review in the standardized SBE logs here. | The issue is resolved as far as this guide can check on this machine. Report that result. |
-| `SBE_LOGS_FOUND` | Standardized SBE log folders are on this machine. Healthy systems have them too, so this result alone doesn't show a failure, and it doesn't show the issue as resolved. | Review the files written at or after the failure with the block in [Standardized solution builder extension logs](#standardized-solution-builder-extension-logs), then the [extension-specific logs](#extension-specific-logs). If they don't explain the failure, contact the extension publisher or Microsoft Support. |
+| `SBE_LOGS_NONE` | None of the standardized SBE log folders exists on this machine. This is missing evidence, not a sign that the failure is resolved: the extension can write its logs elsewhere. | Check the status of the operation that failed, for example the `State` that `Get-SolutionUpdate` shows for the update. Then review the [extension-specific logs](#extension-specific-logs). Report that the standardized SBE logs had nothing to review on this machine, and what the operation status shows. If the operation still fails, contact the extension publisher or Microsoft Support. |
+| `SBE_LOGS_FOUND` | Standardized SBE log folders are on this machine. Healthy systems have them too, so this result alone shows neither a failure nor a fix. | Review the files written at or after the failure with the block in [Standardized solution builder extension logs](#standardized-solution-builder-extension-logs), then the [extension-specific logs](#extension-specific-logs), and check the status of the operation that failed. If they don't explain the failure, contact the extension publisher or Microsoft Support. |
 | `SBE_LOGS_UNAVAILABLE` | The SBE log folders couldn't be checked. | Run the check once more. If it prints this result again, contact Microsoft Support. |
 
 # Solution Builder Extension workflows

@@ -166,9 +166,9 @@ one result on the first line, then the free space it measured:
         Write-Output ('SYSTEM_DRIVE_CHECK_UNAVAILABLE: {0}' -f $_.Exception.Message)
         return
     }
-    $freeGB = [math]::Round($drive.Free / 1GB, 1)
+    $freeGB = [math]::Floor($drive.Free / 1GB * 10) / 10
     $usedGB = [math]::Round($drive.Used / 1GB, 1)
-    if ($freeGB -lt 30) { Write-Output 'SYSTEM_DRIVE_LOW_CONFIRMED' } else { Write-Output 'SYSTEM_DRIVE_LOW_NONE' }
+    if ($drive.Free -lt 30GB) { Write-Output 'SYSTEM_DRIVE_LOW_CONFIRMED' } else { Write-Output 'SYSTEM_DRIVE_LOW_NONE' }
     Write-Output ('Machine {0}: {1} GB free and {2} GB used on C:. The check needs at least 30 GB free.' -f $env:COMPUTERNAME, $freeGB, $usedGB)
 }
 ```
@@ -273,7 +273,7 @@ preparing, health checking, installing, or scheduled to install, it changes noth
         Write-Output ('SYSTEM_DRIVE_RECLAIM_NOT_RUN: {0} solution update(s) in progress or scheduled, so nothing was deleted.' -f $active.Count)
         return
     }
-    $beforeGB = [math]::Round((Get-PSDrive -Name C -ErrorAction Stop).Free / 1GB, 1)
+    $beforeGB = [math]::Floor((Get-PSDrive -Name C -ErrorAction Stop).Free / 1GB * 10) / 10
     try {
         Stop-Service -Name wuauserv, bits -ErrorAction Stop
         Remove-Item 'C:\Windows\SoftwareDistribution\Download\*' -Recurse -Force -ErrorAction SilentlyContinue
@@ -288,8 +288,9 @@ preparing, health checking, installing, or scheduled to install, it changes noth
     if (-not [string]::IsNullOrWhiteSpace($env:TEMP)) {
         Remove-Item (Join-Path -Path $env:TEMP -ChildPath '*') -Recurse -Force -ErrorAction SilentlyContinue
     }
-    $afterGB = [math]::Round((Get-PSDrive -Name C -ErrorAction Stop).Free / 1GB, 1)
-    if ($afterGB -lt 30) { Write-Output 'SYSTEM_DRIVE_LOW_CONFIRMED' } else { Write-Output 'SYSTEM_DRIVE_LOW_NONE' }
+    $afterFree = (Get-PSDrive -Name C -ErrorAction Stop).Free
+    $afterGB = [math]::Floor($afterFree / 1GB * 10) / 10
+    if ($afterFree -lt 30GB) { Write-Output 'SYSTEM_DRIVE_LOW_CONFIRMED' } else { Write-Output 'SYSTEM_DRIVE_LOW_NONE' }
     Write-Output ('Machine {0}: {1} GB free on C: before, {2} GB after. The check needs at least 30 GB free.' -f $env:COMPUTERNAME, $beforeGB, $afterGB)
 }
 ```
@@ -318,8 +319,8 @@ After the chosen steps, run this read-only check on this machine:
         Write-Output ('SYSTEM_DRIVE_CHECK_UNAVAILABLE: {0}' -f $_.Exception.Message)
         return
     }
-    $freeGB = [math]::Round($drive.Free / 1GB, 1)
-    if ($freeGB -lt 30) { Write-Output 'SYSTEM_DRIVE_LOW_CONFIRMED' } else { Write-Output 'SYSTEM_DRIVE_LOW_NONE' }
+    $freeGB = [math]::Floor($drive.Free / 1GB * 10) / 10
+    if ($drive.Free -lt 30GB) { Write-Output 'SYSTEM_DRIVE_LOW_CONFIRMED' } else { Write-Output 'SYSTEM_DRIVE_LOW_NONE' }
     Write-Output ('Machine {0}: {1} GB free on C:. The check needs at least 30 GB free.' -f $env:COMPUTERNAME, $freeGB)
 }
 ```
@@ -459,9 +460,9 @@ check as in step 1:
         Write-Output ('SYSTEM_DRIVE_CHECK_UNAVAILABLE: {0}' -f $_.Exception.Message)
         return
     }
-    $freeGB = [math]::Round($drive.Free / 1GB, 1)
+    $freeGB = [math]::Floor($drive.Free / 1GB * 10) / 10
     $usedGB = [math]::Round($drive.Used / 1GB, 1)
-    if ($freeGB -lt 30) { Write-Output 'SYSTEM_DRIVE_LOW_CONFIRMED' } else { Write-Output 'SYSTEM_DRIVE_LOW_NONE' }
+    if ($drive.Free -lt 30GB) { Write-Output 'SYSTEM_DRIVE_LOW_CONFIRMED' } else { Write-Output 'SYSTEM_DRIVE_LOW_NONE' }
     Write-Output ('Machine {0}: {1} GB free and {2} GB used on C:. The check needs at least 30 GB free.' -f $env:COMPUTERNAME, $freeGB, $usedGB)
 }
 ```
