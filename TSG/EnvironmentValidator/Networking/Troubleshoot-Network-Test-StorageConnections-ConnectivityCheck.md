@@ -456,24 +456,33 @@ Run this block on each machine, before and after the check. Its first run on a m
     $folder = Join-Path -Path $env:ProgramData -ChildPath 'AzureLocal-StorageConnectionsCheck'
     $recordPath = Join-Path -Path $folder -ChildPath 'adapter-settings-before.json'
     $quote = { param($Text) "'" + ("$Text" -replace "'", "''") + "'" }
+    # Runs one query. "No matching object" means the adapter has none of that setting; any other error stops the block.
+    $read = {
+        param([scriptblock]$Query)
+        try { & $Query }
+        catch {
+            if ("$($_.CategoryInfo.Category)" -eq 'ObjectNotFound') { return }
+            throw
+        }
+    }
     try {
         $now = @(Get-NetAdapter -ErrorAction Stop | Sort-Object -Property Name | ForEach-Object {
             $name = "$($_.Name)"
-            $vlan = @(Get-NetAdapterAdvancedProperty -Name $name -RegistryKeyword VLANID -ErrorAction SilentlyContinue)
-            $ipInterface = @(Get-NetIPInterface -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+            $vlan = @(& $read { Get-NetAdapterAdvancedProperty -Name $name -RegistryKeyword VLANID -ErrorAction Stop })
+            $ipInterface = @(& $read { Get-NetIPInterface -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction Stop })
             [pscustomobject]@{
                 Name          = $name
                 VlanId        = $(if ($vlan.Count -gt 0) { "$(@($vlan[0].RegistryValue)[0])" } else { '' })
                 Dhcp          = $(if ($ipInterface.Count -gt 0) { "$($ipInterface[0].Dhcp)" } else { '' })
-                Addresses     = @(Get-NetIPAddress -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { '{0}/{1}' -f $_.IPAddress, $_.PrefixLength } | Sort-Object)
-                DefaultRoutes = @(Get-NetRoute -InterfaceAlias $name -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | ForEach-Object { "$($_.NextHop)" } | Sort-Object)
+                Addresses     = @(& $read { Get-NetIPAddress -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction Stop } | ForEach-Object { '{0}/{1}' -f $_.IPAddress, $_.PrefixLength } | Sort-Object)
+                DefaultRoutes = @(& $read { Get-NetRoute -InterfaceAlias $name -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop } | ForEach-Object { "$($_.NextHop)" } | Sort-Object)
             }
         })
         $switches = @()
-        if (Get-Command -Name Get-VMSwitch -ErrorAction SilentlyContinue) { $switches = @(Get-VMSwitch -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name)" } | Sort-Object) }
+        if (Get-Command -Name Get-VMSwitch -ErrorAction SilentlyContinue) { $switches = @(Get-VMSwitch -ErrorAction Stop | ForEach-Object { "$($_.Name)" } | Sort-Object) }
     }
     catch {
-        "STORAGE_SETTINGS_UNAVAILABLE: the adapter settings on $env:COMPUTERNAME couldn't be read. Error: $($_.Exception.Message)"
+        "STORAGE_SETTINGS_UNAVAILABLE: the adapter settings on $env:COMPUTERNAME couldn't all be read, so nothing was saved or compared. Error: $($_.Exception.Message)"
         return
     }
     $lines = @()
@@ -527,11 +536,17 @@ Run this block on each machine, before and after the check. Its first run on a m
                     $lines += "    To add it back: New-NetIPAddress -InterfaceAlias $(& $quote $name) -IPAddress $(& $quote $ip) -PrefixLength $length"
                 }
             }
+            $oldRoutes = @($old.DefaultRoutes | Where-Object { $_ })
             $newRoutes = @($new.DefaultRoutes | Where-Object { $_ })
-            foreach ($route in @($old.DefaultRoutes | Where-Object { $_ })) {
+            foreach ($route in $oldRoutes) {
                 if ($route -in $newRoutes) { continue }
                 $lines += "  ${name}: no longer has its default route through $route."
                 $lines += "    To add it back: New-NetRoute -InterfaceAlias $(& $quote $name) -DestinationPrefix '0.0.0.0/0' -NextHop $(& $quote $route)"
+            }
+            foreach ($route in $newRoutes) {
+                if ($route -in $oldRoutes) { continue }
+                $lines += "  ${name}: has a default route through $route, which it didn't have before."
+                $lines += "    To remove it: Remove-NetRoute -InterfaceAlias $(& $quote $name) -DestinationPrefix '0.0.0.0/0' -NextHop $(& $quote $route) -Confirm:`$false"
             }
         }
         $oldNames = @($oldAdapters | ForEach-Object { "$($_.Name)" })
@@ -554,7 +569,7 @@ Run this block on each machine, before and after the check. Its first run on a m
 | `STORAGE_SETTINGS_RECORDED` | This was the first run on this machine. It saved the current settings. | Run the storage connection check, then run this block again on this machine. |
 | `STORAGE_SETTINGS_UNCHANGED` | Every adapter has the settings that were recorded before the check. | Nothing to set back on this machine. |
 | `STORAGE_SETTINGS_CHANGED` | At least one setting differs from the record. The lines after it name each difference. | For each storage adapter you want back as it was, run the command its line prints, then run this block again, once. A VLAN command restarts the adapter. A difference without a command, such as a link-local (169.254.x.x) address that changed, needs no step. If a setting you set back is still listed, follow the cleanup step for your deployment type under [Manual Validation](#manual-validation). |
-| `STORAGE_SETTINGS_UNAVAILABLE` | The settings or the record couldn't be read or saved. The line shows the error. | Fix the cause in the error, then run the block again. |
+| `STORAGE_SETTINGS_UNAVAILABLE` | A setting couldn't be read, or the record couldn't be read or saved. The block saved no record and printed no command, so an incomplete record can't lead to a wrong command. The line shows the error. | Fix the cause in the error, then run the block again, once. If it prints `STORAGE_SETTINGS_UNAVAILABLE` again, compare the settings by hand with `Get-NetAdapterAdvancedProperty`, `Get-NetIPInterface`, `Get-NetIPAddress`, and `Get-NetRoute`. |
 
 The record stays until you remove it. Remove it when you're done, and before you check again later, so that the next first run records fresh settings:
 
@@ -735,7 +750,7 @@ In converged deployments, the Storage Connections validator will create a tempor
    Get-VMNetworkAdapter -ManagementOS | Format-Table Name, SwitchName, MacAddress
    ```
 
-3. On each host, from each VM Network Adapter, ping the other host's _corresponding_ VM Network Adapter using its APIPA IP Address. For example, Host1 VMNet-711 should ping Host2 VMNet-711, and Host1 VMNet-712 should ping Host2 VMNet-712. Run this block in the same PowerShell session as step 2, so that it reuses `$storageVlans`. It reads this host's address on each `VMNet-<VLAN>` adapter, reads the address of the adapter with the same name on each other machine over PowerShell remoting, and pings it from this host's address. It tests the machines you name on the `$otherMachines = @()` line. It skips an entry for this machine, whether it's this machine's name, FQDN, or IP address, or `localhost`. If you leave that line empty, it takes the other machines from the newest deployment answer file in `C:\MASLogs` (`Unattended-<date>.json`), or from the cluster if there is one. It only reads and pings, and changes nothing.
+3. On each host, from each VM Network Adapter, ping the other host's _corresponding_ VM Network Adapter using its APIPA IP Address. For example, Host1 VMNet-711 should ping Host2 VMNet-711, and Host1 VMNet-712 should ping Host2 VMNet-712. Run this block in the same PowerShell session as step 2, so that it reuses `$storageVlans`. It reads this host's address on each `VMNet-<VLAN>` adapter, reads the address of the adapter with the same name on each other machine over PowerShell remoting, and pings it from this host's address. It tests the machines you name on the `$otherMachines = @()` line. It skips an entry for this machine, whether it's this machine's name, FQDN, or IP address, or `localhost`. It skips this machine in the answer file and the cluster too, and it reads them only when the line is empty. If you leave that line empty, it takes the other machines from the newest deployment answer file in `C:\MASLogs` (`Unattended-<date>.json`), or from the cluster if there is one. It only reads and pings, and changes nothing.
 
    ```powershell
    & {
@@ -743,21 +758,30 @@ In converged deployments, the Storage Connections validator will create a tempor
        $sameAdapterOnly = $true   # $true: ping only the adapter with the same name on each other machine
        $otherMachines = @()   # names of all the other machines to test; leave empty to read them from the answer file or the cluster
        $self = @($env:COMPUTERNAME, 'localhost') + @(Get-NetIPAddress -ErrorAction SilentlyContinue | ForEach-Object { "$($_.IPAddress)" })
-       $otherMachines = @($otherMachines | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and ($_ -split '\.')[0] -notin $self -and $_ -notin $self })
-       $newest = $null
-       if ($otherMachines.Count -eq 0) { $newest = Get-ChildItem -Path 'C:\MASLogs' -Filter 'Unattended-*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 }
-       if ($newest) {
-           try {
-               $answer = Get-Content -Path $newest.FullName -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-               $otherMachines = @($answer.scaleUnits[0].deploymentData.physicalNodes | Where-Object { $_ -and "$($_.name)" -ne $env:COMPUTERNAME } | ForEach-Object { "$($_.name)" })
+       $notSelf = { param($Names) @($Names | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and ($_ -split '\.')[0] -notin $self -and $_ -notin $self }) }
+       $given = @($otherMachines | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+       $otherMachines = @(& $notSelf $given)
+       if ($given.Count -eq 0) {
+           # Only when the line is empty: read the other machines from the newest answer file, or from the cluster.
+           $newest = Get-ChildItem -Path 'C:\MASLogs' -Filter 'Unattended-*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+           if ($newest) {
+               try {
+                   $answer = Get-Content -Path $newest.FullName -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+                   $otherMachines = @(& $notSelf @($answer.scaleUnits[0].deploymentData.physicalNodes | Where-Object { $_ } | ForEach-Object { $_.name }))
+               }
+               catch { }
            }
-           catch { }
+           if ($otherMachines.Count -eq 0) {
+               $otherMachines = @(& $notSelf @(Get-ClusterNode -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }))
+           }
        }
        if ($otherMachines.Count -eq 0) {
-           $otherMachines = @(Get-ClusterNode -ErrorAction SilentlyContinue | Where-Object { "$($_.Name)" -ne $env:COMPUTERNAME } | ForEach-Object { "$($_.Name)" })
-       }
-       if ($otherMachines.Count -eq 0) {
-           'STORAGE_PING_NOT_RUN: no other machine was found in the newest C:\MASLogs\Unattended-*.json answer file or in the cluster. Put the names of all the other machines on the $otherMachines = @() line at the top of this block, and run it again.'
+           if ($given.Count -gt 0) {
+               'STORAGE_PING_NOT_RUN: the $otherMachines = @() line lists only this machine. Put the names of all the other machines on that line, and run the block again.'
+           }
+           else {
+               'STORAGE_PING_NOT_RUN: no other machine was found in the newest C:\MASLogs\Unattended-*.json answer file or in the cluster. Put the names of all the other machines on the $otherMachines = @() line at the top of this block, and run it again.'
+           }
            return
        }
        $lines = @(); $failed = 0; $tested = 0; $adapterReached = @{}; $machineReached = @{}
@@ -876,7 +900,7 @@ In converged deployments, the Storage Connections validator will create a tempor
 
 2. Ping the corresponding adapter on each other node
 
-   Use `ping` to verify that the Storage Adapters can reach each other. Run this block in the same PowerShell session as step 1, so that it reuses `$storageAdapters`. For each storage adapter, it reads this node's address and the address of the adapter with the same name on each other machine (over PowerShell remoting), and pings it from this node's address. Like the check, it uses an adapter's APIPA (169.254.x.x) address when the adapter has one, and its other IPv4 address otherwise. It tests the machines you name on the `$otherMachines = @()` line. It skips an entry for this machine, whether it's this machine's name, FQDN, or IP address, or `localhost`. If you leave that line empty, it takes the other machines from the newest deployment answer file in `C:\MASLogs`, or from the cluster if there is one. It only reads and pings, and changes nothing.
+   Use `ping` to verify that the Storage Adapters can reach each other. Run this block in the same PowerShell session as step 1, so that it reuses `$storageAdapters`. For each storage adapter, it reads this node's address and the address of the adapter with the same name on each other machine (over PowerShell remoting), and pings it from this node's address. Like the check, it uses an adapter's APIPA (169.254.x.x) address when the adapter has one, and its other IPv4 address otherwise. It tests the machines you name on the `$otherMachines = @()` line. It skips an entry for this machine, whether it's this machine's name, FQDN, or IP address, or `localhost`. It skips this machine in the answer file and the cluster too, and it reads them only when the line is empty. If you leave that line empty, it takes the other machines from the newest deployment answer file in `C:\MASLogs`, or from the cluster if there is one. It only reads and pings, and changes nothing.
 
    ```powershell
    & {
@@ -884,21 +908,30 @@ In converged deployments, the Storage Connections validator will create a tempor
        $sameAdapterOnly = $true   # $true: ping only the adapter with the same name on each other machine
        $otherMachines = @()   # names of all the other machines to test; leave empty to read them from the answer file or the cluster
        $self = @($env:COMPUTERNAME, 'localhost') + @(Get-NetIPAddress -ErrorAction SilentlyContinue | ForEach-Object { "$($_.IPAddress)" })
-       $otherMachines = @($otherMachines | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and ($_ -split '\.')[0] -notin $self -and $_ -notin $self })
-       $newest = $null
-       if ($otherMachines.Count -eq 0) { $newest = Get-ChildItem -Path 'C:\MASLogs' -Filter 'Unattended-*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 }
-       if ($newest) {
-           try {
-               $answer = Get-Content -Path $newest.FullName -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-               $otherMachines = @($answer.scaleUnits[0].deploymentData.physicalNodes | Where-Object { $_ -and "$($_.name)" -ne $env:COMPUTERNAME } | ForEach-Object { "$($_.name)" })
+       $notSelf = { param($Names) @($Names | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and ($_ -split '\.')[0] -notin $self -and $_ -notin $self }) }
+       $given = @($otherMachines | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+       $otherMachines = @(& $notSelf $given)
+       if ($given.Count -eq 0) {
+           # Only when the line is empty: read the other machines from the newest answer file, or from the cluster.
+           $newest = Get-ChildItem -Path 'C:\MASLogs' -Filter 'Unattended-*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+           if ($newest) {
+               try {
+                   $answer = Get-Content -Path $newest.FullName -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+                   $otherMachines = @(& $notSelf @($answer.scaleUnits[0].deploymentData.physicalNodes | Where-Object { $_ } | ForEach-Object { $_.name }))
+               }
+               catch { }
            }
-           catch { }
+           if ($otherMachines.Count -eq 0) {
+               $otherMachines = @(& $notSelf @(Get-ClusterNode -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }))
+           }
        }
        if ($otherMachines.Count -eq 0) {
-           $otherMachines = @(Get-ClusterNode -ErrorAction SilentlyContinue | Where-Object { "$($_.Name)" -ne $env:COMPUTERNAME } | ForEach-Object { "$($_.Name)" })
-       }
-       if ($otherMachines.Count -eq 0) {
-           'STORAGE_PING_NOT_RUN: no other machine was found in the newest C:\MASLogs\Unattended-*.json answer file or in the cluster. Put the names of all the other machines on the $otherMachines = @() line at the top of this block, and run it again.'
+           if ($given.Count -gt 0) {
+               'STORAGE_PING_NOT_RUN: the $otherMachines = @() line lists only this machine. Put the names of all the other machines on that line, and run the block again.'
+           }
+           else {
+               'STORAGE_PING_NOT_RUN: no other machine was found in the newest C:\MASLogs\Unattended-*.json answer file or in the cluster. Put the names of all the other machines on the $otherMachines = @() line at the top of this block, and run it again.'
+           }
            return
        }
        $lines = @(); $failed = 0; $tested = 0; $adapterReached = @{}; $machineReached = @{}
@@ -987,7 +1020,7 @@ In converged deployments, the Storage Connections validator will create a tempor
 
 In switchless deployments, you can use ping to verify connectivity between the storage adapters. Reference the [Requirements](#requirements) section for the expected cabling. Depending on which Switchless topology you have deployed, which adapter connects to which other adapter will vary.
 
-Put your storage adapter names on the `$adapterNames` line and run this block on each node. Because the cabling decides which adapter connects to which, it pings every storage adapter on each other machine from each adapter here, using an adapter's APIPA (169.254.x.x) address when it has one, as the check does; the lines it prints show which pairs reply. It tests the machines you name on the `$otherMachines = @()` line. It skips an entry for this machine, whether it's this machine's name, FQDN, or IP address, or `localhost`. If you leave the line empty, it takes the other machines from the newest deployment answer file in `C:\MASLogs`, or from the cluster if there is one. It changes nothing.
+Put your storage adapter names on the `$adapterNames` line and run this block on each node. Because the cabling decides which adapter connects to which, it pings every storage adapter on each other machine from each adapter here, using an adapter's APIPA (169.254.x.x) address when it has one, as the check does; the lines it prints show which pairs reply. It tests the machines you name on the `$otherMachines = @()` line. It skips an entry for this machine, whether it's this machine's name, FQDN, or IP address, or `localhost`. It skips this machine in the answer file and the cluster too, and it reads them only when the line is empty. If you leave the line empty, it takes the other machines from the newest deployment answer file in `C:\MASLogs`, or from the cluster if there is one. It changes nothing.
 
    ```powershell
    & {
@@ -995,21 +1028,30 @@ Put your storage adapter names on the `$adapterNames` line and run this block on
        $sameAdapterOnly = $false   # $true: ping only the adapter with the same name on each other machine
        $otherMachines = @()   # names of all the other machines to test; leave empty to read them from the answer file or the cluster
        $self = @($env:COMPUTERNAME, 'localhost') + @(Get-NetIPAddress -ErrorAction SilentlyContinue | ForEach-Object { "$($_.IPAddress)" })
-       $otherMachines = @($otherMachines | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and ($_ -split '\.')[0] -notin $self -and $_ -notin $self })
-       $newest = $null
-       if ($otherMachines.Count -eq 0) { $newest = Get-ChildItem -Path 'C:\MASLogs' -Filter 'Unattended-*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 }
-       if ($newest) {
-           try {
-               $answer = Get-Content -Path $newest.FullName -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-               $otherMachines = @($answer.scaleUnits[0].deploymentData.physicalNodes | Where-Object { $_ -and "$($_.name)" -ne $env:COMPUTERNAME } | ForEach-Object { "$($_.name)" })
+       $notSelf = { param($Names) @($Names | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and ($_ -split '\.')[0] -notin $self -and $_ -notin $self }) }
+       $given = @($otherMachines | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+       $otherMachines = @(& $notSelf $given)
+       if ($given.Count -eq 0) {
+           # Only when the line is empty: read the other machines from the newest answer file, or from the cluster.
+           $newest = Get-ChildItem -Path 'C:\MASLogs' -Filter 'Unattended-*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+           if ($newest) {
+               try {
+                   $answer = Get-Content -Path $newest.FullName -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+                   $otherMachines = @(& $notSelf @($answer.scaleUnits[0].deploymentData.physicalNodes | Where-Object { $_ } | ForEach-Object { $_.name }))
+               }
+               catch { }
            }
-           catch { }
+           if ($otherMachines.Count -eq 0) {
+               $otherMachines = @(& $notSelf @(Get-ClusterNode -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }))
+           }
        }
        if ($otherMachines.Count -eq 0) {
-           $otherMachines = @(Get-ClusterNode -ErrorAction SilentlyContinue | Where-Object { "$($_.Name)" -ne $env:COMPUTERNAME } | ForEach-Object { "$($_.Name)" })
-       }
-       if ($otherMachines.Count -eq 0) {
-           'STORAGE_PING_NOT_RUN: no other machine was found in the newest C:\MASLogs\Unattended-*.json answer file or in the cluster. Put the names of all the other machines on the $otherMachines = @() line at the top of this block, and run it again.'
+           if ($given.Count -gt 0) {
+               'STORAGE_PING_NOT_RUN: the $otherMachines = @() line lists only this machine. Put the names of all the other machines on that line, and run the block again.'
+           }
+           else {
+               'STORAGE_PING_NOT_RUN: no other machine was found in the newest C:\MASLogs\Unattended-*.json answer file or in the cluster. Put the names of all the other machines on the $otherMachines = @() line at the top of this block, and run it again.'
+           }
            return
        }
        $lines = @(); $failed = 0; $tested = 0; $adapterReached = @{}; $machineReached = @{}
