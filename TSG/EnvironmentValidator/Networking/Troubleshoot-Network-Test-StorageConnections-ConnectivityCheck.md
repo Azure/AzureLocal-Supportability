@@ -438,21 +438,130 @@ The simplest way to validate any configuration changes is to run the storage con
 
 `-DeployAnswerFile` is the deployment answer file, `-PSSession` is a PowerShell session to every machine in the deployment, and `-ProxyEnabled` says whether the deployment uses a proxy. All three commands also take `-PassThru`, which returns the results instead of printing them. The 10.2601 and later commands test storage connections only when they get sessions to at least two machines. For other versions, and for the network validator's other parameters, see the `Network` tab on [Evaluate the deployment readiness of your environment for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/manage/use-environment-checker).
 
-Run the following block on one machine in the deployment, in an elevated Windows PowerShell session. It finds the newest installed AzStackHci.EnvironmentChecker module and picks the command for that version. It uses the newest deployment answer file in `C:\MASLogs` (named `Unattended-<date>.json`); to use another answer file, put its full path on the `$answerFilePath` line. It opens a session to each machine listed in the answer file, by the machine name in the answer file, with the account you're signed in with, runs the check, and removes the sessions. It never prompts. To use another account, such as the machines' local administrator, change the `$credential` line to `$credential = Get-Credential` before you run the block. If your deployment uses a proxy, set `$proxyEnabled` to `$true`; only the 10.2505 to 10.2510 command uses it. On converged deployments the check, like the deployment validation, creates a temporary virtual switch on the storage adapters and test network adapters on it, then removes them. On other deployments it temporarily sets the storage VLAN and a test IP address on each storage adapter, then removes them. Either change can briefly interrupt traffic on the storage adapters, so make sure you can reach each machine through another management interface, such as its BMC, before you run the block.
+Run the following block on one machine in the deployment, in an elevated Windows PowerShell session. It finds the newest installed AzStackHci.EnvironmentChecker module and picks the command for that version. It uses the newest deployment answer file in `C:\MASLogs` (named `Unattended-<date>.json`); to use another answer file, put its full path on the `$answerFilePath` line. It opens a session to each machine listed in the answer file, by the machine name in the answer file, with the account you're signed in with, runs the check, and removes the sessions. It doesn't prompt, with one exception: if a storage adapter has a default route, the validator asks for confirmation before it removes that route. So run the block in an interactive PowerShell window, where you can answer, or remove the default route from the storage adapters before you run it (the compare block below shows each adapter's default route). Where the validator can't ask, its step fails on that machine, the route stays, and that machine isn't tested; the block then prints `STORAGE_CHECK_NOT_TESTED`. To use another account, such as the machines' local administrator, change the `$credential` line to `$credential = Get-Credential` before you run the block. If your deployment uses a proxy, set `$proxyEnabled` to `$true`; only the 10.2505 to 10.2510 command uses it. On converged deployments the check, like the deployment validation, creates a temporary virtual switch on the storage adapters and test network adapters on it, then removes them. On other deployments it sets the storage VLAN on each storage adapter, which restarts the adapter, removes the adapter's IPv4 addresses, and adds a test IP address, which turns DHCP off. When it finishes, it removes the test address. With AzStackHci.EnvironmentChecker 10.2610, the storage VLAN stays set and DHCP stays off on the storage adapters afterwards, and Windows gives each adapter its link-local (169.254.x.x) address back within seconds. On any version, compare the settings before and after the check, as the warning below describes. Either change can briefly interrupt traffic on the storage adapters, so make sure you can reach each machine through another management interface, such as its BMC, before you run the block.
 
-**Changes:** on converged deployments the validator creates a temporary virtual switch and test network adapters on the storage adapters of every machine; on other deployments it sets the storage VLAN and a test IP address on each storage adapter. It removes them when it finishes. It doesn't change other adapters.
+**Changes:** on converged deployments the validator creates a temporary virtual switch and test network adapters on the storage adapters of every machine, and removes them when it finishes. On other deployments it sets the storage VLAN on each storage adapter, replaces the adapter's IPv4 addresses with a test address, and turns DHCP off; when it finishes, it removes the test address. With AzStackHci.EnvironmentChecker 10.2610, the storage VLAN stays set and DHCP stays off afterwards, and each adapter gets its link-local address back. It doesn't change other adapters.
 
 **Plan for:** a time when storage traffic on these machines can be briefly interrupted, and access to each machine through its BMC.
 
 > [!WARNING]
-> If the block is stopped partway, or the session to a machine is lost while the check runs, the validator may not remove its changes, and storage traffic on that machine can stay interrupted. Before you run the block, record each machine's storage adapter settings with the read-only block below, and run it again afterwards. If anything differs, set it back (`Set-NetAdapterAdvancedProperty -Name <adapter> -RegistryKeyword VLANID -RegistryValue <recorded value>`, `Remove-NetIPAddress` for a test address that remains), or follow the cleanup step for your deployment type under **Manual Validation**.
+> If the block is stopped partway, or the session to a machine is lost while the check runs, the validator may not remove its changes, and storage traffic on that machine can stay interrupted. Even when the check finishes, the storage adapters can keep the storage VLAN and have DHCP off. Before you run the block, record each machine's adapter settings with the compare block below, and run that block again afterwards. For each setting that differs, it prints the command that sets it back. Run those commands only for the storage adapters you want back as they were. Or follow the cleanup step for your deployment type under **Manual Validation**.
 
-Run this on each machine, before and after the check. It changes nothing:
+Run this block on each machine, before and after the check. Its first run on a machine saves the VLAN, DHCP state, IPv4 addresses, and default route of every adapter to `adapter-settings-before.json` in the `AzureLocal-StorageConnectionsCheck` folder under `$env:ProgramData`, and prints `STORAGE_SETTINGS_RECORDED`. Each later run compares the adapters with that record.
+
+**Changes:** the first run creates the `AzureLocal-StorageConnectionsCheck` folder under `$env:ProgramData` and saves one file in it. No adapter or network setting changes.
 
 ```powershell
-Get-NetAdapterAdvancedProperty -RegistryKeyword VLANID -ErrorAction SilentlyContinue | Format-Table Name, RegistryValue -AutoSize | Out-Host
-Get-NetIPAddress -AddressFamily IPv4 | Format-Table InterfaceAlias, IPAddress, PrefixLength -AutoSize | Out-Host
-Get-VMSwitch -ErrorAction SilentlyContinue | Format-Table Name, SwitchType -AutoSize | Out-Host
+& {
+    $folder = Join-Path -Path $env:ProgramData -ChildPath 'AzureLocal-StorageConnectionsCheck'
+    $recordPath = Join-Path -Path $folder -ChildPath 'adapter-settings-before.json'
+    $quote = { param($Text) "'" + ("$Text" -replace "'", "''") + "'" }
+    try {
+        $now = @(Get-NetAdapter -ErrorAction Stop | Sort-Object -Property Name | ForEach-Object {
+            $name = "$($_.Name)"
+            $vlan = @(Get-NetAdapterAdvancedProperty -Name $name -RegistryKeyword VLANID -ErrorAction SilentlyContinue)
+            $ipInterface = @(Get-NetIPInterface -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+            [pscustomobject]@{
+                Name          = $name
+                VlanId        = $(if ($vlan.Count -gt 0) { "$(@($vlan[0].RegistryValue)[0])" } else { '' })
+                Dhcp          = $(if ($ipInterface.Count -gt 0) { "$($ipInterface[0].Dhcp)" } else { '' })
+                Addresses     = @(Get-NetIPAddress -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { '{0}/{1}' -f $_.IPAddress, $_.PrefixLength } | Sort-Object)
+                DefaultRoutes = @(Get-NetRoute -InterfaceAlias $name -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | ForEach-Object { "$($_.NextHop)" } | Sort-Object)
+            }
+        })
+        $switches = @()
+        if (Get-Command -Name Get-VMSwitch -ErrorAction SilentlyContinue) { $switches = @(Get-VMSwitch -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name)" } | Sort-Object) }
+    }
+    catch {
+        "STORAGE_SETTINGS_UNAVAILABLE: the adapter settings on $env:COMPUTERNAME couldn't be read. Error: $($_.Exception.Message)"
+        return
+    }
+    $lines = @()
+    if (-not (Test-Path -LiteralPath $recordPath -PathType Leaf)) {
+        try {
+            $null = New-Item -Path $folder -ItemType Directory -Force -ErrorAction Stop
+            $record = [pscustomobject]@{ Computer = $env:COMPUTERNAME; RecordedUtc = [DateTime]::UtcNow.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture); Adapters = $now; Switches = $switches }
+            ConvertTo-Json -InputObject $record -Depth 4 | Set-Content -LiteralPath $recordPath -Encoding UTF8 -ErrorAction Stop
+        }
+        catch {
+            "STORAGE_SETTINGS_UNAVAILABLE: the adapter settings couldn't be saved to $recordPath. Error: $($_.Exception.Message)"
+            return
+        }
+        $result = "STORAGE_SETTINGS_RECORDED: the adapter settings of $env:COMPUTERNAME are saved in $recordPath. Run this block again after the check."
+    }
+    else {
+        try {
+            $before = Get-Content -LiteralPath $recordPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        }
+        catch {
+            "STORAGE_SETTINGS_UNAVAILABLE: $recordPath couldn't be read. Error: $($_.Exception.Message)"
+            return
+        }
+        $oldAdapters = @($before.Adapters | Where-Object { $null -ne $_ })
+        foreach ($old in $oldAdapters) {
+            $name = "$($old.Name)"
+            $match = @($now | Where-Object { $_.Name -eq $name })
+            if ($match.Count -eq 0) { $lines += "  ${name}: this adapter isn't found now."; continue }
+            $new = $match[0]
+            if ("$($old.VlanId)" -ne "$($new.VlanId)") {
+                $lines += "  ${name}: VLAN was '$($old.VlanId)', now '$($new.VlanId)'."
+                if ("$($old.VlanId)" -ne '') { $lines += "    To set it back (this restarts the adapter): Set-NetAdapterAdvancedProperty -Name $(& $quote $name) -RegistryKeyword VLANID -RegistryValue $(& $quote $old.VlanId)" }
+            }
+            if ("$($old.Dhcp)" -ne "$($new.Dhcp)" -and "$($old.Dhcp)" -in @('Enabled', 'Disabled')) {
+                $lines += "  ${name}: DHCP was $($old.Dhcp), now $($new.Dhcp)."
+                $lines += "    To set it back: Set-NetIPInterface -InterfaceAlias $(& $quote $name) -AddressFamily IPv4 -Dhcp $($old.Dhcp)"
+            }
+            $oldAddresses = @($old.Addresses | Where-Object { $_ })
+            $newAddresses = @($new.Addresses | Where-Object { $_ })
+            foreach ($address in $newAddresses) {
+                if ($address -in $oldAddresses) { continue }
+                $lines += "  ${name}: has address $address, which it didn't have before."
+                if ($address -notlike '169.254.*') { $lines += "    To remove it: Remove-NetIPAddress -InterfaceAlias $(& $quote $name) -IPAddress $(& $quote ($address -split '/')[0]) -Confirm:`$false" }
+            }
+            foreach ($address in $oldAddresses) {
+                if ($address -in $newAddresses) { continue }
+                $lines += "  ${name}: no longer has address $address."
+                # DHCP and link-local (169.254.x.x) addresses come back by themselves; only a static address needs adding back.
+                if ("$($old.Dhcp)" -eq 'Disabled' -and $address -notlike '169.254.*') {
+                    $ip, $length = $address -split '/'
+                    $lines += "    To add it back: New-NetIPAddress -InterfaceAlias $(& $quote $name) -IPAddress $(& $quote $ip) -PrefixLength $length"
+                }
+            }
+            $newRoutes = @($new.DefaultRoutes | Where-Object { $_ })
+            foreach ($route in @($old.DefaultRoutes | Where-Object { $_ })) {
+                if ($route -in $newRoutes) { continue }
+                $lines += "  ${name}: no longer has its default route through $route."
+                $lines += "    To add it back: New-NetRoute -InterfaceAlias $(& $quote $name) -DestinationPrefix '0.0.0.0/0' -NextHop $(& $quote $route)"
+            }
+        }
+        $oldNames = @($oldAdapters | ForEach-Object { "$($_.Name)" })
+        foreach ($new in $now) { if ($new.Name -notin $oldNames) { $lines += "  $($new.Name): this adapter didn't exist before the check." } }
+        $oldSwitches = @($before.Switches | Where-Object { $_ })
+        foreach ($switch in $switches) { if ($switch -notin $oldSwitches) { $lines += "  Virtual switch ${switch} didn't exist before the check. Follow the cleanup step for your deployment type under Manual Validation." } }
+
+        if ($lines.Count -eq 0) { $result = "STORAGE_SETTINGS_UNCHANGED: the adapter settings of $env:COMPUTERNAME match the record saved at $($before.RecordedUtc) UTC." }
+        else { $result = "STORAGE_SETTINGS_CHANGED: $(@($lines | Where-Object { $_ -notlike '    *' }).Count) difference(s) on $env:COMPUTERNAME since the record saved at $($before.RecordedUtc) UTC. The lines below name each one, and the command that sets it back where one applies." }
+    }
+
+    $result
+    $lines
+    $now | Format-Table Name, VlanId, Dhcp, @{n='IPv4 addresses';e={$_.Addresses -join ', '}}, @{n='Default route';e={$_.DefaultRoutes -join ', '}} -AutoSize | Out-Host
+}
+```
+
+| Result | What it means | What to do |
+| --- | --- | --- |
+| `STORAGE_SETTINGS_RECORDED` | This was the first run on this machine. It saved the current settings. | Run the storage connection check, then run this block again on this machine. |
+| `STORAGE_SETTINGS_UNCHANGED` | Every adapter has the settings that were recorded before the check. | Nothing to set back on this machine. |
+| `STORAGE_SETTINGS_CHANGED` | At least one setting differs from the record. The lines after it name each difference. | For each storage adapter you want back as it was, run the command its line prints, then run this block again, once. A VLAN command restarts the adapter. A difference without a command, such as a link-local (169.254.x.x) address that changed, needs no step. If a setting you set back is still listed, follow the cleanup step for your deployment type under [Manual Validation](#manual-validation). |
+| `STORAGE_SETTINGS_UNAVAILABLE` | The settings or the record couldn't be read or saved. The line shows the error. | Fix the cause in the error, then run the block again. |
+
+The record stays until you remove it. Remove it when you're done, and before you check again later, so that the next first run records fresh settings:
+
+**Changes:** removes only the `AzureLocal-StorageConnectionsCheck` folder that the compare block created. No adapter setting changes.
+
+```powershell
+Remove-Item -LiteralPath (Join-Path -Path $env:ProgramData -ChildPath 'AzureLocal-StorageConnectionsCheck') -Recurse -Force -ErrorAction SilentlyContinue
 ```
 
 Run this block on one machine in the deployment; it connects to every machine itself.
@@ -554,11 +663,16 @@ Run this block on one machine in the deployment; it connects to every machine it
         }
         $results = @(& $command @parameters | Where-Object { "$($_.Name)" -like '*_Network_Test_StorageConnections_*' })
         $failed = @($results | Where-Object { "$($_.Status)" -ne 'SUCCESS' })
+        # A result whose Detail says (0/0 checks passed) ran no test on that machine, so it isn't a pass.
+        $notTested = @($results | Where-Object { "$($_.Status)" -eq 'SUCCESS' -and "$($_.AdditionalData.Detail)" -match '\(\s*\d+\s*/\s*0\s+checks?\s+passed' })
         if ($results.Count -eq 0) {
             "STORAGE_CHECK_NO_RESULT: $command (AzStackHci.EnvironmentChecker $($version)) returned no storage connection result."
         }
         elseif ($failed.Count -gt 0) {
-            "STORAGE_CHECK_FAILED: $($failed.Count) of $($results.Count) storage connection result(s) from $command (AzStackHci.EnvironmentChecker $($version)) didn't pass."
+            "STORAGE_CHECK_FAILED: $($failed.Count) of $($results.Count) storage connection result(s) from $command (AzStackHci.EnvironmentChecker $($version)) didn't pass.$(if ($notTested.Count -gt 0) { " $($notTested.Count) more ran no test (0/0 checks passed)." })"
+        }
+        elseif ($notTested.Count -gt 0) {
+            "STORAGE_CHECK_NOT_TESTED: $($notTested.Count) of $($results.Count) storage connection result(s) from $command (AzStackHci.EnvironmentChecker $($version)) say 0/0 checks passed, so the validator tested nothing on: $(@($notTested | ForEach-Object { "$($_.TargetResourceID)" }) -join ', ')."
         }
         else {
             "STORAGE_CHECK_PASSED: all $($results.Count) storage connection result(s) from $command (AzStackHci.EnvironmentChecker $($version)) passed."
@@ -577,8 +691,9 @@ The block prints one result line, then each storage connection result with its `
 
 | Result | What it means | What to do |
 | --- | --- | --- |
-| `STORAGE_CHECK_PASSED` | Every storage connection result passed. | Run the deployment validation again. |
+| `STORAGE_CHECK_PASSED` | Every storage connection result passed, and none says `0/0 checks passed`. | Run the deployment validation again. |
 | `STORAGE_CHECK_FAILED` | At least one storage connection result failed. The `Detail` of each failed result names the adapters that couldn't reach each other. | Follow the [Remediation Steps](#remediation-steps) for those connections, then run the block once more. |
+| `STORAGE_CHECK_NOT_TESTED` | No result failed, but at least one result says `SUCCESS` with a `Detail` of `0/0 checks passed`. The validator tested nothing on that machine, so this isn't a pass. One cause is a default route on that machine's storage adapter when the block runs where the validator can't ask for confirmation. | On each machine the line names, run the compare block above, and set back what it lists. Remove the default route from its storage adapters, or run the block in an interactive PowerShell window and answer the prompt. Then run the block once more. If it prints `STORAGE_CHECK_NOT_TESTED` again, use [Manual Validation](#manual-validation). |
 | `STORAGE_CHECK_NO_RESULT` | The command ran but returned no storage connection result, for example because the storage intent didn't need the test. | Run the deployment validation again; it shows whether the check applies. |
 | `STORAGE_CHECK_NO_MODULE` | The AzStackHci.EnvironmentChecker module isn't installed or couldn't be loaded. | Run the deployment validation again instead. |
 | `STORAGE_CHECK_VERSION_NOT_COVERED` | The installed module version isn't in the table above, or that version doesn't have the command in the table or doesn't take its parameters. The block ran nothing. | See the `Network` tab on [Evaluate the deployment readiness of your environment for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/manage/use-environment-checker), or run the deployment validation again. |
@@ -620,14 +735,15 @@ In converged deployments, the Storage Connections validator will create a tempor
    Get-VMNetworkAdapter -ManagementOS | Format-Table Name, SwitchName, MacAddress
    ```
 
-3. On each host, from each VM Network Adapter, ping the other host's _corresponding_ VM Network Adapter using its APIPA IP Address. For example, Host1 VMNet-711 should ping Host2 VMNet-711, and Host1 VMNet-712 should ping Host2 VMNet-712. Run this block in the same PowerShell session as step 2, so that it reuses `$storageVlans`. It reads this host's address on each `VMNet-<VLAN>` adapter, reads the address of the adapter with the same name on each other machine over PowerShell remoting, and pings it from this host's address. It tests the machines you name on the `$otherMachines = @()` line. If you leave that line empty, it takes the other machines from the newest deployment answer file in `C:\MASLogs` (`Unattended-<date>.json`), or from the cluster if there is one. It only reads and pings, and changes nothing.
+3. On each host, from each VM Network Adapter, ping the other host's _corresponding_ VM Network Adapter using its APIPA IP Address. For example, Host1 VMNet-711 should ping Host2 VMNet-711, and Host1 VMNet-712 should ping Host2 VMNet-712. Run this block in the same PowerShell session as step 2, so that it reuses `$storageVlans`. It reads this host's address on each `VMNet-<VLAN>` adapter, reads the address of the adapter with the same name on each other machine over PowerShell remoting, and pings it from this host's address. It tests the machines you name on the `$otherMachines = @()` line. It skips an entry for this machine, whether it's this machine's name, FQDN, or IP address, or `localhost`. If you leave that line empty, it takes the other machines from the newest deployment answer file in `C:\MASLogs` (`Unattended-<date>.json`), or from the cluster if there is one. It only reads and pings, and changes nothing.
 
    ```powershell
    & {
        $adapterNames = @('VMNet-711', 'VMNet-712'); if ($storageVlans) { $adapterNames = @($storageVlans | ForEach-Object { "VMNet-$_" }) }
        $sameAdapterOnly = $true   # $true: ping only the adapter with the same name on each other machine
        $otherMachines = @()   # names of all the other machines to test; leave empty to read them from the answer file or the cluster
-       $otherMachines = @($otherMachines | Where-Object { $_ -and "$_" -ne $env:COMPUTERNAME } | ForEach-Object { "$_" })
+       $self = @($env:COMPUTERNAME, 'localhost') + @(Get-NetIPAddress -ErrorAction SilentlyContinue | ForEach-Object { "$($_.IPAddress)" })
+       $otherMachines = @($otherMachines | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and ($_ -split '\.')[0] -notin $self -and $_ -notin $self })
        $newest = $null
        if ($otherMachines.Count -eq 0) { $newest = Get-ChildItem -Path 'C:\MASLogs' -Filter 'Unattended-*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 }
        if ($newest) {
@@ -689,7 +805,7 @@ In converged deployments, the Storage Connections validator will create a tempor
    | --- | --- | --- |
    | `STORAGE_PING_ALL_OK` | Every adapter on this machine got a reply from the adapter with the same name on each other machine. | Run the block on each other machine too. |
    | `STORAGE_PING_FAILED` | At least one connection got no reply or couldn't be tested. The lines after it name each one. If a line says it couldn't read a machine's adapter addresses, PowerShell remoting to that machine failed, and the line shows how to test that machine by hand. | Go to step 4. |
-   | `STORAGE_PING_NOT_RUN` | The block found no other machine. Before the cluster exists, only the machine the deployment runs from has the answer file. | Put the names of all the other machines on the `$otherMachines = @()` line and run the block again, once. If it still prints this result, the line is empty or has only this machine's name: correct it. |
+   | `STORAGE_PING_NOT_RUN` | The block found no other machine. Before the cluster exists, only the machine the deployment runs from has the answer file. | Put the names of all the other machines on the `$otherMachines = @()` line and run the block again, once. If it still prints this result, the line is empty or lists only this machine (by its name, FQDN, IP address, or `localhost`): correct it. |
 
 4. If any ping fails, check the following:
 
@@ -760,14 +876,15 @@ In converged deployments, the Storage Connections validator will create a tempor
 
 2. Ping the corresponding adapter on each other node
 
-   Use `ping` to verify that the Storage Adapters can reach each other. Run this block in the same PowerShell session as step 1, so that it reuses `$storageAdapters`. For each storage adapter, it reads this node's address and the address of the adapter with the same name on each other machine (over PowerShell remoting), and pings it from this node's address. Like the check, it uses an adapter's APIPA (169.254.x.x) address when the adapter has one, and its other IPv4 address otherwise. It tests the machines you name on the `$otherMachines = @()` line. If you leave that line empty, it takes the other machines from the newest deployment answer file in `C:\MASLogs`, or from the cluster if there is one. It only reads and pings, and changes nothing.
+   Use `ping` to verify that the Storage Adapters can reach each other. Run this block in the same PowerShell session as step 1, so that it reuses `$storageAdapters`. For each storage adapter, it reads this node's address and the address of the adapter with the same name on each other machine (over PowerShell remoting), and pings it from this node's address. Like the check, it uses an adapter's APIPA (169.254.x.x) address when the adapter has one, and its other IPv4 address otherwise. It tests the machines you name on the `$otherMachines = @()` line. It skips an entry for this machine, whether it's this machine's name, FQDN, or IP address, or `localhost`. If you leave that line empty, it takes the other machines from the newest deployment answer file in `C:\MASLogs`, or from the cluster if there is one. It only reads and pings, and changes nothing.
 
    ```powershell
    & {
        $adapterNames = @('ethernet 3', 'ethernet 4'); if ($storageAdapters) { $adapterNames = @($storageAdapters) }
        $sameAdapterOnly = $true   # $true: ping only the adapter with the same name on each other machine
        $otherMachines = @()   # names of all the other machines to test; leave empty to read them from the answer file or the cluster
-       $otherMachines = @($otherMachines | Where-Object { $_ -and "$_" -ne $env:COMPUTERNAME } | ForEach-Object { "$_" })
+       $self = @($env:COMPUTERNAME, 'localhost') + @(Get-NetIPAddress -ErrorAction SilentlyContinue | ForEach-Object { "$($_.IPAddress)" })
+       $otherMachines = @($otherMachines | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and ($_ -split '\.')[0] -notin $self -and $_ -notin $self })
        $newest = $null
        if ($otherMachines.Count -eq 0) { $newest = Get-ChildItem -Path 'C:\MASLogs' -Filter 'Unattended-*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 }
        if ($newest) {
@@ -829,7 +946,7 @@ In converged deployments, the Storage Connections validator will create a tempor
    | --- | --- | --- |
    | `STORAGE_PING_ALL_OK` | Every adapter on this machine got a reply from the adapter with the same name on each other machine. | Run the block on each other machine too. |
    | `STORAGE_PING_FAILED` | At least one connection got no reply or couldn't be tested. The lines after it name each one. If a line says it couldn't read a machine's adapter addresses, PowerShell remoting to that machine failed, and the line shows how to test that machine by hand. | Check each adapter that failed and its ToR configuration, as the next paragraph says. |
-   | `STORAGE_PING_NOT_RUN` | The block found no other machine. Before the cluster exists, only the machine the deployment runs from has the answer file. | Put the names of all the other machines on the `$otherMachines = @()` line and run the block again, once. If it still prints this result, the line is empty or has only this machine's name: correct it. |
+   | `STORAGE_PING_NOT_RUN` | The block found no other machine. Before the cluster exists, only the machine the deployment runs from has the answer file. | Put the names of all the other machines on the `$otherMachines = @()` line and run the block again, once. If it still prints this result, the line is empty or lists only this machine (by its name, FQDN, IP address, or `localhost`): correct it. |
 
    If one specific ping is failing, double review the flow chart above, focussing on the specific adapter and its TOR configuration.
 
@@ -870,14 +987,15 @@ In converged deployments, the Storage Connections validator will create a tempor
 
 In switchless deployments, you can use ping to verify connectivity between the storage adapters. Reference the [Requirements](#requirements) section for the expected cabling. Depending on which Switchless topology you have deployed, which adapter connects to which other adapter will vary.
 
-Put your storage adapter names on the `$adapterNames` line and run this block on each node. Because the cabling decides which adapter connects to which, it pings every storage adapter on each other machine from each adapter here, using an adapter's APIPA (169.254.x.x) address when it has one, as the check does; the lines it prints show which pairs reply. It tests the machines you name on the `$otherMachines = @()` line. If you leave the line empty, it takes the other machines from the newest deployment answer file in `C:\MASLogs`, or from the cluster if there is one. It changes nothing.
+Put your storage adapter names on the `$adapterNames` line and run this block on each node. Because the cabling decides which adapter connects to which, it pings every storage adapter on each other machine from each adapter here, using an adapter's APIPA (169.254.x.x) address when it has one, as the check does; the lines it prints show which pairs reply. It tests the machines you name on the `$otherMachines = @()` line. It skips an entry for this machine, whether it's this machine's name, FQDN, or IP address, or `localhost`. If you leave the line empty, it takes the other machines from the newest deployment answer file in `C:\MASLogs`, or from the cluster if there is one. It changes nothing.
 
    ```powershell
    & {
        $adapterNames = @('ethernet 3', 'ethernet 4') # your storage adapter names
        $sameAdapterOnly = $false   # $true: ping only the adapter with the same name on each other machine
        $otherMachines = @()   # names of all the other machines to test; leave empty to read them from the answer file or the cluster
-       $otherMachines = @($otherMachines | Where-Object { $_ -and "$_" -ne $env:COMPUTERNAME } | ForEach-Object { "$_" })
+       $self = @($env:COMPUTERNAME, 'localhost') + @(Get-NetIPAddress -ErrorAction SilentlyContinue | ForEach-Object { "$($_.IPAddress)" })
+       $otherMachines = @($otherMachines | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and ($_ -split '\.')[0] -notin $self -and $_ -notin $self })
        $newest = $null
        if ($otherMachines.Count -eq 0) { $newest = Get-ChildItem -Path 'C:\MASLogs' -Filter 'Unattended-*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 }
        if ($newest) {
@@ -941,4 +1059,4 @@ Put your storage adapter names on the `$adapterNames` line and run this block on
    | --- | --- | --- |
    | `STORAGE_PING_ALL_OK` | Every adapter on this machine got a reply from an adapter on another machine, and every other machine replied to at least one adapter on this machine. | Run the block on each other machine too, so that every cable is tested. |
    | `STORAGE_PING_FAILED` | An adapter on this machine reached no other machine, or another machine wasn't reached by any adapter here. The lines after it name each one. If a line says it couldn't read a machine's adapter addresses, PowerShell remoting to that machine failed, and the line shows how to test that machine by hand. | Check the cable on each adapter the lines name, against the expected cabling in [Requirements](#requirements). |
-   | `STORAGE_PING_NOT_RUN` | The block found no other machine. Before the cluster exists, only the machine the deployment runs from has the answer file. | Put the names of all the other machines on the `$otherMachines = @()` line and run the block again, once. If it still prints this result, the line is empty or has only this machine's name: correct it. |
+   | `STORAGE_PING_NOT_RUN` | The block found no other machine. Before the cluster exists, only the machine the deployment runs from has the answer file. | Put the names of all the other machines on the `$otherMachines = @()` line and run the block again, once. If it still prints this result, the line is empty or lists only this machine (by its name, FQDN, IP address, or `localhost`): correct it. |
