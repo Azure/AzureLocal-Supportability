@@ -68,7 +68,7 @@ As state above this cmdlet has an issue with handling secret rotation. If someon
 
 ## **(No Production Impact)** Restart LCM Extension on all Nodes
 
-We have found that LCM Controller will continue to use a certificate after we have performed secret rotation. This will restart LCM Controller on the node in which it is running. Paste the following script them run ```Restart-LCM```.
+We have found that LCM Controller will continue to use a certificate after we have performed secret rotation. This will restart LCM Controller on the node in which it is running. Paste the following script them run ```Restart-LCM```. Run it once, from one cluster node: it reaches every node itself, so running it on each node repeats the work.
 
 ```powershell
 Function Restart-LCM {
@@ -99,7 +99,7 @@ Function Restart-LCM {
 
 ## Ensure Root Certificates are installed on all Nodes
 
-This script will ensure that the root certificates are correctly installed on all nodes. Once you paste the script you can run in the same window as many times as you want by running ```Import-AzureLocalRoots```.
+This script will ensure that the root certificates are correctly installed on all nodes. Once you paste the script you can run in the same window as many times as you want by running ```Import-AzureLocalRoots```. Run it once, from one cluster node: it reaches every node itself, so running it on each node repeats the work.
 
 ### Script
 
@@ -173,7 +173,7 @@ Function Import-AzureLocalRoots {
 
 This script moves all Azure Local Clustered Services to a new node and then restarts all local Azure Local services. The output is somewhat verbose, but it indicates when all services are being moved or restarted.
 
-Once you paste the Cmdlet you can run it by calling ```Restart-AzureLocalServices```.
+Once you paste the Cmdlet you can run it by calling ```Restart-AzureLocalServices```. Run it once, from one cluster node: it reaches every node itself, so running it on each node repeats the work.
 
 ### Script
 ```powershell

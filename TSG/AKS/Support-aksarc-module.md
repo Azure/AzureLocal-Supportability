@@ -98,11 +98,41 @@ If the module was already installed, update it before you use it, so that you ru
 
 ### Test for known issues
 
-Run this command to check if your cluster is running into any of the known issues.
+Run this check to find out whether your cluster is running into any of the known issues. It only reads: it doesn't install the module and doesn't fix anything. If the module isn't installed, it prints `SUPPORT_AKSARC_MODULE_MISSING` and tests nothing; install the module as described in [Installation](#installation), which is a separate step, and then run this check again.
 
 ```powershell
-Test-SupportAksArcKnownIssues
-
+& {
+    if ($PSVersionTable.PSEdition -ne 'Desktop') {
+        'SUPPORT_AKSARC_WRONG_SHELL: this is PowerShell 7. Nothing was tested. Open Windows PowerShell 5.1 as described in Prerequisites, and run this check again.'
+        return
+    }
+    if (-not (Get-Module -Name Support.AksArc -ListAvailable)) {
+        'SUPPORT_AKSARC_MODULE_MISSING: the Support.AksArc module isn''t installed on this machine. Nothing was tested. Install it as described in Installation, and then run this check again.'
+        return
+    }
+    $testErrors = $null
+    try {
+        $results = @(Test-SupportAksArcKnownIssues -ErrorVariable testErrors)
+    }
+    catch {
+        "SUPPORT_AKSARC_TEST_ERROR: $($_.Exception.Message)"
+        return
+    }
+    $critical = @(@($testErrors) | Where-Object { "$_" -match '^Critical Test ' })
+    $failed = @($results | Where-Object { "$($_.Status)" -in 'Failed', 'Error' })
+    $warned = @($results | Where-Object { "$($_.Status)" -eq 'Warning' })
+    if ($critical.Count -gt 0) { "SUPPORT_AKSARC_CRITICAL_TEST_FAILED: $($critical[0])" }
+    elseif ($results.Count -eq 0 -and @($testErrors).Count -gt 0) {
+        $remote = @(@($testErrors) | Where-Object { "$_" -match 'not over remote powershell' })
+        if ($remote.Count -gt 0) { "SUPPORT_AKSARC_TEST_ERROR: $($remote[0])" } else { "SUPPORT_AKSARC_TEST_ERROR: $(@($testErrors)[-1])" }
+        @($testErrors) | Where-Object { "$_" -match 'Remote PowerShell is not available on node' } | ForEach-Object { "  $_" }
+    }
+    elseif ($results.Count -eq 0) { 'SUPPORT_AKSARC_TEST_DID_NOT_RUN: the test returned no results.' }
+    elseif ($failed.Count -gt 0) { "SUPPORT_AKSARC_ISSUES_FOUND: $($failed.Count) of $($results.Count) tests show Failed or Error." }
+    elseif ($warned.Count -gt 0) { "SUPPORT_AKSARC_WARNINGS_ONLY: $($warned.Count) of $($results.Count) tests show Warning; none failed." }
+    else { "SUPPORT_AKSARC_NO_ISSUES: all $($results.Count) tests passed." }
+    $results | Format-Table TestName, Status, Message -AutoSize -Wrap | Out-String -Width 4096
+}
 ```
 
 The test takes about a minute on a three-machine instance. Version 1.3.164 of the module runs 23 tests. They check, on every machine that is Up:
@@ -116,16 +146,18 @@ The test takes about a minute on a three-machine instance. Version 1.3.164 of th
 
 It only reports what it finds. It doesn't fix anything. Most tests skip machines that are Down or Paused. The Failover Cluster and Hyper-V Virtual Machine Management service tests check every machine in the cluster, so a machine that is Down makes the Failover Cluster test fail and stops the run with the `Critical Test` error. Bring that machine back Up, or find out why it's Down, before you act on the results. While it runs, it also prints many `VERBOSE:` progress lines. They're expected.
 
-The output ends with a summary line, followed by a table that lists each test with its `TestName`, its `Status`, and a `Message`. For example output, see [Use the Support tool to troubleshoot and fix Azure Local infrastructure problems](https://learn.microsoft.com/azure/azure-local/manage/remediate-support-tool-infrastructure). Use this table to decide what to do next:
+The module prints its own summary line before the check's result. The check's result is the line that starts with `SUPPORT_AKSARC_`, followed by a table that lists each test with its `TestName`, its `Status`, and a `Message`. For example output, see [Use the Support tool to troubleshoot and fix Azure Local infrastructure problems](https://learn.microsoft.com/azure/azure-local/manage/remediate-support-tool-infrastructure). Use this table to decide what to do next:
 
-| What you see | What it means | What to do |
+| Result | What it means | What to do |
 | --- | --- | --- |
-| The summary `All tests passed successfully.`, and every test in the table shows `Passed` | The module found no known issue. | Don't run the remediation command. If you still have a problem, see [Support](#support). |
-| The summary `Some tests failed. Run Invoke-SupportAksArcRemediation to remediate issues.`, and one or more tests in the table show `Failed` or `Error` | The module found a known issue, or a test couldn't finish. | Run the remediation command in the next section. |
-| No table, and the error `Critical Test Failover Cluster service not responsive or not running failed: Failover Cluster service is not running on node: <machine>. Exception: A parameter cannot be found that matches parameter name 'ComputerName'.` | You ran the test in PowerShell 7. The result isn't valid. | Don't run the remediation command. Open Windows PowerShell 5.1 as described in [Prerequisites](#prerequisites), and run the test again. |
-| No table, and any other error `Critical Test <test name> failed: <message>` | A critical check failed. The module stops, because the later results can't be trusted. | Run the remediation command in the next section. |
-| The error `Please ensure you are running this script directly on the host and not over remote powershell` | The module couldn't reach every machine that is Up over PowerShell remoting. It ran no tests. | Don't run the remediation command. Sign in directly to a machine as described in [Prerequisites](#prerequisites). If you already did, fix PowerShell remoting to the machine named in the error `Remote PowerShell is not available on node: <machine>`, and then run the test again. |
-| The summary `Tests completed with warnings. Review warning details before remediation.`, and the tests in the table show only `Passed` or `Warning` | The module found a condition to review, such as no isolated user storage container. | Read the `Message` of each `Warning` test and follow it. The remediation command doesn't change anything for a warning. |
+| `SUPPORT_AKSARC_NO_ISSUES`, after the module's summary `All tests passed successfully.` | The module found no known issue. | Don't run the remediation command. If you still have a problem, see [Support](#support). |
+| `SUPPORT_AKSARC_ISSUES_FOUND`, after the module's summary `Some tests failed. Run Invoke-SupportAksArcRemediation to remediate issues.` | The module found a known issue, or a test couldn't finish. The table shows which tests show `Failed` or `Error`. | Run the remediation command in the next section. |
+| `SUPPORT_AKSARC_WARNINGS_ONLY`, after the module's summary `Tests completed with warnings. Review warning details before remediation.` | The module found a condition to review, such as no isolated user storage container. | Read the `Message` of each `Warning` test and follow it. The remediation command doesn't change anything for a warning. |
+| `SUPPORT_AKSARC_CRITICAL_TEST_FAILED: Critical Test <test name> failed: <message>` | A critical check failed. The module stops, because the later results can't be trusted. | Run the remediation command in the next section. |
+| `SUPPORT_AKSARC_TEST_ERROR` with `Please ensure you are running this script directly on the host and not over remote powershell` | The module couldn't reach every machine that is Up over PowerShell remoting. It ran no tests. | Don't run the remediation command. Sign in directly to a machine as described in [Prerequisites](#prerequisites). If you already did, fix PowerShell remoting to the machine named in the error `Remote PowerShell is not available on node: <machine>`, and then run the check again. |
+| `SUPPORT_AKSARC_TEST_ERROR` with any other message, or `SUPPORT_AKSARC_TEST_DID_NOT_RUN` | The test couldn't run. | Don't run the remediation command. Read the message, fix its cause, and run the check again once. If it prints the same result again, see [Support](#support). |
+| `SUPPORT_AKSARC_MODULE_MISSING` | The module isn't installed, so nothing was tested. | Install it as described in [Installation](#installation), and then run the check again. |
+| `SUPPORT_AKSARC_WRONG_SHELL` | You ran the check in PowerShell 7, where the module reports a Failover Cluster service failure that isn't real. | Open Windows PowerShell 5.1 as described in [Prerequisites](#prerequisites), and run the check again. |
 
 ### Test for issues with remediation
 
