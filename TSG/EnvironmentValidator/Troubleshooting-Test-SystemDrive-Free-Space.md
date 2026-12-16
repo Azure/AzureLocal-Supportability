@@ -269,7 +269,8 @@ is running on it. On a machine in a cluster, the update checks always run.
 and restarts the `wuauserv` and BITS services. Files in use are skipped. It doesn't
 change any other folder, service, or setting. If a solution update is downloading,
 preparing, health checking, installing, or scheduled to install, a health check is
-running, an update schedule is pending or starting, `Get-CauRun` doesn't report
+running (including a system health check that `Get-SolutionUpdateEnvironment` reports),
+an update schedule is pending or starting, `Get-CauRun` doesn't report
 `RunNotInProgress` or `RunFailed`, or the update state can't be read, it changes
 nothing. On a machine that isn't in a cluster yet, it skips these update checks.
 
@@ -303,6 +304,7 @@ nothing. On a machine that isn't in a cluster yet, it skips these update checks.
         # Don't stop the services or delete files while an update or a health check may be running.
         try {
             $updates = @(Get-SolutionUpdate -ErrorAction Stop 4>$null)
+            $environments = @(Get-SolutionUpdateEnvironment -ErrorAction Stop 4>$null)
             $schedules = @()
             if (Get-Command Get-SolutionUpdateSchedule -ErrorAction SilentlyContinue) {
                 $schedules = @(Get-SolutionUpdateSchedule -ErrorAction Stop | Where-Object { "$($_.State)" -in 'Pending', 'NotReady', 'Triggering' })
@@ -314,9 +316,10 @@ nothing. On a machine that isn't in a cluster yet, it skips these update checks.
             return
         }
         $active = @($updates | Where-Object { ("$($_.State)" -in 'Downloading', 'Preparing', 'HealthChecking', 'Installing', 'ScanInProgress', 'ScheduledToInstall') -or ("$($_.HealthState)" -eq 'InProgress') })
+        $active += @($environments | Where-Object { "$($_.HealthState)" -eq 'InProgress' })
         $cauState = if ($cauRun.Count -gt 0) { "$($cauRun[0])" } else { 'nothing' }
         if ($active.Count -gt 0 -or $schedules.Count -gt 0 -or @('RunNotInProgress', 'RunFailed') -notcontains $cauState) {
-            Write-Output ('SYSTEM_DRIVE_RECLAIM_BLOCKED: an update or a health check may be running or about to start ({0} solution update(s) in progress, health checking, or scheduled; {1} update schedule(s) pending or starting; Get-CauRun reports {2}), so nothing was deleted.' -f $active.Count, $schedules.Count, $cauState)
+            Write-Output ('SYSTEM_DRIVE_RECLAIM_BLOCKED: an update or a health check may be running or about to start ({0} solution update(s) or health check(s) in progress or scheduled; {1} update schedule(s) pending or starting; Get-CauRun reports {2}), so nothing was deleted.' -f $active.Count, $schedules.Count, $cauState)
             return
         }
     }
@@ -376,7 +379,7 @@ nothing. On a machine that isn't in a cluster yet, it skips these update checks.
 | `SYSTEM_DRIVE_LOW_NONE` | The machine has at least 30 GB free again. | Go to [4. Verify the fix](#4-verify-the-fix). |
 | `SYSTEM_DRIVE_LOW_CONFIRMED` | The cleanup ran, and the machine still has less than 30 GB free. | Go to [Remaining fixes if the machine is still low](#remaining-fixes-if-the-machine-is-still-low). |
 | `SYSTEM_DRIVE_SERVICES_NOT_RUNNING` | The Windows Update or BITS service that the line names didn't start again. The temporary files weren't deleted. | Start it with `Start-Service -Name wuauserv, bits`, and check that `Get-Service -Name wuauserv, bits` shows both as `Running`. If a service doesn't start, see [When to escalate](#when-to-escalate). Then run this block once more. |
-| `SYSTEM_DRIVE_RECLAIM_BLOCKED` | A solution update or a health check may be running or about to start. Nothing was deleted. | Wait until `Get-SolutionUpdate` shows no update downloading, preparing, health checking, installing, or scheduled, no update schedule is pending or starting, and `Get-CauRun` reports `RunNotInProgress` or `RunFailed`. Then run this block once more. If it prints this result again, see [When to escalate](#when-to-escalate). |
+| `SYSTEM_DRIVE_RECLAIM_BLOCKED` | A solution update or a health check may be running or about to start. Nothing was deleted. | Wait until `Get-SolutionUpdate` shows no update downloading, preparing, health checking, installing, or scheduled, `Get-SolutionUpdateEnvironment` doesn't show `HealthState` `InProgress`, no update schedule is pending or starting, and `Get-CauRun` reports `RunNotInProgress` or `RunFailed`. Then run this block once more. If it prints this result again, see [When to escalate](#when-to-escalate). |
 | `SYSTEM_DRIVE_UPDATE_STATE_UNKNOWN` | The block couldn't read the update state, or couldn't tell whether the machine is in a cluster. Nothing was deleted. | Go to [Remaining fixes if the machine is still low](#remaining-fixes-if-the-machine-is-still-low). |
 | `SYSTEM_DRIVE_CHECK_UNAVAILABLE` | The free space of `C:` couldn't be read. | Run this block once more. If it prints this result again, see [When to escalate](#when-to-escalate). |
 
