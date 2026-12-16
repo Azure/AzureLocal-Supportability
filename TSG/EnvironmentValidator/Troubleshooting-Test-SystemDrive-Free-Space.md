@@ -154,15 +154,32 @@ has `Status` of `0` or `SUCCESS`; a failing result has a non-zero status or
 
 ### 1. Confirm which machine is low
 
-Check the free space directly on each machine:
+Check the free space directly on each machine. This check is read-only. It prints
+one result on the first line, then the free space it measured:
 
 ```powershell
-Get-PSDrive C | Select-Object @{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}},
-                              @{n='UsedGB';e={[math]::Round($_.Used/1GB,1)}}
+& {
+    try {
+        $drive = Get-PSDrive -Name C -ErrorAction Stop
+    }
+    catch {
+        Write-Output ('SYSTEM_DRIVE_CHECK_UNAVAILABLE: {0}' -f $_.Exception.Message)
+        return
+    }
+    $freeGB = [math]::Round($drive.Free / 1GB, 1)
+    $usedGB = [math]::Round($drive.Used / 1GB, 1)
+    if ($freeGB -lt 30) { Write-Output 'SYSTEM_DRIVE_LOW_CONFIRMED' } else { Write-Output 'SYSTEM_DRIVE_LOW_NONE' }
+    Write-Output ('Machine {0}: {1} GB free and {2} GB used on C:. The check needs at least 30 GB free.' -f $env:COMPUTERNAME, $freeGB, $usedGB)
+}
 ```
 
-If `FreeGB` is below 30, this check will fail on that machine. To check every
-machine in the cluster at once:
+| Result | What it means | What to do |
+| --- | --- | --- |
+| `SYSTEM_DRIVE_LOW_CONFIRMED` | This machine has less than 30 GB free, so this check fails on it. | Go to [2. Find what is using the system drive](#2-find-what-is-using-the-system-drive). |
+| `SYSTEM_DRIVE_LOW_NONE` | This machine has at least 30 GB free. | Run the check on the other machines. If none of them prints `SYSTEM_DRIVE_LOW_CONFIRMED`, go to [4. Verify the fix](#4-verify-the-fix) to refresh the result the portal shows. |
+| `SYSTEM_DRIVE_CHECK_UNAVAILABLE` | The free space of `C:` couldn't be read. | Run the check once more. If it prints this result again, see [When to escalate](#when-to-escalate). |
+
+To check every machine in the cluster at once:
 
 ```powershell
 Invoke-Command -ComputerName (Get-ClusterNode).Name -ScriptBlock {
@@ -202,8 +219,10 @@ follow the dedicated guide:
 
 ### 3. Reclaim space safely
 
-Work top to bottom. Tier 1 is safe and Microsoft-supported. Stop once the machine
-is back above 30 GB free with some margin.
+Start with the [quick fix](#quick-fix-clear-the-windows-update-cache-and-temporary-files)
+below. It runs Tier 1b and Tier 1d, which only remove downloaded update files and
+temporary files, and then measures the free space again. Continue with the rest of
+Tier 1, then Tier 2, only if it still prints `SYSTEM_DRIVE_LOW_CONFIRMED`.
 
 **Production safety at a glance.** None of the steps below require cluster downtime
 or a reboot. A few need light coordination:
@@ -228,6 +247,88 @@ Suspend-ClusterNode -Name <node> -Drain    # move workloads off this machine
 Resume-ClusterNode  -Name <node>           # return the machine to service
 ```
 
+#### Quick fix: clear the Windows Update cache and temporary files
+
+Run this block on the affected machine. It does Tier 1b and Tier 1d below in one
+step, then checks the free space again. It doesn't run while a solution update is in
+progress, because clearing the cache briefly stops the Windows Update and BITS
+services. Don't run it during an upgrade either.
+
+**Changes:** Deletes the files in `C:\Windows\SoftwareDistribution\Download`,
+`C:\Windows\Temp`, and the temporary folder of the account that runs it, and stops
+and restarts the `wuauserv` and BITS services. Files in use are skipped. It doesn't
+change any other folder, service, or setting. If a solution update is downloading,
+preparing, health checking, installing, or scheduled to install, it changes nothing.
+
+```powershell
+& {
+    try {
+        $active = @(Get-SolutionUpdate -ErrorAction Stop | Where-Object { "$($_.State)" -in 'Downloading', 'Preparing', 'HealthChecking', 'Installing', 'ScheduledToInstall' })
+    }
+    catch {
+        Write-Output ('SYSTEM_DRIVE_RECLAIM_NOT_RUN: could not read the solution update state, so nothing was deleted: {0}' -f $_.Exception.Message)
+        return
+    }
+    if ($active.Count -gt 0) {
+        Write-Output ('SYSTEM_DRIVE_RECLAIM_NOT_RUN: {0} solution update(s) in progress or scheduled, so nothing was deleted.' -f $active.Count)
+        return
+    }
+    $beforeGB = [math]::Round((Get-PSDrive -Name C -ErrorAction Stop).Free / 1GB, 1)
+    try {
+        Stop-Service -Name wuauserv, bits -ErrorAction Stop
+        Remove-Item 'C:\Windows\SoftwareDistribution\Download\*' -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    catch {
+        Write-Output ('Note: the Windows Update cache was not cleared: {0}' -f $_.Exception.Message)
+    }
+    finally {
+        Start-Service -Name wuauserv, bits -ErrorAction SilentlyContinue
+    }
+    Remove-Item C:\Windows\Temp\* -Recurse -Force -ErrorAction SilentlyContinue
+    if (-not [string]::IsNullOrWhiteSpace($env:TEMP)) {
+        Remove-Item (Join-Path -Path $env:TEMP -ChildPath '*') -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    $afterGB = [math]::Round((Get-PSDrive -Name C -ErrorAction Stop).Free / 1GB, 1)
+    if ($afterGB -lt 30) { Write-Output 'SYSTEM_DRIVE_LOW_CONFIRMED' } else { Write-Output 'SYSTEM_DRIVE_LOW_NONE' }
+    Write-Output ('Machine {0}: {1} GB free on C: before, {2} GB after. The check needs at least 30 GB free.' -f $env:COMPUTERNAME, $beforeGB, $afterGB)
+}
+```
+
+| Result | What to do |
+| --- | --- |
+| `SYSTEM_DRIVE_LOW_NONE` | Go to [4. Verify the fix](#4-verify-the-fix). |
+| `SYSTEM_DRIVE_LOW_CONFIRMED` | The machine is still low. Continue with the paragraph below. |
+| `SYSTEM_DRIVE_RECLAIM_NOT_RUN` | Nothing was deleted. Wait until `Get-SolutionUpdate` shows the update as failed or finished, then run this block once more. If it prints this result again, see [When to escalate](#when-to-escalate). |
+
+**Stop here and confirm.** If the machine is still low after the quick fix, the
+administrator who manages the cluster decides which of the remaining steps below to
+run on this machine, top to bottom: Tier 1a and Tier 1c, then Tier 2 if the machine
+is still low. Tier 1a can take several minutes, Tier 1c deletes crash dumps an open
+support case might need, and Tier 2 erases event log history. Done when the check
+below prints `SYSTEM_DRIVE_LOW_NONE` on this machine.
+
+After the chosen steps, run this read-only check on this machine:
+
+```powershell
+& {
+    try {
+        $drive = Get-PSDrive -Name C -ErrorAction Stop
+    }
+    catch {
+        Write-Output ('SYSTEM_DRIVE_CHECK_UNAVAILABLE: {0}' -f $_.Exception.Message)
+        return
+    }
+    $freeGB = [math]::Round($drive.Free / 1GB, 1)
+    if ($freeGB -lt 30) { Write-Output 'SYSTEM_DRIVE_LOW_CONFIRMED' } else { Write-Output 'SYSTEM_DRIVE_LOW_NONE' }
+    Write-Output ('Machine {0}: {1} GB free on C:. The check needs at least 30 GB free.' -f $env:COMPUTERNAME, $freeGB)
+}
+```
+
+| Result | What to do |
+| --- | --- |
+| `SYSTEM_DRIVE_LOW_NONE` | Go to [4. Verify the fix](#4-verify-the-fix). |
+| `SYSTEM_DRIVE_LOW_CONFIRMED` after Tier 2, or `SYSTEM_DRIVE_CHECK_UNAVAILABLE` | See [When to escalate](#when-to-escalate). |
+
 #### Tier 1: safe to reclaim now
 
 **a. Clean the Windows component store (WinSxS).** This removes superseded update
@@ -241,8 +342,8 @@ afterward, a maintenance reboot completes the cleanup.
 Dism.exe /Online /Cleanup-Image /StartComponentCleanup
 ```
 
-**b. Clear the Windows Update download cache.** Safe to clear; Windows re-downloads
-what it needs. Do not run this while a solution update or upgrade is in progress,
+**b. Clear the Windows Update download cache.** The quick fix above already does
+this. Safe to clear; Windows re-downloads what it needs. Do not run this while a solution update or upgrade is in progress,
 because it briefly stops the Windows Update (`wuauserv`) and BITS services. Outside
 an active update there is no workload impact.
 
@@ -265,8 +366,8 @@ Remove-Item C:\Windows\LiveKernelReports\* -Recurse -Force -ErrorAction Silently
 Remove-Item "$env:ProgramData\Microsoft\Windows\WER\ReportQueue\*" -Recurse -Force -ErrorAction SilentlyContinue
 ```
 
-**d. Clear temporary files.** Safe in production; this deletes files only, and
-files in use are skipped.
+**d. Clear temporary files.** The quick fix above already does this. Safe in
+production; this deletes files only, and files in use are skipped.
 
 ```powershell
 Remove-Item C:\Windows\Temp\* -Recurse -Force -ErrorAction SilentlyContinue
@@ -346,13 +447,32 @@ or updates, and it does not fix the underlying cause.
 
 ### 4. Verify the fix
 
-First confirm the machine is back above the minimum:
+First confirm the machine is back above the minimum. This is the same read-only
+check as in step 1:
 
 ```powershell
-Get-PSDrive C | Select-Object @{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}
+& {
+    try {
+        $drive = Get-PSDrive -Name C -ErrorAction Stop
+    }
+    catch {
+        Write-Output ('SYSTEM_DRIVE_CHECK_UNAVAILABLE: {0}' -f $_.Exception.Message)
+        return
+    }
+    $freeGB = [math]::Round($drive.Free / 1GB, 1)
+    $usedGB = [math]::Round($drive.Used / 1GB, 1)
+    if ($freeGB -lt 30) { Write-Output 'SYSTEM_DRIVE_LOW_CONFIRMED' } else { Write-Output 'SYSTEM_DRIVE_LOW_NONE' }
+    Write-Output ('Machine {0}: {1} GB free and {2} GB used on C:. The check needs at least 30 GB free.' -f $env:COMPUTERNAME, $freeGB, $usedGB)
+}
 ```
 
-Then re-validate. You have two options.
+| Result | What to do |
+| --- | --- |
+| `SYSTEM_DRIVE_LOW_NONE` | Re-validate with one of the two options below. |
+| `SYSTEM_DRIVE_LOW_CONFIRMED` | Go to [3. Reclaim space safely](#3-reclaim-space-safely) once more. If this check prints `SYSTEM_DRIVE_LOW_CONFIRMED` again after that, see [When to escalate](#when-to-escalate). |
+| `SYSTEM_DRIVE_CHECK_UNAVAILABLE` | Run the check once more. If it prints this result again, see [When to escalate](#when-to-escalate). |
+
+You have two options to re-validate.
 
 **Fast: run just this one validator.** The Environment Checker module ships on every
 Azure Local machine, so you can run this single hardware check directly and get a
@@ -407,6 +527,8 @@ Open a support case if any of the following are true:
   a connectivity or update cause.
 - The machine is at or near zero free space and will not boot or stay in the
   cluster.
+- The quick fix in step 3 keeps printing `SYSTEM_DRIVE_RECLAIM_NOT_RUN` after the
+  solution update has failed or finished.
 
 ## Related
 
