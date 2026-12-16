@@ -221,8 +221,9 @@ follow the dedicated guide:
 
 Start with the [quick fix](#quick-fix-clear-the-windows-update-cache-and-temporary-files)
 below. It runs Tier 1b and Tier 1d, which only remove downloaded update files and
-temporary files, and then measures the free space again. Continue with the rest of
-Tier 1, then Tier 2, only if it still prints `SYSTEM_DRIVE_LOW_CONFIRMED`.
+temporary files, and then measures the free space again. Its result table says
+when to continue with [Remaining fixes if the machine is still low](#remaining-fixes-if-the-machine-is-still-low),
+which covers the rest of Tier 1 and Tier 2.
 
 **Production safety at a glance.** None of the steps below require cluster downtime
 or a reboot. A few need light coordination:
@@ -250,9 +251,10 @@ Resume-ClusterNode  -Name <node>           # return the machine to service
 #### Quick fix: clear the Windows Update cache and temporary files
 
 Run this block on the affected machine. It does Tier 1b and Tier 1d below in one
-step, then checks the free space again. It doesn't run while a solution update is in
-progress, because clearing the cache briefly stops the Windows Update and BITS
-services. Don't run it during an upgrade either.
+step, then measures the free space again. It reads the solution update state first
+and deletes nothing while a solution update or a health check is in progress,
+because clearing the cache briefly stops the Windows Update and BITS services. Don't
+run it while an upgrade is in progress either.
 
 On a machine that isn't in a cluster yet (during deployment, or the new machine in an
 Add Node operation), there is no solution update or Cluster-Aware Updating state to
@@ -266,10 +268,17 @@ is running on it. On a machine in a cluster, the update checks always run.
 `C:\Windows\Temp`, and the temporary folder of the account that runs it, and stops
 and restarts the `wuauserv` and BITS services. Files in use are skipped. It doesn't
 change any other folder, service, or setting. If a solution update is downloading,
-preparing, health checking, installing, or scheduled to install, an update schedule is
-pending or starting, or `Get-CauRun` doesn't report `RunNotInProgress` or `RunFailed`,
-it changes nothing. On a machine that isn't in a cluster yet, it skips these update
-checks.
+preparing, health checking, installing, or scheduled to install, a health check is
+running, an update schedule is pending or starting, `Get-CauRun` doesn't report
+`RunNotInProgress` or `RunFailed`, or the update state can't be read, it changes
+nothing. On a machine that isn't in a cluster yet, it skips these update checks.
+
+> [!WARNING]
+> This block permanently deletes the downloaded update files in
+> `C:\Windows\SoftwareDistribution\Download`, and the files in `C:\Windows\Temp` and in
+> the temporary folder of the account that runs it. This can't be undone. Windows
+> downloads the update files again when it needs them, but a temporary file that a
+> program or an open support case still needs is gone.
 
 ```powershell
 & {
@@ -286,14 +295,14 @@ checks.
         }
     }
     catch {
-        Write-Output ('SYSTEM_DRIVE_RECLAIM_NOT_RUN: could not tell whether this machine is in a cluster, so nothing was deleted: {0}' -f $_.Exception.Message)
+        Write-Output ('SYSTEM_DRIVE_UPDATE_STATE_UNKNOWN: could not tell whether this machine is in a cluster, so nothing was deleted: {0}' -f $_.Exception.Message)
         return
     }
     $inCluster = ($clusterService.Count -gt 0 -and "$($clusterService[0].Status)" -eq 'Running') -or $hasClusterDb
     if ($inCluster) {
-        # Don't stop the services or delete files while an update may be running.
+        # Don't stop the services or delete files while an update or a health check may be running.
         try {
-            $active = @(Get-SolutionUpdate -ErrorAction Stop | Where-Object { "$($_.State)" -in 'Downloading', 'Preparing', 'HealthChecking', 'Installing', 'ScheduledToInstall' })
+            $updates = @(Get-SolutionUpdate -ErrorAction Stop 4>$null)
             $schedules = @()
             if (Get-Command Get-SolutionUpdateSchedule -ErrorAction SilentlyContinue) {
                 $schedules = @(Get-SolutionUpdateSchedule -ErrorAction Stop | Where-Object { "$($_.State)" -in 'Pending', 'NotReady', 'Triggering' })
@@ -301,19 +310,27 @@ checks.
             $cauRun = @(Get-CauRun -ErrorAction Stop)
         }
         catch {
-            Write-Output ('SYSTEM_DRIVE_RECLAIM_NOT_RUN: could not read the update state, so nothing was deleted: {0}' -f $_.Exception.Message)
+            Write-Output ('SYSTEM_DRIVE_UPDATE_STATE_UNKNOWN: could not read the update state, so nothing was deleted: {0}' -f $_.Exception.Message)
             return
         }
+        $active = @($updates | Where-Object { ("$($_.State)" -in 'Downloading', 'Preparing', 'HealthChecking', 'Installing', 'ScanInProgress', 'ScheduledToInstall') -or ("$($_.HealthState)" -eq 'InProgress') })
         $cauState = if ($cauRun.Count -gt 0) { "$($cauRun[0])" } else { 'nothing' }
         if ($active.Count -gt 0 -or $schedules.Count -gt 0 -or @('RunNotInProgress', 'RunFailed') -notcontains $cauState) {
-            Write-Output ('SYSTEM_DRIVE_RECLAIM_NOT_RUN: an update may be running or about to start ({0} solution update(s) in progress or scheduled; {1} update schedule(s) pending or starting; Get-CauRun reports {2}), so nothing was deleted.' -f $active.Count, $schedules.Count, $cauState)
+            Write-Output ('SYSTEM_DRIVE_RECLAIM_BLOCKED: an update or a health check may be running or about to start ({0} solution update(s) in progress, health checking, or scheduled; {1} update schedule(s) pending or starting; Get-CauRun reports {2}), so nothing was deleted.' -f $active.Count, $schedules.Count, $cauState)
             return
         }
     }
     else {
         $notes += 'Note: this machine is not in a cluster yet, so the solution update and Cluster-Aware Updating checks were skipped.'
     }
-    $beforeGB = [math]::Floor((Get-PSDrive -Name C -ErrorAction Stop).Free / 1GB * 10) / 10
+    try {
+        $beforeFree = (Get-PSDrive -Name C -ErrorAction Stop).Free
+    }
+    catch {
+        Write-Output ('SYSTEM_DRIVE_CHECK_UNAVAILABLE: the free space of C: could not be read, so nothing was deleted: {0}' -f $_.Exception.Message)
+        return
+    }
+    $beforeGB = [math]::Floor($beforeFree / 1GB * 10) / 10
     try {
         Stop-Service -Name wuauserv, bits -ErrorAction Stop
         Remove-Item 'C:\Windows\SoftwareDistribution\Download\*' -Recurse -Force -ErrorAction SilentlyContinue
@@ -339,7 +356,14 @@ checks.
     if (-not [string]::IsNullOrWhiteSpace($env:TEMP)) {
         Remove-Item (Join-Path -Path $env:TEMP -ChildPath '*') -Recurse -Force -ErrorAction SilentlyContinue
     }
-    $afterFree = (Get-PSDrive -Name C -ErrorAction Stop).Free
+    try {
+        $afterFree = (Get-PSDrive -Name C -ErrorAction Stop).Free
+    }
+    catch {
+        Write-Output ('SYSTEM_DRIVE_CHECK_UNAVAILABLE: the free space of C: could not be read after the cleanup: {0}' -f $_.Exception.Message)
+        $notes | ForEach-Object { Write-Output $_ }
+        return
+    }
     $afterGB = [math]::Floor($afterFree / 1GB * 10) / 10
     if ($afterFree -lt 30GB) { Write-Output 'SYSTEM_DRIVE_LOW_CONFIRMED' } else { Write-Output 'SYSTEM_DRIVE_LOW_NONE' }
     Write-Output ('Machine {0}: {1} GB free on C: before, {2} GB after. The check needs at least 30 GB free.' -f $env:COMPUTERNAME, $beforeGB, $afterGB)
@@ -347,19 +371,29 @@ checks.
 }
 ```
 
-| Result | What to do |
-| --- | --- |
-| `SYSTEM_DRIVE_LOW_NONE` | Go to [4. Verify the fix](#4-verify-the-fix). |
-| `SYSTEM_DRIVE_LOW_CONFIRMED` | The machine is still low. Continue with the paragraph below. |
-| `SYSTEM_DRIVE_SERVICES_NOT_RUNNING` | The Windows Update or BITS service that the line names didn't start again. Start it with `Start-Service -Name wuauserv, bits`, and check that `Get-Service -Name wuauserv, bits` shows both as `Running`. If a service doesn't start, see [When to escalate](#when-to-escalate). Then run this block once more. |
-| `SYSTEM_DRIVE_RECLAIM_NOT_RUN` | Nothing was deleted. The line says why. Wait until `Get-SolutionUpdate` shows the update as failed or finished, no update schedule is pending or starting, and `Get-CauRun` reports `RunNotInProgress` or `RunFailed`, then run this block once more. If it prints this result again, see [When to escalate](#when-to-escalate). |
+| Result | What it means | What to do |
+| --- | --- | --- |
+| `SYSTEM_DRIVE_LOW_NONE` | The machine has at least 30 GB free again. | Go to [4. Verify the fix](#4-verify-the-fix). |
+| `SYSTEM_DRIVE_LOW_CONFIRMED` | The cleanup ran, and the machine still has less than 30 GB free. | Go to [Remaining fixes if the machine is still low](#remaining-fixes-if-the-machine-is-still-low). |
+| `SYSTEM_DRIVE_SERVICES_NOT_RUNNING` | The Windows Update or BITS service that the line names didn't start again. The temporary files weren't deleted. | Start it with `Start-Service -Name wuauserv, bits`, and check that `Get-Service -Name wuauserv, bits` shows both as `Running`. If a service doesn't start, see [When to escalate](#when-to-escalate). Then run this block once more. |
+| `SYSTEM_DRIVE_RECLAIM_BLOCKED` | A solution update or a health check may be running or about to start. Nothing was deleted. | Wait until `Get-SolutionUpdate` shows no update downloading, preparing, health checking, installing, or scheduled, no update schedule is pending or starting, and `Get-CauRun` reports `RunNotInProgress` or `RunFailed`. Then run this block once more. If it prints this result again, see [When to escalate](#when-to-escalate). |
+| `SYSTEM_DRIVE_UPDATE_STATE_UNKNOWN` | The block couldn't read the update state, or couldn't tell whether the machine is in a cluster. Nothing was deleted. | Go to [Remaining fixes if the machine is still low](#remaining-fixes-if-the-machine-is-still-low). |
+| `SYSTEM_DRIVE_CHECK_UNAVAILABLE` | The free space of `C:` couldn't be read. | Run this block once more. If it prints this result again, see [When to escalate](#when-to-escalate). |
 
-**Stop here and confirm.** If the machine is still low after the quick fix, the
-administrator who manages the cluster decides which of the remaining steps below to
-run on this machine, top to bottom: Tier 1a and Tier 1c, then Tier 2 if the machine
-is still low. Tier 1a can take several minutes, Tier 1c deletes crash dumps an open
-support case might need, and Tier 2 erases event log history. Done when the check
-below prints `SYSTEM_DRIVE_LOW_NONE` on this machine.
+If the block prints a `Note:` line after its result, the line says what it skipped:
+the Windows Update cache, a service start, or the update checks on a machine that
+isn't in a cluster yet.
+
+#### Remaining fixes if the machine is still low
+
+**Stop here and confirm.** The administrator who manages the cluster decides which
+of the remaining steps below to run on this machine, top to bottom. When the quick
+fix printed `SYSTEM_DRIVE_UPDATE_STATE_UNKNOWN`, the administrator first confirms that
+no deployment, solution update, or upgrade is running on this machine, then runs
+Tier 1b and Tier 1d by hand. After that come Tier 1a and Tier 1c, then Tier 2 if the
+machine is still low. Tier 1a can take several minutes, Tier 1c deletes crash dumps
+an open support case might need, and Tier 2 erases event log history. Done when the
+check below prints `SYSTEM_DRIVE_LOW_NONE` on this machine.
 
 After the chosen steps, run this read-only check on this machine:
 
@@ -401,17 +435,28 @@ this. Safe to clear; Windows re-downloads what it needs. Do not run this while a
 because it briefly stops the Windows Update (`wuauserv`) and BITS services. Outside
 an active update there is no workload impact.
 
+Paste or run the whole block at once, so that nothing is deleted if the services
+can't be stopped:
+
 ```powershell
-Stop-Service wuauserv, bits -ErrorAction Stop
-try {
-    Remove-Item 'C:\Windows\SoftwareDistribution\Download\*' -Recurse -Force -ErrorAction SilentlyContinue
-} finally {
-    Start-Service wuauserv, bits
+& {
+    Stop-Service wuauserv, bits -ErrorAction Stop
+    try {
+        Remove-Item 'C:\Windows\SoftwareDistribution\Download\*' -Recurse -Force -ErrorAction SilentlyContinue
+    } finally {
+        Start-Service wuauserv, bits
+    }
 }
 ```
 
-**c. Remove crash dumps.** Collect them first only if you have an open support case
-that needs them. Safe in production; this deletes files only.
+> [!WARNING]
+> Tier 1c permanently deletes the crash dumps on this machine: `C:\Windows\MEMORY.DMP`,
+> the minidumps, the live kernel reports, and the queued Windows Error Reporting
+> files. This can't be undone. A support case may need them, so copy them to a
+> volume other than `C:` or to a network share first.
+
+**c. Remove crash dumps.** Collect them first if a support case needs them or might
+need them. Safe in production; this deletes files only.
 
 ```powershell
 Remove-Item C:\Windows\MEMORY.DMP -Force -ErrorAction SilentlyContinue
@@ -425,7 +470,7 @@ production; this deletes files only, and files in use are skipped.
 
 ```powershell
 Remove-Item C:\Windows\Temp\* -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item $env:TEMP\* -Recurse -Force -ErrorAction SilentlyContinue
+if (-not [string]::IsNullOrWhiteSpace($env:TEMP)) { Remove-Item (Join-Path -Path $env:TEMP -ChildPath '*') -Recurse -Force -ErrorAction SilentlyContinue }
 ```
 
 **Run Tier 1 across all nodes at once.** For at-scale deployment prep, fan the Tier 1
@@ -581,7 +626,7 @@ Open a support case if any of the following are true:
   a connectivity or update cause.
 - The machine is at or near zero free space and will not boot or stay in the
   cluster.
-- The quick fix in step 3 keeps printing `SYSTEM_DRIVE_RECLAIM_NOT_RUN` after the
+- The quick fix in step 3 keeps printing `SYSTEM_DRIVE_RECLAIM_BLOCKED` after the
   solution update has failed or finished.
 
 ## Related

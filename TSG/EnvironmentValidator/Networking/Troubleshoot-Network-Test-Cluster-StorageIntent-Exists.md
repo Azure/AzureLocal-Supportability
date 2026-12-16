@@ -232,7 +232,7 @@ If storage should share adapters with other traffic, you will need to remove cur
    | `STORAGE_INTENT_NOT_READY` | Provisioning can take several minutes. Run the check again after 5 minutes, up to 3 times. If it still prints this result, follow [Troubleshoot-Network-Test-Cluster-Intent-Status](./Troubleshoot-Network-Test-Cluster-Intent-Status.md) for the machines it lists. |
    | `STORAGE_INTENT_STATUS_UNAVAILABLE` | Run the check once more. If it prints this result again, contact Microsoft Support. |
 
-3. Verify storage network connectivity. On this machine, find the storage IP addresses. Then, from each of them, ping the storage IP address on the same subnet of every other machine in the cluster:
+3. Verify storage network connectivity. This step checks only the address pairs you ping, so ping every pair: from each storage IP address on this machine, ping the storage IP address on the same subnet of every other machine in the cluster. To list the addresses of every machine on every cluster network, run `Get-ClusterNetworkInterface | Sort-Object Network, Node | Format-Table Node, Network, Address -AutoSize`.
 
    ```powershell
    # Check storage adapter IP
