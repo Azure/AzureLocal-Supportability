@@ -538,15 +538,15 @@ Run this block on each machine, before and after the check. Its first run on a m
                 if ($address -in $oldKeys) { continue }
                 $lines += "  ${name}: has address $address ($origin), which it didn't have before."
                 if ($origin -eq 'Dhcp') { $dhcpDifference = $true }
-                elseif ($address -notlike '169.254.*') { $lines += "    To remove it: Remove-NetIPAddress -InterfaceAlias $(& $quote $name) -IPAddress $(& $quote ($address -split '/')[0]) -Confirm:`$false" }
+                elseif ($origin -ne 'WellKnown') { $lines += "    To remove it: Remove-NetIPAddress -InterfaceAlias $(& $quote $name) -IPAddress $(& $quote ($address -split '/')[0]) -Confirm:`$false" }
             }
             foreach ($entry in $oldAddresses) {
                 $address, $origin = "$entry" -split '\|'
                 if ($address -in $newKeys) { continue }
                 $lines += "  ${name}: no longer has address $address ($origin)."
-                # Link-local (169.254.x.x) addresses come back by themselves; only a manual address needs adding back.
+                # Automatic link-local addresses (origin WellKnown) come back by themselves; a manual one, 169.254.x.x included, gets a command.
                 if ($origin -eq 'Dhcp') { $dhcpDifference = $true }
-                elseif ($address -like '169.254.*') { }
+                elseif ($origin -eq 'WellKnown') { }
                 elseif ("$($old.Dhcp)" -eq 'Enabled') {
                     $lines += "    It had DHCP on together with this manual address. Adding a manual address turns DHCP off, and turning DHCP on removes manual addresses, so no command is printed: find out how this adapter was set up before you change it."
                 }
@@ -608,7 +608,7 @@ Run this block on each machine, before and after the check. Its first run on a m
 | --- | --- | --- |
 | `STORAGE_SETTINGS_RECORDED` | This was the first run on this machine. It saved the current settings. | Run the storage connection check, then run this block again on this machine. |
 | `STORAGE_SETTINGS_UNCHANGED` | Every adapter has the settings that were recorded before the check. | Nothing to set back on this machine. |
-| `STORAGE_SETTINGS_CHANGED` | At least one setting differs from the record. The lines after it name each difference. | For each storage adapter you want back as it was, run the commands its lines print, in the order printed, then run this block again, once. A VLAN command restarts the adapter. Only a link-local (169.254.x.x) address that changed needs no step. For an address or default route marked `(Dhcp)`, DHCP assigned it, so no command is printed: run the DHCP command if one is printed, then the read-only lease check the block prints. Don't add or remove those by hand. An adapter that isn't found now: find out why, for example whether it was disabled or renamed, before you continue; don't run the storage connection check again until it's back. An adapter or virtual switch that didn't exist before: the check left it behind; follow the cleanup step for your deployment type under [Manual Validation](#manual-validation). If a setting you set back is still listed, follow that cleanup step too. |
+| `STORAGE_SETTINGS_CHANGED` | At least one setting differs from the record. The lines after it name each difference. | For each storage adapter you want back as it was, run the commands its lines print, in the order printed, then run this block again, once. A VLAN command restarts the adapter. Only an automatic link-local address that changed, marked `(WellKnown)`, needs no step. For an address or default route marked `(Dhcp)`, DHCP assigned it, so no command is printed: run the DHCP command if one is printed, then the read-only lease check the block prints. Don't add or remove those by hand. An adapter that isn't found now: find out why, for example whether it was disabled or renamed, before you continue; don't run the storage connection check again until it's back. An adapter or virtual switch that didn't exist before: the check left it behind; follow the cleanup step for your deployment type under [Manual Validation](#manual-validation). If a setting you set back is still listed, follow that cleanup step too. |
 | `STORAGE_SETTINGS_UNAVAILABLE` | A setting couldn't be read, the record couldn't be read or saved, or the record was saved by another version of this block. The block saved no record and printed no command, so an incomplete record can't lead to a wrong command. The line shows the error. | Fix the cause in the error, then run the block again, once. If it prints `STORAGE_SETTINGS_UNAVAILABLE` again, compare the settings by hand with `Get-NetAdapterAdvancedProperty`, `Get-NetIPInterface`, `Get-NetIPAddress`, and `Get-NetRoute`. |
 
 The record stays until you remove it. Remove it when you're done, and before you check again later, so that the next first run records fresh settings:
