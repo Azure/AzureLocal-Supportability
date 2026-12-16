@@ -37,7 +37,7 @@ Run this read-only check on each machine in the cluster. It reads the registry v
 | Result | What it means | What to do |
 | --- | --- | --- |
 | `LM_REGISTRY_VALUE_NEEDED` | The cluster is on 22H2 or is being upgraded from it, and this machine doesn't have the value. | Apply the [Mitigation Details](#mitigation-details) on this machine. |
-| `LM_REGISTRY_VALUE_SET` | The value is already 0 on this machine. | If you added it but haven't restarted the machine since, restart it. Otherwise this machine needs no change. |
+| `LM_REGISTRY_VALUE_SET` | The value is already 0 on this machine. | If you set it but haven't restarted the machine since, restart it as [Step 2](#step-2-apply-the-fix-by-restarting-the-machine-without-interrupting-its-virtual-machines) describes. Otherwise this machine needs no change. |
 | `LM_UPGRADE_NOT_APPLICABLE` | No machine runs 22H2, so the cluster isn't in this upgrade. | Don't add the value. If live migrations still fail, contact Microsoft Support. |
 | `LM_CLUSTER_UNAVAILABLE` | The cluster machines couldn't be read. | Run the check in an elevated session on a machine in the cluster. If it prints this again, contact Microsoft Support. |
 
@@ -46,7 +46,7 @@ This appears to be related to an issue with virtual machines that utilize dynami
 
 # Mitigation Details
 
-To fix this issue, the following registry key needs to be added to each node and the node rebooted for the change to take effect.
+To fix this issue, the following registry value needs to be set on each node and the node restarted for the change to take effect.
 
 > :ledger: **NOTE**
 >
@@ -57,24 +57,92 @@ To fix this issue, the following registry key needs to be added to each node and
 - Type: REG_DWORD
 - Value : 0
 
-The following PowerShell commands can be used to create the registry value.
+## Step 1: Set the registry value
 
-> :exclamation: **IMPORTANT**
->
-> The first command may fail with an error that the item already exists which may be expected.  The command is included to ensure the item does indeed exist so the value will be properly created.  Do not append the `-Force` parameter to the command as this would overwrite the existing key which could unintentionally remove existing subkeys or values.
+Run this block on the machine. It creates the `Parameters` key only if it doesn't exist (it never replaces the key, so the key's other values and subkeys stay), and then sets `SkipSmallLocalAllocations` to 0, whether the value is missing or has another value. It stops on the first error.
 
-```PowerShell
-    New-Item -Path HKLM:\SYSTEM\CurrentControlSet\Services\Vid\Parameters
-    New-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Services\Vid\Parameters -Name SkipSmallLocalAllocations -Value 0 -PropertyType DWord
+**Changes:** sets one registry value on this machine. It has no effect until the machine restarts.
 
+```powershell
+& {
+    $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\Vid\Parameters'
+    try {
+        if (-not (Test-Path -LiteralPath $key)) {
+            New-Item -Path $key -ErrorAction Stop | Out-Null
+        }
+        New-ItemProperty -LiteralPath $key -Name SkipSmallLocalAllocations -Value 0 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+        $value = (Get-ItemProperty -LiteralPath $key -Name SkipSmallLocalAllocations -ErrorAction Stop).SkipSmallLocalAllocations
+        Write-Output "LM_REGISTRY_VALUE_WRITTEN: SkipSmallLocalAllocations is $value on $env:COMPUTERNAME. Restart the machine for it to take effect."
+    }
+    catch {
+        Write-Output "LM_REGISTRY_WRITE_FAILED: ${env:COMPUTERNAME}: $($_.Exception.Message)"
+    }
+}
 ```
+
+| Result | What to do |
+| --- | --- |
+| `LM_REGISTRY_VALUE_WRITTEN` | Go to [Step 2](#step-2-apply-the-fix-by-restarting-the-machine-without-interrupting-its-virtual-machines). |
+| `LM_REGISTRY_WRITE_FAILED` | Run the block again once in an elevated session. If it prints this again, contact Microsoft Support with the line. |
+
+## Step 2: Apply the fix by restarting the machine without interrupting its virtual machines
+
+Restart one machine at a time, after its virtual machines have moved to other machines. Because live migrations may already be failing, moving them can fail: the block below restarts a machine only when no virtual machine still runs on it.
+
+> [!WARNING]
+> Restarting a machine that still runs virtual machines stops those virtual machines. If they don't move, don't restart the machine until the workload owners have planned their shutdown.
+
+**Plan for:** a maintenance window for each machine, and enough capacity on the other machines for its virtual machines.
+
+**Stop here and confirm.** A cluster administrator confirms that this machine can be restarted now and that the other machines can take its virtual machines. They run the block below from another machine in the cluster, with `<machine name>` replaced by the name of the machine to restart, and do the machines one at a time. Done when the block prints `LM_RESTARTED` for that machine.
+
+**Changes:** pauses the machine in the cluster and moves its roles to other machines, restarts it only if no virtual machine still runs on it, then resumes it. If a virtual machine doesn't move, it resumes the machine and restarts nothing.
+
+```powershell
+& {
+    $machine = '<machine name>'
+    if ($machine -like '<*>' -or $machine -eq $env:COMPUTERNAME) {
+        Write-Output "LM_RESTART_NOT_RUN: replace <machine name> with the machine to restart, and run the block from another machine in the cluster."
+        return
+    }
+    try {
+        Suspend-ClusterNode -Name $machine -Drain -Wait -ErrorAction Stop | Out-Null
+        $left = @(Get-ClusterGroup -ErrorAction Stop | Where-Object { "$($_.OwnerNode)" -eq $machine -and "$($_.GroupType)" -eq 'VirtualMachine' -and "$($_.State)" -ne 'Offline' })
+    }
+    catch {
+        Write-Output "LM_DRAIN_FAILED: ${machine}: $($_.Exception.Message)"
+        Resume-ClusterNode -Name $machine -ErrorAction SilentlyContinue | Out-Null
+        return
+    }
+    if ($left.Count -gt 0) {
+        Resume-ClusterNode -Name $machine -ErrorAction SilentlyContinue | Out-Null
+        Write-Output "LM_DRAIN_FAILED: $($left.Count) virtual machine(s) still run on ${machine}, so it wasn't restarted: $(($left | ForEach-Object { $_.Name }) -join ', ')"
+        return
+    }
+    try {
+        Restart-Computer -ComputerName $machine -Force -Wait -For PowerShell -Timeout 1800 -ErrorAction Stop
+        Resume-ClusterNode -Name $machine -ErrorAction Stop | Out-Null
+        Write-Output "LM_RESTARTED: $machine restarted and was resumed in the cluster."
+    }
+    catch {
+        Write-Output "LM_RESTART_FAILED: ${machine}: $($_.Exception.Message)"
+    }
+}
+```
+
+| Result | What to do |
+| --- | --- |
+| `LM_RESTARTED` | Go to [Verify the fix](#verify-the-fix) for this machine. Wait until `Get-StorageJob` shows no running storage job before you restart the next machine. |
+| `LM_DRAIN_FAILED` | The machine wasn't restarted and was resumed. The workload owners shut down the virtual machines the line names; then run the block again once. If it prints this result again, contact Microsoft Support. |
+| `LM_RESTART_FAILED` | Check that the machine is running and resume it in the cluster (`Resume-ClusterNode`). If it isn't back within 30 minutes, contact Microsoft Support with the line. |
+| `LM_RESTART_NOT_RUN` | Fix what the line names and run the block again. |
 
 ## Verify the fix
 
-After you restart the machine, run the check in [Issue Validation](#issue-validation) on it again.
+After Step 2 prints `LM_RESTARTED` for a machine, run the check in [Issue Validation](#issue-validation) on that machine again.
 
 | Result | What to do |
 | --- | --- |
 | `LM_REGISTRY_VALUE_SET` | The fix is in place on this machine. |
-| `LM_REGISTRY_VALUE_NEEDED` | The value wasn't added. Go back to [Mitigation Details](#mitigation-details) once, restart the machine, and run the check again. If it prints `LM_REGISTRY_VALUE_NEEDED` a second time, contact Microsoft Support. |
+| `LM_REGISTRY_VALUE_NEEDED` | The value wasn't set. Go back to [Step 1](#step-1-set-the-registry-value) once, then do Step 2, and run the check again. If it prints `LM_REGISTRY_VALUE_NEEDED` a second time, contact Microsoft Support. |
 | `LM_CLUSTER_UNAVAILABLE` | Run the check in an elevated session. If it prints this again, contact Microsoft Support. |
