@@ -186,39 +186,53 @@ If storage should share adapters with other traffic, you will need to remove cur
    | `STORAGE_INTENT_MISSING` | Go back to [Step 3](#step-3-add-storage-intent) once. If it still prints `STORAGE_INTENT_MISSING` after that, contact Microsoft Support. |
    | `STORAGE_INTENT_CHECK_UNAVAILABLE` | Contact Microsoft Support. |
 
-2. Check that the storage intent is provisioned on every machine. This check is read-only. It prints one result on the first line, then the status of each machine that isn't ready:
+2. Check that every storage intent is provisioned on every machine in the cluster. This check is read-only. It prints one result on the first line, then each machine that isn't ready:
 
    ```powershell
    & {
        try {
+           $intentNames = @(Get-NetIntent -ErrorAction Stop | Where-Object { $_.IsStorageIntentSet -eq $true } | ForEach-Object { "$($_.IntentName)" })
+           $machines = @(Get-ClusterNode -ErrorAction Stop | ForEach-Object { "$($_.Name)" })
            $status = @(Get-NetIntentStatus -ErrorAction Stop | Where-Object { $_.IsStorageIntentSet -eq $true })
        }
        catch {
            Write-Output ('STORAGE_INTENT_STATUS_UNAVAILABLE: {0}' -f $_.Exception.Message)
            return
        }
-       if ($status.Count -eq 0) {
-           Write-Output 'STORAGE_INTENT_STATUS_UNAVAILABLE: Get-NetIntentStatus returned no status for a storage intent.'
+       if ($intentNames.Count -eq 0 -or $machines.Count -eq 0) {
+           Write-Output ('STORAGE_INTENT_STATUS_UNAVAILABLE: found {0} storage intent(s) and {1} cluster machine(s).' -f $intentNames.Count, $machines.Count)
            return
        }
-       $notReady = @($status | Where-Object { "$($_.ConfigurationStatus)" -ne 'Success' -or "$($_.ProvisioningStatus)" -ne 'Completed' })
-       if ($notReady.Count -eq 0) {
-           Write-Output ('STORAGE_INTENT_PROVISIONED: {0} machine(s) report ConfigurationStatus Success and ProvisioningStatus Completed.' -f $status.Count)
+       $problems = @()
+       foreach ($machine in $machines) {
+           foreach ($intentName in $intentNames) {
+               $rows = @($status | Where-Object { "$($_.Host)" -eq $machine -and "$($_.IntentName)" -eq $intentName })
+               $bad = @($rows | Where-Object { "$($_.ConfigurationStatus)" -ne 'Success' -or "$($_.ProvisioningStatus)" -ne 'Completed' })
+               if ($rows.Count -eq 0) {
+                   $problems += ('Intent {0} on {1}: no status reported' -f $intentName, $machine)
+               }
+               elseif ($bad.Count -gt 0) {
+                   $problems += ('Intent {0} on {1}: ConfigurationStatus {2}, ProvisioningStatus {3}' -f $intentName, $machine, $bad[0].ConfigurationStatus, $bad[0].ProvisioningStatus)
+               }
+           }
+       }
+       if ($problems.Count -eq 0) {
+           Write-Output ('STORAGE_INTENT_PROVISIONED: {0} storage intent(s) report ConfigurationStatus Success and ProvisioningStatus Completed on all {1} cluster machine(s).' -f $intentNames.Count, $machines.Count)
        }
        else {
            Write-Output 'STORAGE_INTENT_NOT_READY'
-           foreach ($s in $notReady) { Write-Output ('Intent {0} on {1}: ConfigurationStatus {2}, ProvisioningStatus {3}' -f $s.IntentName, $s.Host, $s.ConfigurationStatus, $s.ProvisioningStatus) }
+           $problems | ForEach-Object { Write-Output $_ }
        }
    }
    ```
 
    | Result | What to do |
    | --- | --- |
-   | `STORAGE_INTENT_PROVISIONED` | Go to [Step 5](#step-5-retry-add-server-operation). |
+   | `STORAGE_INTENT_PROVISIONED` | Continue with item 3 below. |
    | `STORAGE_INTENT_NOT_READY` | Provisioning can take several minutes. Run the check again after 5 minutes, up to 3 times. If it still prints this result, follow [Troubleshoot-Network-Test-Cluster-Intent-Status](./Troubleshoot-Network-Test-Cluster-Intent-Status.md) for the machines it lists. |
    | `STORAGE_INTENT_STATUS_UNAVAILABLE` | Run the check once more. If it prints this result again, contact Microsoft Support. |
 
-3. Verify storage network connectivity:
+3. Verify storage network connectivity. On this machine, find the storage IP addresses. Then, from each of them, ping the storage IP address on the same subnet of every other machine in the cluster:
 
    ```powershell
    # Check storage adapter IP
@@ -228,9 +242,14 @@ If storage should share adapters with other traffic, you will need to remove cur
 
    ```
 
+   | Result | What to do |
+   | --- | --- |
+   | Every ping prints `Reply from <storage IP on the other node>` | Go to [Step 5](#step-5-retry-add-server-operation). |
+   | A ping prints `Request timed out`, `Destination host unreachable`, or `General failure` | Storage traffic doesn't reach that machine. Check the storage adapters, VLANs, and cabling, and follow [Troubleshoot-Network-Test-Cluster-Intent-Status](./Troubleshoot-Network-Test-Cluster-Intent-Status.md). Don't retry the Add-Server operation until every ping gets replies. If a ping still fails, contact Microsoft Support. |
+
 ##### Step 5: Retry Add-Server Operation
 
-**Operator action.** After the checks in Step 4 print `STORAGE_INTENT_OK` and `STORAGE_INTENT_PROVISIONED`, the administrator retries the Add-Server operation in the Azure portal, or with the PowerShell command that started it. Done when the Add-Server operation passes this validator.
+**Operator action.** After the checks in Step 4 print `STORAGE_INTENT_OK` and `STORAGE_INTENT_PROVISIONED`, and every storage ping in Step 4 gets replies, the administrator retries the Add-Server operation in the Azure portal, or with the PowerShell command that started it. Done when the Add-Server operation passes this validator.
 
 ---
 

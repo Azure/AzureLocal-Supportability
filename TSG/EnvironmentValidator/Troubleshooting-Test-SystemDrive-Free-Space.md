@@ -254,35 +254,51 @@ step, then checks the free space again. It doesn't run while a solution update i
 progress, because clearing the cache briefly stops the Windows Update and BITS
 services. Don't run it during an upgrade either.
 
+On a machine that isn't in a cluster yet (during deployment, or the new machine in an
+Add Node operation), there is no solution update or Cluster-Aware Updating state to
+read. The block finds this itself: if the cluster service isn't running and the
+machine has no cluster database, it skips those update checks and says so in a note.
+Before you run it on such a machine, confirm that no deployment or Add Node operation
+is running on it. On a machine in a cluster, the update checks always run.
+
 **Changes:** Deletes the files in `C:\Windows\SoftwareDistribution\Download`,
 `C:\Windows\Temp`, and the temporary folder of the account that runs it, and stops
 and restarts the `wuauserv` and BITS services. Files in use are skipped. It doesn't
 change any other folder, service, or setting. If a solution update is downloading,
 preparing, health checking, installing, or scheduled to install, an update schedule is
 pending or starting, or `Get-CauRun` doesn't report `RunNotInProgress` or `RunFailed`,
-it changes nothing.
+it changes nothing. On a machine that isn't in a cluster yet, it skips these update
+checks.
 
 ```powershell
 & {
-    # Don't stop the services or delete files while an update may be running.
-    try {
-        $active = @(Get-SolutionUpdate -ErrorAction Stop | Where-Object { "$($_.State)" -in 'Downloading', 'Preparing', 'HealthChecking', 'Installing', 'ScheduledToInstall' })
-        $schedules = @()
-        if (Get-Command Get-SolutionUpdateSchedule -ErrorAction SilentlyContinue) {
-            $schedules = @(Get-SolutionUpdateSchedule -ErrorAction Stop | Where-Object { "$($_.State)" -in 'Pending', 'NotReady', 'Triggering' })
-        }
-        $cauRun = @(Get-CauRun -ErrorAction Stop)
-    }
-    catch {
-        Write-Output ('SYSTEM_DRIVE_RECLAIM_NOT_RUN: could not read the update state, so nothing was deleted: {0}' -f $_.Exception.Message)
-        return
-    }
-    $cauState = if ($cauRun.Count -gt 0) { "$($cauRun[0])" } else { 'nothing' }
-    if ($active.Count -gt 0 -or $schedules.Count -gt 0 -or @('RunNotInProgress', 'RunFailed') -notcontains $cauState) {
-        Write-Output ('SYSTEM_DRIVE_RECLAIM_NOT_RUN: an update may be running or about to start ({0} solution update(s) in progress or scheduled; {1} update schedule(s) pending or starting; Get-CauRun reports {2}), so nothing was deleted.' -f $active.Count, $schedules.Count, $cauState)
-        return
-    }
     $notes = @()
+    # A machine is in a cluster if the cluster service is running or it has a cluster database.
+    $clusterService = Get-Service -Name ClusSvc -ErrorAction SilentlyContinue
+    $inCluster = ($clusterService -and "$($clusterService.Status)" -eq 'Running') -or (Test-Path -LiteralPath "$env:windir\Cluster\CLUSDB")
+    if ($inCluster) {
+        # Don't stop the services or delete files while an update may be running.
+        try {
+            $active = @(Get-SolutionUpdate -ErrorAction Stop | Where-Object { "$($_.State)" -in 'Downloading', 'Preparing', 'HealthChecking', 'Installing', 'ScheduledToInstall' })
+            $schedules = @()
+            if (Get-Command Get-SolutionUpdateSchedule -ErrorAction SilentlyContinue) {
+                $schedules = @(Get-SolutionUpdateSchedule -ErrorAction Stop | Where-Object { "$($_.State)" -in 'Pending', 'NotReady', 'Triggering' })
+            }
+            $cauRun = @(Get-CauRun -ErrorAction Stop)
+        }
+        catch {
+            Write-Output ('SYSTEM_DRIVE_RECLAIM_NOT_RUN: could not read the update state, so nothing was deleted: {0}' -f $_.Exception.Message)
+            return
+        }
+        $cauState = if ($cauRun.Count -gt 0) { "$($cauRun[0])" } else { 'nothing' }
+        if ($active.Count -gt 0 -or $schedules.Count -gt 0 -or @('RunNotInProgress', 'RunFailed') -notcontains $cauState) {
+            Write-Output ('SYSTEM_DRIVE_RECLAIM_NOT_RUN: an update may be running or about to start ({0} solution update(s) in progress or scheduled; {1} update schedule(s) pending or starting; Get-CauRun reports {2}), so nothing was deleted.' -f $active.Count, $schedules.Count, $cauState)
+            return
+        }
+    }
+    else {
+        $notes += 'Note: this machine is not in a cluster yet, so the solution update and Cluster-Aware Updating checks were skipped.'
+    }
     $beforeGB = [math]::Floor((Get-PSDrive -Name C -ErrorAction Stop).Free / 1GB * 10) / 10
     try {
         Stop-Service -Name wuauserv, bits -ErrorAction Stop
