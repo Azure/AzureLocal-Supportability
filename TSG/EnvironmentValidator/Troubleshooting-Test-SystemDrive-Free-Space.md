@@ -258,6 +258,7 @@ On a machine that isn't in a cluster yet (during deployment, or the new machine 
 Add Node operation), there is no solution update or Cluster-Aware Updating state to
 read. The block finds this itself: if the cluster service isn't running and the
 machine has no cluster database, it skips those update checks and says so in a note.
+If it can't tell whether the machine is in a cluster, it changes nothing.
 Before you run it on such a machine, confirm that no deployment or Add Node operation
 is running on it. On a machine in a cluster, the update checks always run.
 
@@ -274,8 +275,21 @@ checks.
 & {
     $notes = @()
     # A machine is in a cluster if the cluster service is running or it has a cluster database.
-    $clusterService = Get-Service -Name ClusSvc -ErrorAction SilentlyContinue
-    $inCluster = ($clusterService -and "$($clusterService.Status)" -eq 'Running') -or (Test-Path -LiteralPath "$env:windir\Cluster\CLUSDB")
+    try {
+        $clusterService = @(Get-Service -ErrorAction Stop | Where-Object { $_.Name -eq 'ClusSvc' })
+        $hasClusterDb = $true
+        try {
+            $null = Get-Item -LiteralPath (Join-Path -Path $env:windir -ChildPath 'Cluster\CLUSDB') -Force -ErrorAction Stop
+        }
+        catch [System.Management.Automation.ItemNotFoundException] {
+            $hasClusterDb = $false
+        }
+    }
+    catch {
+        Write-Output ('SYSTEM_DRIVE_RECLAIM_NOT_RUN: could not tell whether this machine is in a cluster, so nothing was deleted: {0}' -f $_.Exception.Message)
+        return
+    }
+    $inCluster = ($clusterService.Count -gt 0 -and "$($clusterService[0].Status)" -eq 'Running') -or $hasClusterDb
     if ($inCluster) {
         # Don't stop the services or delete files while an update may be running.
         try {
