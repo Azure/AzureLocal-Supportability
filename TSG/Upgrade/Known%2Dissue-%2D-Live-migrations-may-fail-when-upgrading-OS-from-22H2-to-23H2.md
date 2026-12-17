@@ -309,11 +309,18 @@ This check waits up to 4 minutes for the drain to finish. It prints `LM_DRAIN_ST
     }
     try {
         $null = New-ItemProperty -LiteralPath $state -Name RestartAt -Value (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture) -PropertyType String -Force -ErrorAction Stop
+    }
+    catch {
+        Write-Output "LM_RESTART_FAILED: the restart of $machine couldn't be recorded, so it wasn't restarted: $($_.Exception.Message)"
+        return
+    }
+    try {
         Restart-Computer -ComputerName $machine -Force -ErrorAction Stop
         Write-Output "LM_RESTART_STARTED: $machine is restarting."
     }
     catch {
-        Write-Output "LM_RESTART_FAILED: ${machine}: $($_.Exception.Message)"
+        # A forced restart of another machine can return an error while that machine restarts.
+        Write-Output "LM_RESTART_CALL_FAILED: the restart call for $machine returned an error, and the machine may be restarting anyway. Run the restart check in 2.4. Error: $($_.Exception.Message)"
     }
 }
 ```
@@ -322,14 +329,15 @@ This check waits up to 4 minutes for the drain to finish. It prints `LM_DRAIN_ST
 | --- | --- |
 | `LM_RESTART_STARTED` | Go to [2.4 Check the restart](#24-check-the-restart). |
 | `LM_DRAIN_FAILED` | The machine wasn't restarted and was resumed. The workload owners shut down the virtual machines the line names; then start again with [2.1](#21-start-the-drain), once. If it prints this result again, contact Microsoft Support. |
-| `LM_RESTART_FAILED` | The machine wasn't restarted and stays paused. Check that it's running, resume it in the cluster with `Resume-ClusterNode` and the machine's name, and contact Microsoft Support with the line. |
+| `LM_RESTART_CALL_FAILED` | Go to [2.4 Check the restart](#24-check-the-restart). It tells whether the machine restarted. |
+| `LM_RESTART_FAILED` | The restart couldn't be recorded, so the block didn't restart the machine, and it stays paused. Resume it in the cluster with `Resume-ClusterNode` and the machine's name, and contact Microsoft Support with the line. |
 | `LM_RESTART_NOT_RUN` | Do what the line names. |
 
 ### 2.4 Check the restart
 
-This check waits up to 4 minutes for the machine to come back after the restart, and then resumes it in the cluster.
+This check waits up to 3 minutes for the machine to come back after the restart, and then resumes it in the cluster. It compares the time the machine last started with the time the restart was recorded, so it also tells when the machine didn't restart.
 
-**Changes:** resumes the machine in the cluster once it's back, and records that in `HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix`.
+**Changes:** resumes the machine in the cluster once it's back, and records that in `HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix`. If the machine still runs 15 minutes after the restart was recorded and hasn't restarted, it resumes the machine and removes `HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix`.
 
 ```powershell
 & {
@@ -342,12 +350,15 @@ This check waits up to 4 minutes for the machine to come back after the restart,
     $machine = "$($saved.Machine)"
     $since = [datetime]::Parse("$($saved.RestartAt)", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
     $back = $false
+    $boot = $null
     $nodeState = 'unknown'
-    $deadline = (Get-Date).AddMinutes(4)
+    $options = New-PSSessionOption -OpenTimeout 20000 -OperationTimeout 30000
+    $deadline = (Get-Date).AddMinutes(3)
     do {
+        $boot = $null
         try {
-            $nodeState = "$((Get-ClusterNode -Name $machine -ErrorAction Stop).State)"
-            $boot = Invoke-Command -ComputerName $machine -ErrorAction Stop -ScriptBlock { (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime.ToUniversalTime() }
+            $nodeState = "$(@(Get-ClusterNode -ErrorAction Stop | Where-Object { "$($_.Name)" -eq $machine })[0].State)"
+            $boot = Invoke-Command -ComputerName $machine -SessionOption $options -ErrorAction Stop -ScriptBlock { (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime.ToUniversalTime() }
             $back = ($boot -gt $since) -and ($nodeState -in 'Up', 'Paused')
         }
         catch {
@@ -357,6 +368,15 @@ This check waits up to 4 minutes for the machine to come back after the restart,
         Start-Sleep -Seconds 15
     } while ((Get-Date) -lt $deadline)
     if (-not $back) {
+        $minutes = ((Get-Date).ToUniversalTime() - $since).TotalMinutes
+        if ($boot -and $boot -le $since -and $nodeState -in 'Up', 'Paused' -and $minutes -ge 15) {
+            $resumed = 'It was resumed in the cluster'
+            try { Resume-ClusterNode -Name $machine -ErrorAction Stop | Out-Null }
+            catch { $resumed = "It couldn't be resumed in the cluster ($($_.Exception.Message))" }
+            Remove-Item -LiteralPath $state -Recurse -Force -ErrorAction SilentlyContinue
+            Write-Output "LM_RESTART_NOT_HAPPENED: $machine didn't restart: it last started at $($boot.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)) UTC, before the restart was recorded at $($since.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)) UTC. $resumed, and the record of its restart was removed."
+            return
+        }
         Write-Output "LM_RESTART_STILL_RUNNING: $machine isn't back yet (cluster state $nodeState)."
         return
     }
@@ -375,7 +395,8 @@ This check waits up to 4 minutes for the machine to come back after the restart,
 | Result | What to do |
 | --- | --- |
 | `LM_RESTARTED` | Go to [2.5 Check storage](#25-check-storage). |
-| `LM_RESTART_STILL_RUNNING` | Run this check again, up to 7 more times (about 30 minutes in all). If it still prints this result after that, check the machine at its console or through its baseboard management controller (BMC), and contact Microsoft Support with the line. |
+| `LM_RESTART_NOT_HAPPENED` | The machine didn't restart, so it doesn't have the fix yet. Contact Microsoft Support with the line before you restart another machine. |
+| `LM_RESTART_STILL_RUNNING` | Run this check again, up to 9 more times (about 30 minutes in all). If it still prints this result after that, check the machine at its console or through its baseboard management controller (BMC), and contact Microsoft Support with the line. |
 | `LM_RESTART_FAILED` | Check that the machine is running and resume it in the cluster with `Resume-ClusterNode` and the machine's name. If it isn't back within 30 minutes, contact Microsoft Support with the line. |
 | `LM_RESTART_NOT_RUN` | Do what the line names: start with [2.1](#21-start-the-drain), or run the restart check in [2.4](#24-check-the-restart). |
 
