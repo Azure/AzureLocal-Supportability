@@ -410,8 +410,11 @@ isn't in a cluster yet.
 **Stop here and confirm.** The administrator who manages the cluster decides which
 of the remaining steps below to run on this machine, top to bottom. When the quick
 fix printed `SYSTEM_DRIVE_UPDATE_STATE_UNKNOWN`, the administrator first confirms that
-no deployment, solution update, or upgrade is running on this machine, then runs
-Tier 1b and Tier 1d by hand. After that come Tier 1a and Tier 1c, then Tier 2 if the
+no deployment, solution update, upgrade, health check, update schedule, or
+Cluster-Aware Updating run is in progress or about to start on this machine (the
+conditions the quick fix checks), then runs Tier 1b and Tier 1d by hand. If they
+can't confirm all of that, they skip Tier 1b, which stops the update services, and
+see [When to escalate](#when-to-escalate). After that come Tier 1a and Tier 1c, then Tier 2 if the
 machine is still low. Tier 1a can take several minutes, Tier 1c deletes crash dumps
 an open support case might need, and Tier 2 erases event log history. Done when the
 check below prints `SYSTEM_DRIVE_LOW_NONE` on this machine.
@@ -456,8 +459,8 @@ Dism.exe /Online /Cleanup-Image /StartComponentCleanup
 ```
 
 **b. Clear the Windows Update download cache.** The quick fix above already does
-this. Safe to clear; Windows re-downloads what it needs. Do not run this while a solution update or upgrade is in progress,
-because it briefly stops the Windows Update (`wuauserv`) and BITS services. Outside
+this. Safe to clear; Windows re-downloads what it needs. Do not run this while a solution update, upgrade, health check, or
+Cluster-Aware Updating run is in progress or about to start, because it briefly stops the Windows Update (`wuauserv`) and BITS services. Outside
 an active update there is no workload impact.
 
 Paste or run the whole block at once, so that nothing is deleted if the services
@@ -465,8 +468,8 @@ can't be stopped:
 
 ```powershell
 & {
-    Stop-Service wuauserv, bits -ErrorAction Stop
     try {
+        Stop-Service wuauserv, bits -ErrorAction Stop
         Remove-Item 'C:\Windows\SoftwareDistribution\Download\*' -Recurse -Force -ErrorAction SilentlyContinue
     } finally {
         Start-Service wuauserv, bits
