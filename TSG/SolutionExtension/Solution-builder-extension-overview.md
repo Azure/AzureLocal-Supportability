@@ -65,6 +65,44 @@ if (-not $sbeLogFolders) { "No SBE log folder exists on $env:COMPUTERNAME." } el
 ## Extension-specific logs
 As each solution extension is executing partner authored logic, the extension may create additional log files at other locations.  Consult the release notes and other documentation provided by the extension publisher for details where to find addition log files that could assist in troubleshooting.
 
+## Verify and report the result
+
+Run this step last, on each machine you checked above. It reruns the read-only check
+for the standardized SBE log folders, prints one result on its first line, and
+changes nothing. The result says whether there are standardized SBE logs to review on
+this machine. It doesn't say whether the failure is fixed: only the status of the
+operation that failed shows that.
+
+```powershell
+& {
+    $sbeLogFolders = @('C:\Observability\OEMDiagnostics', 'D:\CloudContent\MASLogs\SBELogs', 'C:\CloudContent\MASLogs\SBELogs', 'C:\SBELogs')
+    $found = @()
+    try {
+        foreach ($folder in $sbeLogFolders) {
+            if (Test-Path -LiteralPath $folder -PathType Container -ErrorAction Stop) { $found += $folder }
+        }
+    }
+    catch {
+        Write-Output ('SBE_LOGS_UNAVAILABLE: the SBE log folders could not be checked: {0}' -f $_.Exception.Message)
+        return
+    }
+    if ($found.Count -gt 0) {
+        Write-Output 'SBE_LOGS_FOUND'
+        foreach ($folder in $found) { Write-Output ('SBE log folder: {0}' -f $folder) }
+    }
+    else {
+        Write-Output 'SBE_LOGS_NONE'
+        Write-Output ('Machine {0}: none of the standardized SBE log folders exists.' -f $env:COMPUTERNAME)
+    }
+}
+```
+
+| Result | What it means | What to do |
+| --- | --- | --- |
+| `SBE_LOGS_NONE` | None of the standardized SBE log folders exists on this machine. This is missing evidence, not a sign that the failure is resolved: the extension can write its logs elsewhere. | Check the status of the operation that failed, for example the `State` that `Get-SolutionUpdate` shows for the update. Then review the [extension-specific logs](#extension-specific-logs). Report that the standardized SBE logs had nothing to review on this machine, and what the operation status shows. If the operation still fails, contact the extension publisher or Microsoft Support. |
+| `SBE_LOGS_FOUND` | Standardized SBE log folders are on this machine. Healthy systems have them too, so this result alone shows neither a failure nor a fix. | Review the files written at or after the failure with the block in [Standardized solution builder extension logs](#standardized-solution-builder-extension-logs), then the [extension-specific logs](#extension-specific-logs), and check the status of the operation that failed. If they don't explain the failure, contact the extension publisher or Microsoft Support. |
+| `SBE_LOGS_UNAVAILABLE` | The SBE log folders couldn't be checked. | Run the check once more. If it prints this result again, contact Microsoft Support. |
+
 # Solution Builder Extension workflows
 
 ## SBE Bootstrap Flow

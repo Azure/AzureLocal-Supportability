@@ -72,15 +72,15 @@ Storage Intent is not configured on the cluster MyCluster.
 
    ```powershell
    # List all intents
-   Get-NetIntent | Select-Object IntentName, IsStorageIntentSet, TrafficType, Adapter
+   Get-NetIntent | Select-Object IntentName, IsStorageIntentSet, IsManagementIntentSet, IsComputeIntentSet, NetAdapterNamesAsList
    ```
 
 2. Check if any intent has storage traffic type:
 
    ```powershell
    # Check for storage traffic in any intent
-   Get-NetIntent | Where-Object { $_.TrafficType -contains "Storage" } |
-       Select-Object IntentName, TrafficType, Adapter
+   Get-NetIntent | Where-Object { $_.IsStorageIntentSet } |
+       Select-Object IntentName, IsStorageIntentSet, NetAdapterNamesAsList
    ```
 
 3. Verify intent status across nodes:
@@ -90,6 +90,33 @@ Storage Intent is not configured on the cluster MyCluster.
    Get-NetIntentStatus | Select-Object Host, IntentName, IsStorageIntentSet |
        Format-Table -AutoSize
    ```
+
+4. Run this read-only check. It prints one result on the first line, then the name of each storage intent it found:
+
+   ```powershell
+   & {
+       try {
+           $storageIntents = @(Get-NetIntent -ErrorAction Stop | Where-Object { $_.IsStorageIntentSet -eq $true })
+       }
+       catch {
+           Write-Output ('STORAGE_INTENT_CHECK_UNAVAILABLE: {0}' -f $_.Exception.Message)
+           return
+       }
+       if ($storageIntents.Count -gt 0) {
+           Write-Output 'STORAGE_INTENT_OK'
+           foreach ($intent in $storageIntents) { Write-Output ('Storage intent: {0}' -f $intent.IntentName) }
+       }
+       else {
+           Write-Output 'STORAGE_INTENT_MISSING'
+       }
+   }
+   ```
+
+   | Result | What it means | What to do |
+   | --- | --- | --- |
+   | `STORAGE_INTENT_OK` | `Get-NetIntent` lists at least one intent with `IsStorageIntentSet` equal to `True`. The validator doesn't read `Get-NetIntent`: it reads the `Get-NetIntentStatus` rows of the machines that are up, so when it failed, those rows are the likely reason. | Run the status check in [Step 4](#step-4-verify-storage-intent-creation), item 2. It checks what the validator reads. Go on to [Step 5](#step-5-retry-add-server-operation) only after it prints `STORAGE_INTENT_PROVISIONED`. |
+   | `STORAGE_INTENT_MISSING` | No intent has `IsStorageIntentSet` equal to `True`. | Go to [Step 2](#step-2-determine-storage-network-design). |
+   | `STORAGE_INTENT_CHECK_UNAVAILABLE` | `Get-NetIntent` failed, so the check couldn't read the intents. | Confirm that the Cluster service is running on this machine and run the check once more. If it prints this result again, contact Microsoft Support. |
 
 ##### Step 2: Determine Storage Network Design
 
@@ -107,6 +134,8 @@ Before adding a storage intent, determine your storage network design:
 
 ##### Step 3: Add Storage Intent
 
+**Stop here and confirm.** The administrator who manages the cluster's network decides which design applies, Option A or Option B below, and adds the storage intent. Option B removes and re-creates an existing intent. On a cluster that intent belongs to the whole cluster, so removing and re-creating it changes it on every machine in the cluster at once. When the intent also carries management (and compute) traffic, every machine and its virtual machine traffic can lose its connection, so plan a maintenance window for the whole cluster. Option A adds a storage intent on dedicated adapters and doesn't change the existing intent. Done when the check in [Step 4](#step-4-verify-storage-intent-creation) prints `STORAGE_INTENT_OK`.
+
 Choose the appropriate option based on your network design:
 
 ###### Option A: Add Dedicated Storage Intent
@@ -122,28 +151,88 @@ If you have dedicated storage adapters:
 
 2. Make sure you have a dedicated storage intent:
 
-   If you accidentally removed the storage intent that was provisioned during the Azure Local deployment time, or your current Azure Local cluster is a single node cluster, you could add it back using **Set-StorageNetworkIntent** cmdlet.
+   If you accidentally removed the storage intent that was provisioned during the Azure Local deployment time, or your current Azure Local cluster is a single node cluster, you could add it back using **Set-StorageNetworkIntent** cmdlet. [Add a node on Azure Local](https://learn.microsoft.com/azure/azure-local/manage/add-server#add-a-node) shows an example.
 
 ###### Option B: Add Storage to Existing Intent (Converged)
 
-If storage should share adapters with other traffic, you will need to remove current intent and re-create the intent with adding an additional "-Storage" option. Your system might experience disconnection if you are removing the management intent.
+If storage should share adapters with other traffic, you will need to remove current intent and re-create the intent with adding an additional "-Storage" option. On a cluster, removing and re-creating the intent changes it on every machine at once, so every machine can lose its connection if the intent carries management traffic. Plan a maintenance window for the whole cluster. Before you remove the intent, save its settings so you can re-create it as it was: on the machine itself, run `powershell.exe -NoProfile -Command "Get-NetIntent | ConvertTo-Json -Depth 5"` and keep a copy of the output on another machine. This runs the save in Windows PowerShell 5.1, also when you start it from PowerShell 7. Only there does the JSON include the intent's override settings (adapter, QoS, switch and IP overrides) and every storage VLAN; PowerShell 7 writes each override as a type name that starts with `FabricManager.`, and a list view shows them only as type names or cuts them short. Before you go on, check that the copy shows override values, not `FabricManager.` type names. Also confirm that you can reach every machine without its network, at its console or through its baseboard management controller (BMC). If re-creating the intent fails, re-create it with the saved settings from the console. If that fails too, contact Microsoft Support. If you can't save the settings or reach every machine without the network, don't remove the intent: contact Microsoft Support.
 
 ##### Step 4: Verify Storage Intent Creation
 
-1. Confirm the storage intent exists:
+1. Confirm the storage intent exists. This is the same read-only check as in Step 1:
 
    ```powershell
-   # Check for storage intent
-   Get-NetIntent | Where-Object { $_.IsStorageIntentSet -eq $true }
+   & {
+       try {
+           $storageIntents = @(Get-NetIntent -ErrorAction Stop | Where-Object { $_.IsStorageIntentSet -eq $true })
+       }
+       catch {
+           Write-Output ('STORAGE_INTENT_CHECK_UNAVAILABLE: {0}' -f $_.Exception.Message)
+           return
+       }
+       if ($storageIntents.Count -gt 0) {
+           Write-Output 'STORAGE_INTENT_OK'
+           foreach ($intent in $storageIntents) { Write-Output ('Storage intent: {0}' -f $intent.IntentName) }
+       }
+       else {
+           Write-Output 'STORAGE_INTENT_MISSING'
+       }
+   }
    ```
 
-2. Monitor intent provisioning:
+   | Result | What to do |
+   | --- | --- |
+   | `STORAGE_INTENT_OK` | Continue with item 2 below. |
+   | `STORAGE_INTENT_MISSING` | Go back to [Step 3](#step-3-add-storage-intent) once. If it still prints `STORAGE_INTENT_MISSING` after that, contact Microsoft Support. |
+   | `STORAGE_INTENT_CHECK_UNAVAILABLE` | Contact Microsoft Support. |
+
+2. Check that every storage intent is provisioned on every machine in the cluster. This check is read-only. It prints one result on the first line, then each machine that isn't ready:
 
    ```powershell
-   Get-NetIntentStatus
+   & {
+       try {
+           $intentNames = @(Get-NetIntent -ErrorAction Stop | Where-Object { $_.IsStorageIntentSet -eq $true } | ForEach-Object { "$($_.IntentName)" })
+           $machines = @(Get-ClusterNode -ErrorAction Stop | ForEach-Object { "$($_.Name)" })
+           $status = @(Get-NetIntentStatus -ErrorAction Stop | Where-Object { $_.IsStorageIntentSet -eq $true })
+       }
+       catch {
+           Write-Output ('STORAGE_INTENT_STATUS_UNAVAILABLE: {0}' -f $_.Exception.Message)
+           return
+       }
+       if ($intentNames.Count -eq 0 -or $machines.Count -eq 0) {
+           Write-Output ('STORAGE_INTENT_STATUS_UNAVAILABLE: found {0} storage intent(s) and {1} cluster machine(s).' -f $intentNames.Count, $machines.Count)
+           return
+       }
+       $problems = @()
+       foreach ($machine in $machines) {
+           foreach ($intentName in $intentNames) {
+               $rows = @($status | Where-Object { "$($_.Host)" -eq $machine -and "$($_.IntentName)" -eq $intentName })
+               $bad = @($rows | Where-Object { "$($_.ConfigurationStatus)" -ne 'Success' -or "$($_.ProvisioningStatus)" -ne 'Completed' })
+               if ($rows.Count -eq 0) {
+                   $problems += ('Intent {0} on {1}: no status reported' -f $intentName, $machine)
+               }
+               elseif ($bad.Count -gt 0) {
+                   $problems += ('Intent {0} on {1}: ConfigurationStatus {2}, ProvisioningStatus {3}' -f $intentName, $machine, $bad[0].ConfigurationStatus, $bad[0].ProvisioningStatus)
+               }
+           }
+       }
+       if ($problems.Count -eq 0) {
+           Write-Output ('STORAGE_INTENT_PROVISIONED: {0} storage intent(s) report ConfigurationStatus Success and ProvisioningStatus Completed on all {1} cluster machine(s).' -f $intentNames.Count, $machines.Count)
+       }
+       else {
+           Write-Output 'STORAGE_INTENT_NOT_READY'
+           $problems | ForEach-Object { Write-Output $_ }
+       }
+   }
    ```
 
-3. Verify storage network connectivity:
+   | Result | What to do |
+   | --- | --- |
+   | `STORAGE_INTENT_PROVISIONED` | Continue with item 3 below. |
+   | `STORAGE_INTENT_NOT_READY` | Provisioning can take several minutes. Run the check again after 5 minutes, up to 3 times. If it still prints this result, follow [Troubleshoot-Network-Test-Cluster-Intent-Status](./Troubleshoot-Network-Test-Cluster-Intent-Status.md) for the machines it lists. |
+   | `STORAGE_INTENT_STATUS_UNAVAILABLE` | Run the check once more. If it prints this result again, contact Microsoft Support. |
+
+3. Verify storage network connectivity. This step checks only the address pairs you ping, so ping every pair: from each storage IP address on this machine, ping the storage IP address on the same subnet of every other machine in the cluster. To list the addresses of every machine on every cluster network, run `Get-ClusterNetworkInterface | Sort-Object Network, Node | Format-Table Node, Network, Address -AutoSize`.
 
    ```powershell
    # Check storage adapter IP
@@ -153,9 +242,14 @@ If storage should share adapters with other traffic, you will need to remove cur
 
    ```
 
+   | Result | What to do |
+   | --- | --- |
+   | Every ping prints `Reply from <storage IP on the other node>` | Go to [Step 5](#step-5-retry-add-server-operation). |
+   | A ping prints `Request timed out`, `Destination host unreachable`, or `General failure` | Storage traffic doesn't reach that machine. Check the storage adapters, VLANs, and cabling, and follow [Troubleshoot-Network-Test-Cluster-Intent-Status](./Troubleshoot-Network-Test-Cluster-Intent-Status.md). Don't retry the Add-Server operation until every ping gets replies. If a ping still fails, contact Microsoft Support. |
+
 ##### Step 5: Retry Add-Server Operation
 
-After successfully creating the storage intent and verifying it's healthy, retry the Add-Server operation.
+**Operator action.** After the checks in Step 4 print `STORAGE_INTENT_OK` and `STORAGE_INTENT_PROVISIONED`, and every storage ping in Step 4 gets replies, the administrator retries the Add-Server operation in the Azure portal, or with the PowerShell command that started it. Done when the Add-Server operation passes this validator.
 
 ---
 
