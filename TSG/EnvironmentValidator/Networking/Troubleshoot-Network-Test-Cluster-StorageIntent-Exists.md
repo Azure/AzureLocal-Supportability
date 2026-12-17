@@ -114,7 +114,7 @@ Storage Intent is not configured on the cluster MyCluster.
 
    | Result | What it means | What to do |
    | --- | --- | --- |
-   | `STORAGE_INTENT_OK` | At least one intent has `IsStorageIntentSet` equal to `True`, so this validator passes. | Check that the storage intent is provisioned with the status check in [Step 4](#step-4-verify-storage-intent-creation), item 2, before you retry in [Step 5](#step-5-retry-add-server-operation). |
+   | `STORAGE_INTENT_OK` | `Get-NetIntent` lists at least one intent with `IsStorageIntentSet` equal to `True`. The validator doesn't read `Get-NetIntent`: it reads the `Get-NetIntentStatus` rows of the machines that are up, so when it failed, those rows are the likely reason. | Run the status check in [Step 4](#step-4-verify-storage-intent-creation), item 2. It checks what the validator reads. Go on to [Step 5](#step-5-retry-add-server-operation) only after it prints `STORAGE_INTENT_PROVISIONED`. |
    | `STORAGE_INTENT_MISSING` | No intent has `IsStorageIntentSet` equal to `True`. | Go to [Step 2](#step-2-determine-storage-network-design). |
    | `STORAGE_INTENT_CHECK_UNAVAILABLE` | `Get-NetIntent` failed, so the check couldn't read the intents. | Confirm that the Cluster service is running on this machine and run the check once more. If it prints this result again, contact Microsoft Support. |
 
@@ -134,7 +134,7 @@ Before adding a storage intent, determine your storage network design:
 
 ##### Step 3: Add Storage Intent
 
-**Stop here and confirm.** The administrator who manages the cluster's network decides which design applies, Option A or Option B below, and adds the storage intent. Option B removes and re-creates an existing intent, and removing the management intent can disconnect this machine, so plan it for a maintenance window. Done when the check in [Step 4](#step-4-verify-storage-intent-creation) prints `STORAGE_INTENT_OK`.
+**Stop here and confirm.** The administrator who manages the cluster's network decides which design applies, Option A or Option B below, and adds the storage intent. Option B removes and re-creates an existing intent. On a cluster that intent belongs to the whole cluster, so removing and re-creating it changes it on every machine in the cluster at once. When the intent also carries management (and compute) traffic, every machine and its virtual machine traffic can lose its connection, so plan a maintenance window for the whole cluster. Option A adds a storage intent on dedicated adapters and doesn't change the existing intent. Done when the check in [Step 4](#step-4-verify-storage-intent-creation) prints `STORAGE_INTENT_OK`.
 
 Choose the appropriate option based on your network design:
 
@@ -155,7 +155,7 @@ If you have dedicated storage adapters:
 
 ###### Option B: Add Storage to Existing Intent (Converged)
 
-If storage should share adapters with other traffic, you will need to remove current intent and re-create the intent with adding an additional "-Storage" option. Your system might experience disconnection if you are removing the management intent.
+If storage should share adapters with other traffic, you will need to remove current intent and re-create the intent with adding an additional "-Storage" option. On a cluster, removing and re-creating the intent changes it on every machine at once, so every machine can lose its connection if the intent carries management traffic. Plan a maintenance window for the whole cluster.
 
 ##### Step 4: Verify Storage Intent Creation
 

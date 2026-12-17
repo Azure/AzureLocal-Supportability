@@ -161,14 +161,20 @@ one result on the first line, then the free space it measured:
 & {
     try {
         $drive = Get-PSDrive -Name C -ErrorAction Stop
+        $free = $drive.Free
+        $used = $drive.Used
     }
     catch {
         Write-Output ('SYSTEM_DRIVE_CHECK_UNAVAILABLE: {0}' -f $_.Exception.Message)
         return
     }
-    $freeGB = [math]::Floor($drive.Free / 1GB * 10) / 10
-    $usedGB = [math]::Round($drive.Used / 1GB, 1)
-    if ($drive.Free -lt 30GB) { Write-Output 'SYSTEM_DRIVE_LOW_CONFIRMED' } else { Write-Output 'SYSTEM_DRIVE_LOW_NONE' }
+    if ($null -eq $free) {
+        Write-Output 'SYSTEM_DRIVE_CHECK_UNAVAILABLE: Get-PSDrive returned no free space for C:.'
+        return
+    }
+    $freeGB = [math]::Floor($free / 1GB * 10) / 10
+    $usedGB = [math]::Round($used / 1GB, 1)
+    if ($free -lt 30GB) { Write-Output 'SYSTEM_DRIVE_LOW_CONFIRMED' } else { Write-Output 'SYSTEM_DRIVE_LOW_NONE' }
     Write-Output ('Machine {0}: {1} GB free and {2} GB used on C:. The check needs at least 30 GB free.' -f $env:COMPUTERNAME, $freeGB, $usedGB)
 }
 ```
@@ -252,7 +258,8 @@ Resume-ClusterNode  -Name <node>           # return the machine to service
 
 Run this block on the affected machine. It does Tier 1b and Tier 1d below in one
 step, then measures the free space again. It reads the solution update state first
-and deletes nothing while a solution update or a health check is in progress,
+and deletes nothing while a solution update or a health check is in progress or
+starting,
 because clearing the cache briefly stops the Windows Update and BITS services. Don't
 run it while an upgrade is in progress either.
 
@@ -270,7 +277,9 @@ and restarts the `wuauserv` and BITS services. Files in use are skipped. It does
 change any other folder, service, or setting. If a solution update is downloading,
 preparing, health checking, installing, or scheduled to install, a health check is
 running (including a system health check that `Get-SolutionUpdateEnvironment` reports),
-an update schedule is pending or starting, `Get-CauRun` doesn't report
+`Get-SolutionUpdateEnvironment` reports `State` `UpdateInProgress` or
+`PreparationInProgress` (as it does from the moment an update is applied, before its
+install starts), an update schedule is pending or starting, `Get-CauRun` doesn't report
 `RunNotInProgress` or `RunFailed`, or the update state can't be read, it changes
 nothing. On a machine that isn't in a cluster yet, it skips these update checks.
 
@@ -316,7 +325,7 @@ nothing. On a machine that isn't in a cluster yet, it skips these update checks.
             return
         }
         $active = @($updates | Where-Object { ("$($_.State)" -in 'Downloading', 'Preparing', 'HealthChecking', 'Installing', 'ScanInProgress', 'ScheduledToInstall') -or ("$($_.HealthState)" -eq 'InProgress') })
-        $active += @($environments | Where-Object { "$($_.HealthState)" -eq 'InProgress' })
+        $active += @($environments | Where-Object { ("$($_.HealthState)" -eq 'InProgress') -or ("$($_.State)" -in 'UpdateInProgress', 'PreparationInProgress') })
         $cauState = if ($cauRun.Count -gt 0) { "$($cauRun[0])" } else { 'nothing' }
         if ($active.Count -gt 0 -or $schedules.Count -gt 0 -or @('RunNotInProgress', 'RunFailed') -notcontains $cauState) {
             Write-Output ('SYSTEM_DRIVE_RECLAIM_BLOCKED: an update or a health check may be running or about to start ({0} solution update(s) or health check(s) in progress or scheduled; {1} update schedule(s) pending or starting; Get-CauRun reports {2}), so nothing was deleted.' -f $active.Count, $schedules.Count, $cauState)
@@ -331,6 +340,10 @@ nothing. On a machine that isn't in a cluster yet, it skips these update checks.
     }
     catch {
         Write-Output ('SYSTEM_DRIVE_CHECK_UNAVAILABLE: the free space of C: could not be read, so nothing was deleted: {0}' -f $_.Exception.Message)
+        return
+    }
+    if ($null -eq $beforeFree) {
+        Write-Output 'SYSTEM_DRIVE_CHECK_UNAVAILABLE: Get-PSDrive returned no free space for C:, so nothing was deleted.'
         return
     }
     $beforeGB = [math]::Floor($beforeFree / 1GB * 10) / 10
@@ -367,6 +380,11 @@ nothing. On a machine that isn't in a cluster yet, it skips these update checks.
         $notes | ForEach-Object { Write-Output $_ }
         return
     }
+    if ($null -eq $afterFree) {
+        Write-Output 'SYSTEM_DRIVE_CHECK_UNAVAILABLE: Get-PSDrive returned no free space for C: after the cleanup.'
+        $notes | ForEach-Object { Write-Output $_ }
+        return
+    }
     $afterGB = [math]::Floor($afterFree / 1GB * 10) / 10
     if ($afterFree -lt 30GB) { Write-Output 'SYSTEM_DRIVE_LOW_CONFIRMED' } else { Write-Output 'SYSTEM_DRIVE_LOW_NONE' }
     Write-Output ('Machine {0}: {1} GB free on C: before, {2} GB after. The check needs at least 30 GB free.' -f $env:COMPUTERNAME, $beforeGB, $afterGB)
@@ -378,8 +396,8 @@ nothing. On a machine that isn't in a cluster yet, it skips these update checks.
 | --- | --- | --- |
 | `SYSTEM_DRIVE_LOW_NONE` | The machine has at least 30 GB free again. | Go to [4. Verify the fix](#4-verify-the-fix). |
 | `SYSTEM_DRIVE_LOW_CONFIRMED` | The cleanup ran, and the machine still has less than 30 GB free. | Go to [Remaining fixes if the machine is still low](#remaining-fixes-if-the-machine-is-still-low). |
-| `SYSTEM_DRIVE_SERVICES_NOT_RUNNING` | The Windows Update or BITS service that the line names didn't start again. The temporary files weren't deleted. | Start it with `Start-Service -Name wuauserv, bits`, and check that `Get-Service -Name wuauserv, bits` shows both as `Running`. If a service doesn't start, see [When to escalate](#when-to-escalate). Then run this block once more. |
-| `SYSTEM_DRIVE_RECLAIM_BLOCKED` | A solution update or a health check may be running or about to start. Nothing was deleted. | Wait until `Get-SolutionUpdate` shows no update downloading, preparing, health checking, installing, or scheduled, `Get-SolutionUpdateEnvironment` doesn't show `HealthState` `InProgress`, no update schedule is pending or starting, and `Get-CauRun` reports `RunNotInProgress` or `RunFailed`. Then run this block once more. If it prints this result again, see [When to escalate](#when-to-escalate). |
+| `SYSTEM_DRIVE_SERVICES_NOT_RUNNING` | The Windows Update or BITS service that the line names didn't start again. The temporary files weren't deleted. | Start it with `Start-Service -Name wuauserv, bits`, and check that `Get-Service -Name wuauserv, bits` shows both as `Running`. If both are running, run this block once more. If a service doesn't start, don't run the block again; see [When to escalate](#when-to-escalate). |
+| `SYSTEM_DRIVE_RECLAIM_BLOCKED` | A solution update or a health check may be running or about to start. Nothing was deleted. | Wait until `Get-SolutionUpdate` shows no update downloading, preparing, health checking, installing, or scheduled, `Get-SolutionUpdateEnvironment` shows neither `HealthState` `InProgress` nor `State` `UpdateInProgress` or `PreparationInProgress`, no update schedule is pending or starting, and `Get-CauRun` reports `RunNotInProgress` or `RunFailed`. Then run this block once more. If it prints this result again, see [When to escalate](#when-to-escalate). |
 | `SYSTEM_DRIVE_UPDATE_STATE_UNKNOWN` | The block couldn't read the update state, or couldn't tell whether the machine is in a cluster. Nothing was deleted. | Go to [Remaining fixes if the machine is still low](#remaining-fixes-if-the-machine-is-still-low). |
 | `SYSTEM_DRIVE_CHECK_UNAVAILABLE` | The free space of `C:` couldn't be read. | Run this block once more. If it prints this result again, see [When to escalate](#when-to-escalate). |
 
@@ -403,14 +421,18 @@ After the chosen steps, run this read-only check on this machine:
 ```powershell
 & {
     try {
-        $drive = Get-PSDrive -Name C -ErrorAction Stop
+        $free = (Get-PSDrive -Name C -ErrorAction Stop).Free
     }
     catch {
         Write-Output ('SYSTEM_DRIVE_CHECK_UNAVAILABLE: {0}' -f $_.Exception.Message)
         return
     }
-    $freeGB = [math]::Floor($drive.Free / 1GB * 10) / 10
-    if ($drive.Free -lt 30GB) { Write-Output 'SYSTEM_DRIVE_LOW_CONFIRMED' } else { Write-Output 'SYSTEM_DRIVE_LOW_NONE' }
+    if ($null -eq $free) {
+        Write-Output 'SYSTEM_DRIVE_CHECK_UNAVAILABLE: Get-PSDrive returned no free space for C:.'
+        return
+    }
+    $freeGB = [math]::Floor($free / 1GB * 10) / 10
+    if ($free -lt 30GB) { Write-Output 'SYSTEM_DRIVE_LOW_CONFIRMED' } else { Write-Output 'SYSTEM_DRIVE_LOW_NONE' }
     Write-Output ('Machine {0}: {1} GB free on C:. The check needs at least 30 GB free.' -f $env:COMPUTERNAME, $freeGB)
 }
 ```
@@ -556,14 +578,20 @@ check as in step 1:
 & {
     try {
         $drive = Get-PSDrive -Name C -ErrorAction Stop
+        $free = $drive.Free
+        $used = $drive.Used
     }
     catch {
         Write-Output ('SYSTEM_DRIVE_CHECK_UNAVAILABLE: {0}' -f $_.Exception.Message)
         return
     }
-    $freeGB = [math]::Floor($drive.Free / 1GB * 10) / 10
-    $usedGB = [math]::Round($drive.Used / 1GB, 1)
-    if ($drive.Free -lt 30GB) { Write-Output 'SYSTEM_DRIVE_LOW_CONFIRMED' } else { Write-Output 'SYSTEM_DRIVE_LOW_NONE' }
+    if ($null -eq $free) {
+        Write-Output 'SYSTEM_DRIVE_CHECK_UNAVAILABLE: Get-PSDrive returned no free space for C:.'
+        return
+    }
+    $freeGB = [math]::Floor($free / 1GB * 10) / 10
+    $usedGB = [math]::Round($used / 1GB, 1)
+    if ($free -lt 30GB) { Write-Output 'SYSTEM_DRIVE_LOW_CONFIRMED' } else { Write-Output 'SYSTEM_DRIVE_LOW_NONE' }
     Write-Output ('Machine {0}: {1} GB free and {2} GB used on C:. The check needs at least 30 GB free.' -f $env:COMPUTERNAME, $freeGB, $usedGB)
 }
 ```
@@ -631,6 +659,13 @@ Open a support case if any of the following are true:
   cluster.
 - The quick fix in step 3 keeps printing `SYSTEM_DRIVE_RECLAIM_BLOCKED` after the
   solution update has failed or finished.
+- A check in this article prints `SYSTEM_DRIVE_CHECK_UNAVAILABLE` twice in a row. The
+  free space of `C:` can't be read on this machine, and the validator reads it the same
+  way, so it can't pass there either.
+- The Windows Update (`wuauserv`) or BITS service doesn't start again after the quick
+  fix (`SYSTEM_DRIVE_SERVICES_NOT_RUNNING`, and `Start-Service` doesn't bring it back).
+- The machine still has less than 30 GB free after the Tier 1 and Tier 2 steps, or
+  after a second pass through step 3.
 
 ## Related
 
