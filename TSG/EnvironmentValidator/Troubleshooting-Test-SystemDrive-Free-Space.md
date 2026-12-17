@@ -273,7 +273,8 @@ is running on it. On a machine in a cluster, the update checks always run.
 
 **Changes:** Deletes the files in `C:\Windows\SoftwareDistribution\Download`,
 `C:\Windows\Temp`, and the temporary folder of the account that runs it, and stops
-and restarts the `wuauserv` and BITS services. Files in use are skipped. It doesn't
+and restarts the `wuauserv` and BITS services. A service whose startup type is
+`Disabled` isn't started again, so it stays stopped. Files in use are skipped. It doesn't
 change any other folder, service, or setting. If a solution update is downloading,
 preparing, health checking, installing, or scheduled to install, a health check is
 running (including a system health check that `Get-SolutionUpdateEnvironment` reports),
@@ -356,13 +357,17 @@ nothing. On a machine that isn't in a cluster yet, it skips these update checks.
     }
     finally {
         try {
-            Start-Service -Name wuauserv, bits -ErrorAction Stop
+            Get-Service -Name wuauserv, bits -ErrorAction Stop | Where-Object { "$($_.StartType)" -ne 'Disabled' } | Start-Service -ErrorAction Stop
         }
         catch {
             $notes += ('Note: a service did not start: {0}' -f $_.Exception.Message)
         }
     }
-    $stopped = @(Get-Service -Name wuauserv, bits -ErrorAction SilentlyContinue | Where-Object { "$($_.Status)" -ne 'Running' } | ForEach-Object { $_.Name })
+    $disabled = @(Get-Service -Name wuauserv, bits -ErrorAction SilentlyContinue | Where-Object { "$($_.StartType)" -eq 'Disabled' -and "$($_.Status)" -ne 'Running' } | ForEach-Object { $_.Name })
+    if ($disabled.Count -gt 0) {
+        $notes += ('Note: {0} is disabled on this machine, so it was left stopped.' -f ($disabled -join ', '))
+    }
+    $stopped = @(Get-Service -Name wuauserv, bits -ErrorAction SilentlyContinue | Where-Object { "$($_.Status)" -ne 'Running' -and "$($_.StartType)" -ne 'Disabled' } | ForEach-Object { $_.Name })
     if ($stopped.Count -gt 0) {
         Write-Output ('SYSTEM_DRIVE_SERVICES_NOT_RUNNING: {0} is not running after the block stopped and restarted it, so the temporary files were not deleted.' -f ($stopped -join ', '))
         $notes | ForEach-Object { Write-Output $_ }
@@ -402,8 +407,9 @@ nothing. On a machine that isn't in a cluster yet, it skips these update checks.
 | `SYSTEM_DRIVE_CHECK_UNAVAILABLE` | The free space of `C:` couldn't be read. | Run this block once more. If it prints this result again, see [When to escalate](#when-to-escalate). |
 
 If the block prints a `Note:` line after its result, the line says what it skipped:
-the Windows Update cache, a service start, or the update checks on a machine that
-isn't in a cluster yet.
+the Windows Update cache, a service start, a service it left stopped because its
+startup type is `Disabled`, or the update checks on a machine that isn't in a
+cluster yet.
 
 #### Remaining fixes if the machine is still low
 
@@ -472,7 +478,7 @@ can't be stopped:
         Stop-Service wuauserv, bits -ErrorAction Stop
         Remove-Item 'C:\Windows\SoftwareDistribution\Download\*' -Recurse -Force -ErrorAction SilentlyContinue
     } finally {
-        Start-Service wuauserv, bits
+        Get-Service wuauserv, bits | Where-Object { "$($_.StartType)" -ne 'Disabled' } | Start-Service
     }
 }
 ```
