@@ -149,12 +149,12 @@ The step has five blocks, and each one finishes within a few minutes. The first 
     }
     $machine = "$($node.Name)"
     $state = 'HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix'
-    $current = "$((Get-ItemProperty -LiteralPath $state -ErrorAction SilentlyContinue).Machine)"
-    if ($current) {
-        if ($current -ne $machine) {
-            Write-Output "LM_RESTART_NOT_RUN: the restart of $current isn't finished. Finish it with the checks in 2.2 to 2.5 first."
-            return
-        }
+    $saved = Get-ItemProperty -LiteralPath $state -ErrorAction SilentlyContinue
+    $current = "$($saved.Machine)"
+    if ($current -and ($current -ne $machine -or $saved.RestartAt)) {
+        $next = if ($saved.Resumed) { 'the storage check in 2.5' } elseif ($saved.RestartAt) { 'the restart check in 2.4' } else { 'the drain check in 2.2' }
+        Write-Output "LM_RESTART_NOT_RUN: the restart of $current isn't finished. Run $next first."
+        return
     }
     try {
         $jobs = @(Get-StorageJob -ErrorAction Stop | Where-Object { "$($_.JobState)" -ne 'Completed' })
@@ -201,7 +201,7 @@ The step has five blocks, and each one finishes within a few minutes. The first 
 
 ### 2.2 Check the drain
 
-This check waits up to 4 minutes for the drain to finish. It prints `LM_DRAIN_STUCK` by itself when no role has moved off the machine for 60 minutes.
+This check waits up to 4 minutes for the drain to finish. It prints `LM_DRAIN_STUCK` by itself when no role has moved off the machine for 60 minutes. The cluster usually ends such a drain sooner, after 20 to 40 minutes with no role moved, and then this check prints `LM_DRAIN_FAILED` and resumes the machine; a live migration that didn't finish can keep running after that.
 
 **Changes:** records the number of roles left and when it last changed in `HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix`. When the drain ends with a status other than `Completed`, it resumes the machine and removes that key. It changes nothing else.
 
@@ -214,6 +214,10 @@ This check waits up to 4 minutes for the drain to finish. It prints `LM_DRAIN_ST
         return
     }
     $machine = "$($saved.Machine)"
+    if ($saved.RestartAt) {
+        Write-Output "LM_RESTART_NOT_RUN: a restart of $machine is recorded, so its drain is over. Run the restart check in 2.4."
+        return
+    }
     try {
         $deadline = (Get-Date).AddMinutes(4)
         do {
@@ -262,7 +266,7 @@ This check waits up to 4 minutes for the drain to finish. It prints `LM_DRAIN_ST
 | `LM_DRAIN_STUCK` | A live migration is stuck, so the machine wasn't restarted and stays paused. Don't restart it. Contact Microsoft Support with the line. |
 | `LM_DRAIN_FAILED` | The machine wasn't restarted and was resumed. Contact Microsoft Support with the line. |
 | `LM_DRAIN_UNAVAILABLE` | Run this check once more. If it prints this result again, contact Microsoft Support. |
-| `LM_RESTART_NOT_RUN` | Start with [2.1 Start the drain](#21-start-the-drain). |
+| `LM_RESTART_NOT_RUN` | Do what the line names: start with [2.1](#21-start-the-drain), or run the restart check in [2.4](#24-check-the-restart). |
 
 ### 2.3 Restart the machine
 
@@ -271,9 +275,14 @@ This check waits up to 4 minutes for the drain to finish. It prints `LM_DRAIN_ST
 ```powershell
 & {
     $state = 'HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix'
-    $machine = "$((Get-ItemProperty -LiteralPath $state -ErrorAction SilentlyContinue).Machine)"
+    $saved = Get-ItemProperty -LiteralPath $state -ErrorAction SilentlyContinue
+    $machine = "$($saved.Machine)"
     if (-not $machine) {
         Write-Output "LM_RESTART_NOT_RUN: no drain is recorded on $env:COMPUTERNAME. Start with 2.1."
+        return
+    }
+    if ($saved.RestartAt) {
+        Write-Output "LM_RESTART_NOT_RUN: a restart of $machine is already recorded. Run the restart check in 2.4."
         return
     }
     try {
@@ -320,7 +329,7 @@ This check waits up to 4 minutes for the drain to finish. It prints `LM_DRAIN_ST
 
 This check waits up to 4 minutes for the machine to come back after the restart, and then resumes it in the cluster.
 
-**Changes:** resumes the machine in the cluster once it's back.
+**Changes:** resumes the machine in the cluster once it's back, and records that in `HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix`.
 
 ```powershell
 & {
@@ -353,6 +362,7 @@ This check waits up to 4 minutes for the machine to come back after the restart,
     }
     try {
         Resume-ClusterNode -Name $machine -ErrorAction Stop | Out-Null
+        $null = New-ItemProperty -LiteralPath $state -Name Resumed -Value (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture) -PropertyType String -Force -ErrorAction Stop
     }
     catch {
         Write-Output "LM_RESTART_FAILED: $machine is back, but it couldn't be resumed: $($_.Exception.Message)"
@@ -367,11 +377,11 @@ This check waits up to 4 minutes for the machine to come back after the restart,
 | `LM_RESTARTED` | Go to [2.5 Check storage](#25-check-storage). |
 | `LM_RESTART_STILL_RUNNING` | Run this check again, up to 7 more times (about 30 minutes in all). If it still prints this result after that, check the machine at its console or through its baseboard management controller (BMC), and contact Microsoft Support with the line. |
 | `LM_RESTART_FAILED` | Check that the machine is running and resume it in the cluster with `Resume-ClusterNode` and the machine's name. If it isn't back within 30 minutes, contact Microsoft Support with the line. |
-| `LM_RESTART_NOT_RUN` | Start with [2.1 Start the drain](#21-start-the-drain). |
+| `LM_RESTART_NOT_RUN` | Do what the line names: start with [2.1](#21-start-the-drain), or run the restart check in [2.4](#24-check-the-restart). |
 
 ### 2.5 Check storage
 
-This check changes nothing in the cluster. It waits up to 4 minutes until every storage job has finished and every virtual disk is Healthy with OperationalStatus OK. No running job alone isn't enough, because the repair job may not have started yet. When storage is healthy, it removes `HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix`.
+This check changes nothing in the cluster. It waits up to 4 minutes until every storage job has finished and every virtual disk is Healthy with OperationalStatus OK. No running job alone isn't enough, because the repair job may not have started yet. When storage is healthy, it removes `HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix`, unless a recorded restart hasn't been resumed yet; then it says to run the restart check in 2.4.
 
 ```powershell
 & {
@@ -394,8 +404,13 @@ This check changes nothing in the cluster. It waits up to 4 minutes until every 
         Write-Output "LM_STORAGE_RESYNC_RUNNING: $($jobs.Count) storage job(s) aren't finished and $($disks.Count) virtual disk(s) aren't Healthy and OK."
         return
     }
-    Remove-Item -LiteralPath 'HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix' -Recurse -Force -ErrorAction SilentlyContinue
     Write-Output "LM_STORAGE_HEALTHY: every storage job has finished and every virtual disk is Healthy and OK."
+    $saved = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix' -ErrorAction SilentlyContinue
+    if ($saved.RestartAt -and -not $saved.Resumed) {
+        Write-Output "The restart of $($saved.Machine) isn't finished. Run the restart check in 2.4."
+        return
+    }
+    Remove-Item -LiteralPath 'HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix' -Recurse -Force -ErrorAction SilentlyContinue
 }
 ```
 
