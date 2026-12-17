@@ -56,22 +56,22 @@ _**Note:** While the AzureEdgeLifecyleManager Extension Version 30.2503.0.881 ha
 
 # Mitigation Details
 
-The fix has three parts: copy the CloudCommon folder from the seed node to the machines that don't have it, unblock the copied files, and then resume the deployment. Run the PowerShell blocks in an elevated Windows PowerShell session, signed in with a domain account that's an administrator on every machine in the deployment.
+The fix has three parts: copy the CloudCommon folder from the seed node to the machines that don't have it, unblock the copied files, and then resume the deployment. Run the PowerShell blocks in an elevated Windows PowerShell session. When this step fails, the machines aren't in a domain yet: the deployment joins them in a later step (joining machines to a domain before deployment is supported only from version 2604). So sign in with the deployment's local administrator account, which has the same name and password on every machine.
 
 ## Step 1: Fix the other machines by copying the CloudCommon folder from the seed node
 
-The copy works the same way as in the solution upgrade article, with one difference: this step of a deployment runs before the cluster is created, so the block can't read the other machines from the cluster and you list them instead.
+The copy works the same way as in the solution upgrade article, with one difference: this step runs in the deployment's first action, before the machines are joined to the domain and before the cluster is created. So the block can't read the other machines from the cluster or reach them with a domain account. You list the other machines by the management IP addresses the deployment uses, and the block asks once for the local administrator account and opens each session with it.
 
-**Operator action.** A person who can sign in to the seed node (or another machine where [Issue Validation](#issue-validation) printed `CLOUDCOMMON_PRESENT`), at its console or with Remote Desktop, with a domain account that's an administrator on every machine in the deployment, opens Windows PowerShell as an administrator on it. In the block, they replace the `<machine name>` entries with the names of the other machines in the deployment, adding or removing entries so there's one for each, and run the block once. Step 3 checks this. Done when Step 3 prints `CLOUDCOMMON_PRESENT` on every machine.
+**Operator action.** A person who can sign in to the seed node (or another machine where [Issue Validation](#issue-validation) printed `CLOUDCOMMON_PRESENT`), at its console or with Remote Desktop, with the deployment's local administrator account, opens Windows PowerShell as an administrator on it. In the block, they replace the `<management IP address>` entries with the management IP addresses of the other machines in the deployment, adding or removing entries so there's one for each, and run the block once. When the block asks for a credential, they enter the local administrator account and its password. Step 3 checks this. Done when Step 3 prints `CLOUDCOMMON_PRESENT` on every machine.
 
-The block opens a PowerShell remoting session to each machine you list. On each machine whose CloudCommon folder is missing or has no module file, it copies `C:\Program Files\WindowsPowerShell\Modules\CloudCommon` to a temporary folder in `C:\Program Files\WindowsPowerShell` first, where only administrators can change files, so the module keeps those permissions when it's moved into place. It checks that every file arrived with the same size, and only then moves it into place, so a copy that fails partway never looks like a module. A folder that exists without a module file is renamed aside, not deleted. It doesn't change a machine whose folder already has a module file, and it removes the sessions when it's done.
+The block opens a PowerShell remoting session to each address you list, with the credential you enter. On each machine whose CloudCommon folder is missing or has no module file, it copies `C:\Program Files\WindowsPowerShell\Modules\CloudCommon` to a temporary folder in `C:\Program Files\WindowsPowerShell` first, where only administrators can change files, so the module keeps those permissions when it's moved into place. It checks that every file arrived with the same size, and only then moves it into place, so a copy that fails partway never looks like a module. A folder that exists without a module file is renamed aside, not deleted. It doesn't change a machine whose folder already has a module file, and it removes the sessions when it's done.
 
 **Changes:** creates `C:\Program Files\WindowsPowerShell\Modules\CloudCommon` on each listed machine where it's missing or has no module file, as a copy of the folder on this machine, and renames a folder without a module file to `CloudCommon.incomplete-<date and time>` under `C:\ProgramData`. Machines whose folder has a module file aren't affected. To undo the copy on a machine, remove that folder from it; the deployment then fails again at this step.
 
 ```powershell
 & {
-    # One entry for each other machine in the deployment.
-    $listed = @('<machine name>', '<machine name>')
+    # One entry for each other machine in the deployment: its management IP address.
+    $listed = @('<management IP address>', '<management IP address>')
     $path = Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules\CloudCommon'
     $sourceFiles = @(Get-ChildItem -LiteralPath $path -Recurse -File -Force -ErrorAction SilentlyContinue)
     if (@($sourceFiles | Where-Object { $_.Extension -in '.psd1', '.psm1' }).Count -eq 0) {
@@ -79,17 +79,23 @@ The block opens a PowerShell remoting session to each machine you list. On each 
         return
     }
     if (@($listed | Where-Object { [string]::IsNullOrWhiteSpace($_) -or $_ -like '<*>' }).Count -gt 0) {
-        Write-Output "CLOUDCOMMON_COPY_NOT_RUN: replace each <machine name> with the name of another machine in the deployment, then run the block."
+        Write-Output "CLOUDCOMMON_COPY_NOT_RUN: replace each <management IP address> with the management IP address of another machine in the deployment, then run the block."
         return
     }
-    $nodes = @($listed | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne $env:COMPUTERNAME } | Sort-Object -Unique)
+    $credential = Get-Credential -Message 'Enter the deployment''s local administrator account and password (the same on every machine).'
+    if ($null -eq $credential) {
+        Write-Output "CLOUDCOMMON_COPY_NOT_RUN: no credential was entered, so nothing was changed."
+        return
+    }
+    $thisMachine = @($env:COMPUTERNAME) + @(Get-NetIPAddress -ErrorAction SilentlyContinue | ForEach-Object { "$($_.IPAddress)" })
+    $nodes = @($listed | ForEach-Object { $_.Trim() } | Where-Object { $thisMachine -notcontains $_ } | Sort-Object -Unique)
     $expected = @($sourceFiles | ForEach-Object { '{0}|{1}' -f $_.FullName.Substring($path.Length), $_.Length } | Sort-Object)
     $failed = 0
     $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss', [Globalization.CultureInfo]::InvariantCulture)
     foreach ($node in $nodes) {
         $session = $null
         try {
-            $session = New-PSSession -ComputerName $node -ErrorAction Stop
+            $session = New-PSSession -ComputerName $node -Credential $credential -ErrorAction Stop
             $state = Invoke-Command -Session $session -ErrorAction Stop -ArgumentList $stamp -ScriptBlock {
                 param($Stamp)
                 $dest = Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules\CloudCommon'
@@ -140,7 +146,7 @@ The block opens a PowerShell remoting session to each machine you list. On each 
 | Result | What to do |
 | --- | --- |
 | `CLOUDCOMMON_COPY_DONE` | Go to Step 2. |
-| `CLOUDCOMMON_COPY_INCOMPLETE` | Fix the cause each `CLOUDCOMMON_COPY_FAILED` line names, for example a machine name that's wrong or PowerShell remoting to that machine, and run the block again. It skips machines that already have the module. If it fails again, contact Microsoft Support. |
+| `CLOUDCOMMON_COPY_INCOMPLETE` | Fix the cause each `CLOUDCOMMON_COPY_FAILED` line names, and run the block again. It skips machines that already have the module. An address that's wrong, or a machine that isn't running, can't be reached. `Access is denied` or a logon failure means the account or password is wrong: enter the deployment's local administrator account. A message about `TrustedHosts` means this machine doesn't trust that address for remoting: check the list with `(Get-Item WSMan:\localhost\Client\TrustedHosts).Value`, and contact Microsoft Support rather than adding addresses to it. If it fails again, contact Microsoft Support. |
 | `CLOUDCOMMON_COPY_NOT_RUN` | Run the block on the machine the line describes, or fix the cause it names. |
 
 ## Step 2: Unblock the CloudCommon files
