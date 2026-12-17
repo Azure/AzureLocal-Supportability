@@ -113,16 +113,20 @@ Run this block on a machine where the check printed `LM_REGISTRY_VALUE_NEEDED` o
 
 ## Step 2: Apply the fix by restarting the machine without interrupting its virtual machines
 
-Do this only for a machine that runs 23H2. Restart one machine at a time, after its virtual machines have moved to other machines and storage has finished its resync. Because live migrations may already be failing, moving them can fail: the block below restarts a machine only when no virtual machine still runs on it, including virtual machines that aren't clustered roles (a drain moves only clustered roles). If it can't read the machine's virtual machines, it doesn't restart the machine. Before it changes anything, it checks that every storage job has finished and every virtual disk is Healthy and OK, and it stops with `LM_DRAIN_STUCK` when no role has moved off the machine for 60 minutes.
+Do this only for a machine that runs 23H2. The blocks below restart one machine at a time, after its virtual machines have moved to other machines and storage has finished its resync. Because live migrations may already be failing, moving them can fail: the restart block restarts a machine only when no virtual machine still runs on it, including virtual machines that aren't clustered roles (a drain moves only clustered roles). If it can't read the machine's virtual machines, it doesn't restart the machine.
+
+The step has five blocks, and each one finishes within a few minutes. The first checks storage and starts the drain. The other four check the drain, restart the machine, check that it's back, and check that storage has finished its resync. Each check prints a "still running" result while it waits, and the tables say how many times to run it again. The blocks keep the machine's name and progress in `C:\ProgramData\AzureLocal-LiveMigrationFix` on the machine you run them from, and the storage check removes that folder at the end.
 
 > [!WARNING]
 > Restarting a machine that still runs virtual machines stops those virtual machines. If they don't move, don't restart the machine until the workload owners have planned their shutdown.
 
 **Plan for:** a maintenance window for each machine, and enough capacity on the other machines for its virtual machines.
 
-**Stop here and confirm.** A cluster administrator confirms that this machine can be restarted now and that the other machines can take its virtual machines. They run the block below from another machine in the cluster, with `<machine name>` replaced by the name of the machine to restart (its name, its FQDN, or any name the cluster resolves to it), and do the machines one at a time. Done when the block prints `LM_RESTARTED` for that machine.
+### 2.1 Start the drain
 
-**Changes:** pauses the machine in the cluster and moves its roles to other machines, restarts it only if no virtual machine still runs on it, then resumes it. If a virtual machine doesn't move, it resumes the machine and restarts nothing. If no role moves off the machine for 60 minutes, it restarts nothing and leaves the machine paused. It changes nothing while a storage job is running or a virtual disk isn't Healthy and OK.
+**Stop here and confirm.** A cluster administrator confirms that this machine can be restarted now and that the other machines can take its virtual machines. They run the blocks below from another machine in the cluster, with `<machine name>` in the first block replaced by the name of the machine to restart (its name, its FQDN, or any name the cluster resolves to it), and do the machines one at a time. Done when the storage check in 2.5 prints `LM_STORAGE_HEALTHY` for that machine.
+
+**Changes:** pauses the machine in the cluster and starts moving its roles to other machines, and records the machine's name in `C:\ProgramData\AzureLocal-LiveMigrationFix`. It changes nothing while a storage job is running or a virtual disk isn't Healthy and OK.
 
 ```powershell
 & {
@@ -144,6 +148,15 @@ Do this only for a machine that runs 23H2. Restart one machine at a time, after 
         return
     }
     $machine = "$($node.Name)"
+    $state = Join-Path $env:ProgramData 'AzureLocal-LiveMigrationFix'
+    $machineFile = Join-Path $state 'machine.txt'
+    if (Test-Path -LiteralPath $machineFile) {
+        $current = "$(Get-Content -LiteralPath $machineFile -TotalCount 1)".Trim()
+        if ($current -and $current -ne $machine) {
+            Write-Output "LM_RESTART_NOT_RUN: the restart of $current isn't finished. Finish it with the checks in 2.2 to 2.5 first."
+            return
+        }
+    }
     try {
         $jobs = @(Get-StorageJob -ErrorAction Stop | Where-Object { "$($_.JobState)" -ne 'Completed' })
         $disks = @(Get-VirtualDisk -ErrorAction Stop | Where-Object { "$($_.HealthStatus)" -ne 'Healthy' -or (@($_.OperationalStatus) -join ',') -ne 'OK' })
@@ -157,19 +170,113 @@ Do this only for a machine that runs 23H2. Restart one machine at a time, after 
         return
     }
     try {
+        $count = @(Get-ClusterGroup -ErrorAction Stop | Where-Object { "$($_.OwnerNode)" -eq $machine }).Count
+        $null = New-Item -ItemType Directory -Path $state -Force -ErrorAction Stop
+        Set-Content -LiteralPath $machineFile -Value $machine -ErrorAction Stop
+        Set-Content -LiteralPath (Join-Path $state 'drain.txt') -Value ('{0}|{1}' -f $count, (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)) -ErrorAction Stop
+        Remove-Item -LiteralPath (Join-Path $state 'restart.txt') -ErrorAction SilentlyContinue
         Suspend-ClusterNode -Name $machine -Drain -ErrorAction Stop | Out-Null
-        $count = -1
+    }
+    catch {
+        Resume-ClusterNode -Name $machine -ErrorAction SilentlyContinue | Out-Null
+        Remove-Item -LiteralPath $state -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Output "LM_DRAIN_FAILED: ${machine}: $($_.Exception.Message)"
+        return
+    }
+    Write-Output "LM_DRAIN_STARTED: $machine is paused, and its $count role(s) are moving to other machines."
+}
+```
+
+| Result | What to do |
+| --- | --- |
+| `LM_DRAIN_STARTED` | Go to [2.2 Check the drain](#22-check-the-drain). |
+| `LM_STORAGE_NOT_READY` | Nothing was changed. Run the storage check in [2.5](#25-check-storage) as its table says, up to 15 times, until it prints `LM_STORAGE_HEALTHY`; then run this block once more. If the storage check doesn't print `LM_STORAGE_HEALTHY` within those runs, contact Microsoft Support. |
+| `LM_DRAIN_FAILED` | The machine wasn't restarted and was resumed. Contact Microsoft Support with the line. |
+| `LM_RESTART_NOT_RUN` | Fix what the line names and run the block once more. If it prints this result again, contact Microsoft Support. |
+
+### 2.2 Check the drain
+
+This check changes nothing. It waits up to 4 minutes for the drain to finish. It prints `LM_DRAIN_STUCK` by itself when no role has moved off the machine for 60 minutes.
+
+```powershell
+& {
+    $state = Join-Path $env:ProgramData 'AzureLocal-LiveMigrationFix'
+    $machineFile = Join-Path $state 'machine.txt'
+    $drainFile = Join-Path $state 'drain.txt'
+    if (-not (Test-Path -LiteralPath $machineFile) -or -not (Test-Path -LiteralPath $drainFile)) {
+        Write-Output "LM_RESTART_NOT_RUN: no drain is recorded on $env:COMPUTERNAME. Start with 2.1."
+        return
+    }
+    $machine = "$(Get-Content -LiteralPath $machineFile -TotalCount 1)".Trim()
+    try {
+        $deadline = (Get-Date).AddMinutes(4)
         do {
-            Start-Sleep -Seconds 15
             $drain = "$((Get-ClusterNode -Name $machine -ErrorAction Stop).DrainStatus)"
-            $now = @(Get-ClusterGroup -ErrorAction Stop | Where-Object { "$($_.OwnerNode)" -eq $machine }).Count
-            if ($now -ne $count) { $count = $now; $deadline = (Get-Date).AddMinutes(60) }
-        } while ($drain -eq 'InProgress' -and (Get-Date) -lt $deadline)
-        if ($drain -eq 'InProgress') {
-            Write-Output "LM_DRAIN_STUCK: no role moved off $machine for 60 minutes and $count are left, so it wasn't restarted. It stays paused."
+            if ($drain -ne 'InProgress') { break }
+            Start-Sleep -Seconds 15
+        } while ((Get-Date) -lt $deadline)
+        $count = @(Get-ClusterGroup -ErrorAction Stop | Where-Object { "$($_.OwnerNode)" -eq $machine }).Count
+    }
+    catch {
+        Write-Output "LM_DRAIN_UNAVAILABLE: couldn't read the drain of ${machine}: $($_.Exception.Message)"
+        return
+    }
+    if ($drain -eq 'InProgress') {
+        $saved = "$(Get-Content -LiteralPath $drainFile -TotalCount 1)" -split '\|'
+        $now = (Get-Date).ToUniversalTime()
+        $idle = 0
+        if ($saved.Count -eq 2 -and "$count" -eq $saved[0]) {
+            $since = [datetime]::Parse($saved[1], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+            $idle = [math]::Floor(($now - $since).TotalMinutes)
+        }
+        else {
+            Set-Content -LiteralPath $drainFile -Value ('{0}|{1}' -f $count, $now.ToString('o', [Globalization.CultureInfo]::InvariantCulture))
+        }
+        if ($idle -ge 60) {
+            Write-Output "LM_DRAIN_STUCK: no role moved off $machine for $idle minutes and $count are left, so it wasn't restarted. It stays paused."
             return
         }
-        if ($drain -ne 'Completed') { throw "the drain ended with the status $drain" }
+        Write-Output "LM_DRAIN_STILL_RUNNING: $count role(s) are still on $machine. No role has moved for $idle minute(s)."
+        return
+    }
+    if ($drain -ne 'Completed') {
+        Resume-ClusterNode -Name $machine -ErrorAction SilentlyContinue | Out-Null
+        Remove-Item -LiteralPath $state -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Output "LM_DRAIN_FAILED: the drain of $machine ended with the status $drain. The machine was resumed and wasn't restarted."
+        return
+    }
+    Write-Output "LM_DRAIN_DONE: the drain of $machine finished and $count role(s) are left on it."
+}
+```
+
+| Result | What to do |
+| --- | --- |
+| `LM_DRAIN_DONE` | Go to [2.3 Restart the machine](#23-restart-the-machine). |
+| `LM_DRAIN_STILL_RUNNING` | Run this check again. It prints `LM_DRAIN_STUCK` by itself once no role has moved for 60 minutes, which takes at most 15 runs in a row. If it still prints `LM_DRAIN_STILL_RUNNING` after 45 runs (about 3 hours), the drain is moving too slowly: don't restart the machine, and contact Microsoft Support with the line. |
+| `LM_DRAIN_STUCK` | A live migration is stuck, so the machine wasn't restarted and stays paused. Don't restart it. Contact Microsoft Support with the line. |
+| `LM_DRAIN_FAILED` | The machine wasn't restarted and was resumed. Contact Microsoft Support with the line. |
+| `LM_DRAIN_UNAVAILABLE` | Run this check once more. If it prints this result again, contact Microsoft Support. |
+| `LM_RESTART_NOT_RUN` | Start with [2.1 Start the drain](#21-start-the-drain). |
+
+### 2.3 Restart the machine
+
+**Changes:** restarts the machine only when its drain finished and no virtual machine still runs on it. If a virtual machine still runs on it, it resumes the machine and restarts nothing.
+
+```powershell
+& {
+    $state = Join-Path $env:ProgramData 'AzureLocal-LiveMigrationFix'
+    $machineFile = Join-Path $state 'machine.txt'
+    if (-not (Test-Path -LiteralPath $machineFile)) {
+        Write-Output "LM_RESTART_NOT_RUN: no drain is recorded on $env:COMPUTERNAME. Start with 2.1."
+        return
+    }
+    $machine = "$(Get-Content -LiteralPath $machineFile -TotalCount 1)".Trim()
+    try {
+        $drain = "$((Get-ClusterNode -Name $machine -ErrorAction Stop).DrainStatus)"
+        if ($drain -ne 'Completed') {
+            Write-Output "LM_RESTART_NOT_RUN: the drain of $machine is $drain, not Completed. Run the check in 2.2 until it reports that the drain is done."
+            return
+        }
         $left = @(Get-ClusterGroup -ErrorAction Stop | Where-Object { "$($_.OwnerNode)" -eq $machine -and "$($_.GroupType)" -eq 'VirtualMachine' -and "$($_.State)" -ne 'Offline' })
         $running = @(Invoke-Command -ComputerName $machine -ErrorAction Stop -ScriptBlock { @(Get-VM -ErrorAction Stop | Where-Object { "$($_.State)" -notin 'Off', 'Saved' } | ForEach-Object { "$($_.Name)" }) })
         $left += @($running | Where-Object { @($left | ForEach-Object { "$($_.Name)" }) -notcontains "$_" } | ForEach-Object { [pscustomobject]@{ Name = "$_" } })
@@ -177,17 +284,19 @@ Do this only for a machine that runs 23H2. Restart one machine at a time, after 
     catch {
         Write-Output "LM_DRAIN_FAILED: ${machine}: $($_.Exception.Message)"
         Resume-ClusterNode -Name $machine -ErrorAction SilentlyContinue | Out-Null
+        Remove-Item -LiteralPath $state -Recurse -Force -ErrorAction SilentlyContinue
         return
     }
     if ($left.Count -gt 0) {
         Resume-ClusterNode -Name $machine -ErrorAction SilentlyContinue | Out-Null
+        Remove-Item -LiteralPath $state -Recurse -Force -ErrorAction SilentlyContinue
         Write-Output "LM_DRAIN_FAILED: $($left.Count) virtual machine(s) still run on ${machine}, so it wasn't restarted: $(($left | ForEach-Object { $_.Name }) -join ', ')"
         return
     }
     try {
-        Restart-Computer -ComputerName $machine -Force -Wait -For PowerShell -Timeout 1800 -ErrorAction Stop
-        Resume-ClusterNode -Name $machine -ErrorAction Stop | Out-Null
-        Write-Output "LM_RESTARTED: $machine restarted and was resumed in the cluster."
+        Set-Content -LiteralPath (Join-Path $state 'restart.txt') -Value (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture) -ErrorAction Stop
+        Restart-Computer -ComputerName $machine -Force -ErrorAction Stop
+        Write-Output "LM_RESTART_STARTED: $machine is restarting."
     }
     catch {
         Write-Output "LM_RESTART_FAILED: ${machine}: $($_.Exception.Message)"
@@ -197,16 +306,104 @@ Do this only for a machine that runs 23H2. Restart one machine at a time, after 
 
 | Result | What to do |
 | --- | --- |
-| `LM_RESTARTED` | Go to [Verify the fix](#verify-the-fix) for this machine. Before you restart the next machine, wait until every storage job has finished and every virtual disk is Healthy and OK: `Get-StorageJob` shows no job that isn't `Completed`, and `Get-VirtualDisk` shows every disk with `HealthStatus` `Healthy` and `OperationalStatus` `OK`. No running job alone isn't enough, because the repair job may not have started yet. The block checks both before it changes anything. |
-| `LM_DRAIN_FAILED` | The machine wasn't restarted and was resumed. The workload owners shut down the virtual machines the line names; then run the block again once. If it prints this result again, contact Microsoft Support. |
-| `LM_RESTART_FAILED` | Check that the machine is running and resume it in the cluster (`Resume-ClusterNode`). If it isn't back within 30 minutes, contact Microsoft Support with the line. |
-| `LM_DRAIN_STUCK` | A live migration is stuck, so the machine wasn't restarted and stays paused. Don't restart it. Contact Microsoft Support with the line. |
-| `LM_STORAGE_NOT_READY` | Nothing was changed. Wait until every storage job has finished and every virtual disk is Healthy and OK, then run the block again. If a disk stays unhealthy with no storage job running, contact Microsoft Support. |
-| `LM_RESTART_NOT_RUN` | Fix what the line names and run the block again. |
+| `LM_RESTART_STARTED` | Go to [2.4 Check the restart](#24-check-the-restart). |
+| `LM_DRAIN_FAILED` | The machine wasn't restarted and was resumed. The workload owners shut down the virtual machines the line names; then start again with [2.1](#21-start-the-drain), once. If it prints this result again, contact Microsoft Support. |
+| `LM_RESTART_FAILED` | The machine wasn't restarted and stays paused. Check that it's running, resume it in the cluster with `Resume-ClusterNode` and the machine's name, and contact Microsoft Support with the line. |
+| `LM_RESTART_NOT_RUN` | Do what the line names. |
+
+### 2.4 Check the restart
+
+This check waits up to 4 minutes for the machine to come back after the restart, and then resumes it in the cluster.
+
+**Changes:** resumes the machine in the cluster once it's back.
+
+```powershell
+& {
+    $state = Join-Path $env:ProgramData 'AzureLocal-LiveMigrationFix'
+    $machineFile = Join-Path $state 'machine.txt'
+    $restartFile = Join-Path $state 'restart.txt'
+    if (-not (Test-Path -LiteralPath $machineFile) -or -not (Test-Path -LiteralPath $restartFile)) {
+        Write-Output "LM_RESTART_NOT_RUN: no restart is recorded on $env:COMPUTERNAME. Start with 2.1."
+        return
+    }
+    $machine = "$(Get-Content -LiteralPath $machineFile -TotalCount 1)".Trim()
+    $since = [datetime]::Parse("$(Get-Content -LiteralPath $restartFile -TotalCount 1)".Trim(), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+    $back = $false
+    $nodeState = 'unknown'
+    $deadline = (Get-Date).AddMinutes(4)
+    do {
+        try {
+            $nodeState = "$((Get-ClusterNode -Name $machine -ErrorAction Stop).State)"
+            $boot = Invoke-Command -ComputerName $machine -ErrorAction Stop -ScriptBlock { (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime.ToUniversalTime() }
+            $back = ($boot -gt $since) -and ($nodeState -in 'Up', 'Paused')
+        }
+        catch {
+            $back = $false
+        }
+        if ($back) { break }
+        Start-Sleep -Seconds 15
+    } while ((Get-Date) -lt $deadline)
+    if (-not $back) {
+        Write-Output "LM_RESTART_STILL_RUNNING: $machine isn't back yet (cluster state $nodeState)."
+        return
+    }
+    try {
+        Resume-ClusterNode -Name $machine -ErrorAction Stop | Out-Null
+    }
+    catch {
+        Write-Output "LM_RESTART_FAILED: $machine is back, but it couldn't be resumed: $($_.Exception.Message)"
+        return
+    }
+    Write-Output "LM_RESTARTED: $machine restarted and was resumed in the cluster."
+}
+```
+
+| Result | What to do |
+| --- | --- |
+| `LM_RESTARTED` | Go to [2.5 Check storage](#25-check-storage). |
+| `LM_RESTART_STILL_RUNNING` | Run this check again, up to 7 more times (about 30 minutes in all). If it still prints this result after that, check the machine at its console or through its baseboard management controller (BMC), and contact Microsoft Support with the line. |
+| `LM_RESTART_FAILED` | Check that the machine is running and resume it in the cluster with `Resume-ClusterNode` and the machine's name. If it isn't back within 30 minutes, contact Microsoft Support with the line. |
+| `LM_RESTART_NOT_RUN` | Start with [2.1 Start the drain](#21-start-the-drain). |
+
+### 2.5 Check storage
+
+This check changes nothing in the cluster. It waits up to 4 minutes until every storage job has finished and every virtual disk is Healthy with OperationalStatus OK. No running job alone isn't enough, because the repair job may not have started yet. When storage is healthy, it removes `C:\ProgramData\AzureLocal-LiveMigrationFix`.
+
+```powershell
+& {
+    $healthy = $false
+    $deadline = (Get-Date).AddMinutes(4)
+    try {
+        do {
+            $jobs = @(Get-StorageJob -ErrorAction Stop | Where-Object { "$($_.JobState)" -ne 'Completed' })
+            $disks = @(Get-VirtualDisk -ErrorAction Stop | Where-Object { "$($_.HealthStatus)" -ne 'Healthy' -or (@($_.OperationalStatus) -join ',') -ne 'OK' })
+            $healthy = ($jobs.Count -eq 0 -and $disks.Count -eq 0)
+            if ($healthy) { break }
+            Start-Sleep -Seconds 15
+        } while ((Get-Date) -lt $deadline)
+    }
+    catch {
+        Write-Output "LM_STORAGE_UNAVAILABLE: couldn't read the storage state: $($_.Exception.Message)"
+        return
+    }
+    if (-not $healthy) {
+        Write-Output "LM_STORAGE_RESYNC_RUNNING: $($jobs.Count) storage job(s) aren't finished and $($disks.Count) virtual disk(s) aren't Healthy and OK."
+        return
+    }
+    Remove-Item -LiteralPath (Join-Path $env:ProgramData 'AzureLocal-LiveMigrationFix') -Recurse -Force -ErrorAction SilentlyContinue
+    Write-Output "LM_STORAGE_HEALTHY: every storage job has finished and every virtual disk is Healthy and OK."
+}
+```
+
+| Result | What to do |
+| --- | --- |
+| `LM_STORAGE_HEALTHY` | Go to [Verify the fix](#verify-the-fix) for this machine. Then do the next machine, starting with [2.1](#21-start-the-drain). |
+| `LM_STORAGE_RESYNC_RUNNING` | Run this check again, up to 14 more times (about 60 minutes in all). If it still prints this result after that, don't restart another machine, and contact Microsoft Support with the line. |
+| `LM_STORAGE_UNAVAILABLE` | Run this check once more. If it prints this result again, contact Microsoft Support. |
 
 ## Verify the fix
 
-After Step 2 prints `LM_RESTARTED` for a machine, run the check in [Issue Validation](#issue-validation) on that machine again.
+After the storage check in Step 2 prints `LM_STORAGE_HEALTHY` for a machine, run the check in [Issue Validation](#issue-validation) on that machine again.
 
 | Result | What to do |
 | --- | --- |
