@@ -115,7 +115,7 @@ Run this block on a machine where the check printed `LM_REGISTRY_VALUE_NEEDED` o
 
 Do this only for a machine that runs 23H2. The blocks below restart one machine at a time, after its virtual machines have moved to other machines and storage has finished its resync. Because live migrations may already be failing, moving them can fail: the restart block restarts a machine only when no virtual machine still runs on it, including virtual machines that aren't clustered roles (a drain moves only clustered roles). If it can't read the machine's virtual machines, it doesn't restart the machine.
 
-The step has five blocks, and each one finishes within a few minutes. The first checks storage and starts the drain. The other four check the drain, restart the machine, check that it's back, and check that storage has finished its resync. Each check prints a "still running" result while it waits, and the tables say how many times to run it again. The blocks keep the machine's name and progress in `C:\ProgramData\AzureLocal-LiveMigrationFix` on the machine you run them from, and the storage check removes that folder at the end.
+The step has five blocks, and each one finishes within a few minutes. The first checks storage and starts the drain. The other four check the drain, restart the machine, check that it's back, and check that storage has finished its resync. Each check prints a "still running" result while it waits, and the tables say how many times to run it again. The blocks keep the machine's name and progress in the registry key `HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix` on the machine you run them from, which only administrators can change, and the storage check removes that key at the end.
 
 > [!WARNING]
 > Restarting a machine that still runs virtual machines stops those virtual machines. If they don't move, don't restart the machine until the workload owners have planned their shutdown.
@@ -126,7 +126,7 @@ The step has five blocks, and each one finishes within a few minutes. The first 
 
 **Stop here and confirm.** A cluster administrator confirms that this machine can be restarted now and that the other machines can take its virtual machines. They run the blocks below from another machine in the cluster, with `<machine name>` in the first block replaced by the name of the machine to restart (its name, its FQDN, or any name the cluster resolves to it), and do the machines one at a time. Done when the storage check in 2.5 prints `LM_STORAGE_HEALTHY` for that machine.
 
-**Changes:** pauses the machine in the cluster and starts moving its roles to other machines, and records the machine's name in `C:\ProgramData\AzureLocal-LiveMigrationFix`. It changes nothing while a storage job is running or a virtual disk isn't Healthy and OK.
+**Changes:** pauses the machine in the cluster and starts moving its roles to other machines, and records the machine's name in `HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix`. It changes nothing unless the machine is `Up` (not already paused), and nothing while a storage job is running or a virtual disk isn't Healthy and OK.
 
 ```powershell
 & {
@@ -148,11 +148,10 @@ The step has five blocks, and each one finishes within a few minutes. The first 
         return
     }
     $machine = "$($node.Name)"
-    $state = Join-Path $env:ProgramData 'AzureLocal-LiveMigrationFix'
-    $machineFile = Join-Path $state 'machine.txt'
-    if (Test-Path -LiteralPath $machineFile) {
-        $current = "$(Get-Content -LiteralPath $machineFile -TotalCount 1)".Trim()
-        if ($current -and $current -ne $machine) {
+    $state = 'HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix'
+    $current = "$((Get-ItemProperty -LiteralPath $state -ErrorAction SilentlyContinue).Machine)"
+    if ($current) {
+        if ($current -ne $machine) {
             Write-Output "LM_RESTART_NOT_RUN: the restart of $current isn't finished. Finish it with the checks in 2.2 to 2.5 first."
             return
         }
@@ -165,20 +164,26 @@ The step has five blocks, and each one finishes within a few minutes. The first 
         Write-Output "LM_RESTART_NOT_RUN: couldn't read the storage state: $($_.Exception.Message)"
         return
     }
+    if ("$($node.State)" -ne 'Up') {
+        Write-Output "LM_RESTART_NOT_RUN: $machine is $($node.State), not Up, so nothing was changed. Finish or undo the other maintenance on it first."
+        return
+    }
     if ($jobs.Count -gt 0 -or $disks.Count -gt 0) {
         Write-Output "LM_STORAGE_NOT_READY: $($jobs.Count) storage job(s) aren't finished and $($disks.Count) virtual disk(s) aren't Healthy and OK, so nothing was changed."
         return
     }
+    $attempted = $false
     try {
         $count = @(Get-ClusterGroup -ErrorAction Stop | Where-Object { "$($_.OwnerNode)" -eq $machine }).Count
-        $null = New-Item -ItemType Directory -Path $state -Force -ErrorAction Stop
-        Set-Content -LiteralPath $machineFile -Value $machine -ErrorAction Stop
-        Set-Content -LiteralPath (Join-Path $state 'drain.txt') -Value ('{0}|{1}' -f $count, (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)) -ErrorAction Stop
-        Remove-Item -LiteralPath (Join-Path $state 'restart.txt') -ErrorAction SilentlyContinue
+        $null = New-Item -Path $state -Force -ErrorAction Stop
+        $null = New-ItemProperty -LiteralPath $state -Name Machine -Value $machine -PropertyType String -Force -ErrorAction Stop
+        $null = New-ItemProperty -LiteralPath $state -Name DrainCount -Value "$count" -PropertyType String -Force -ErrorAction Stop
+        $null = New-ItemProperty -LiteralPath $state -Name DrainSince -Value (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture) -PropertyType String -Force -ErrorAction Stop
+        $attempted = $true
         Suspend-ClusterNode -Name $machine -Drain -ErrorAction Stop | Out-Null
     }
     catch {
-        Resume-ClusterNode -Name $machine -ErrorAction SilentlyContinue | Out-Null
+        if ($attempted) { Resume-ClusterNode -Name $machine -ErrorAction SilentlyContinue | Out-Null }
         Remove-Item -LiteralPath $state -Recurse -Force -ErrorAction SilentlyContinue
         Write-Output "LM_DRAIN_FAILED: ${machine}: $($_.Exception.Message)"
         return
@@ -196,18 +201,19 @@ The step has five blocks, and each one finishes within a few minutes. The first 
 
 ### 2.2 Check the drain
 
-This check changes nothing. It waits up to 4 minutes for the drain to finish. It prints `LM_DRAIN_STUCK` by itself when no role has moved off the machine for 60 minutes.
+This check waits up to 4 minutes for the drain to finish. It prints `LM_DRAIN_STUCK` by itself when no role has moved off the machine for 60 minutes.
+
+**Changes:** records the number of roles left and when it last changed in `HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix`. When the drain ends with a status other than `Completed`, it resumes the machine and removes that key. It changes nothing else.
 
 ```powershell
 & {
-    $state = Join-Path $env:ProgramData 'AzureLocal-LiveMigrationFix'
-    $machineFile = Join-Path $state 'machine.txt'
-    $drainFile = Join-Path $state 'drain.txt'
-    if (-not (Test-Path -LiteralPath $machineFile) -or -not (Test-Path -LiteralPath $drainFile)) {
+    $state = 'HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix'
+    $saved = Get-ItemProperty -LiteralPath $state -ErrorAction SilentlyContinue
+    if (-not $saved -or -not $saved.Machine -or -not $saved.DrainSince) {
         Write-Output "LM_RESTART_NOT_RUN: no drain is recorded on $env:COMPUTERNAME. Start with 2.1."
         return
     }
-    $machine = "$(Get-Content -LiteralPath $machineFile -TotalCount 1)".Trim()
+    $machine = "$($saved.Machine)"
     try {
         $deadline = (Get-Date).AddMinutes(4)
         do {
@@ -222,15 +228,15 @@ This check changes nothing. It waits up to 4 minutes for the drain to finish. It
         return
     }
     if ($drain -eq 'InProgress') {
-        $saved = "$(Get-Content -LiteralPath $drainFile -TotalCount 1)" -split '\|'
         $now = (Get-Date).ToUniversalTime()
         $idle = 0
-        if ($saved.Count -eq 2 -and "$count" -eq $saved[0]) {
-            $since = [datetime]::Parse($saved[1], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+        if ("$count" -eq "$($saved.DrainCount)") {
+            $since = [datetime]::Parse("$($saved.DrainSince)", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
             $idle = [math]::Floor(($now - $since).TotalMinutes)
         }
         else {
-            Set-Content -LiteralPath $drainFile -Value ('{0}|{1}' -f $count, $now.ToString('o', [Globalization.CultureInfo]::InvariantCulture))
+            Set-ItemProperty -LiteralPath $state -Name DrainCount -Value "$count"
+            Set-ItemProperty -LiteralPath $state -Name DrainSince -Value $now.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
         }
         if ($idle -ge 60) {
             Write-Output "LM_DRAIN_STUCK: no role moved off $machine for $idle minutes and $count are left, so it wasn't restarted. It stays paused."
@@ -264,13 +270,12 @@ This check changes nothing. It waits up to 4 minutes for the drain to finish. It
 
 ```powershell
 & {
-    $state = Join-Path $env:ProgramData 'AzureLocal-LiveMigrationFix'
-    $machineFile = Join-Path $state 'machine.txt'
-    if (-not (Test-Path -LiteralPath $machineFile)) {
+    $state = 'HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix'
+    $machine = "$((Get-ItemProperty -LiteralPath $state -ErrorAction SilentlyContinue).Machine)"
+    if (-not $machine) {
         Write-Output "LM_RESTART_NOT_RUN: no drain is recorded on $env:COMPUTERNAME. Start with 2.1."
         return
     }
-    $machine = "$(Get-Content -LiteralPath $machineFile -TotalCount 1)".Trim()
     try {
         $drain = "$((Get-ClusterNode -Name $machine -ErrorAction Stop).DrainStatus)"
         if ($drain -ne 'Completed') {
@@ -294,7 +299,7 @@ This check changes nothing. It waits up to 4 minutes for the drain to finish. It
         return
     }
     try {
-        Set-Content -LiteralPath (Join-Path $state 'restart.txt') -Value (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture) -ErrorAction Stop
+        $null = New-ItemProperty -LiteralPath $state -Name RestartAt -Value (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture) -PropertyType String -Force -ErrorAction Stop
         Restart-Computer -ComputerName $machine -Force -ErrorAction Stop
         Write-Output "LM_RESTART_STARTED: $machine is restarting."
     }
@@ -319,15 +324,14 @@ This check waits up to 4 minutes for the machine to come back after the restart,
 
 ```powershell
 & {
-    $state = Join-Path $env:ProgramData 'AzureLocal-LiveMigrationFix'
-    $machineFile = Join-Path $state 'machine.txt'
-    $restartFile = Join-Path $state 'restart.txt'
-    if (-not (Test-Path -LiteralPath $machineFile) -or -not (Test-Path -LiteralPath $restartFile)) {
+    $state = 'HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix'
+    $saved = Get-ItemProperty -LiteralPath $state -ErrorAction SilentlyContinue
+    if (-not $saved -or -not $saved.Machine -or -not $saved.RestartAt) {
         Write-Output "LM_RESTART_NOT_RUN: no restart is recorded on $env:COMPUTERNAME. Start with 2.1."
         return
     }
-    $machine = "$(Get-Content -LiteralPath $machineFile -TotalCount 1)".Trim()
-    $since = [datetime]::Parse("$(Get-Content -LiteralPath $restartFile -TotalCount 1)".Trim(), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+    $machine = "$($saved.Machine)"
+    $since = [datetime]::Parse("$($saved.RestartAt)", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
     $back = $false
     $nodeState = 'unknown'
     $deadline = (Get-Date).AddMinutes(4)
@@ -367,7 +371,7 @@ This check waits up to 4 minutes for the machine to come back after the restart,
 
 ### 2.5 Check storage
 
-This check changes nothing in the cluster. It waits up to 4 minutes until every storage job has finished and every virtual disk is Healthy with OperationalStatus OK. No running job alone isn't enough, because the repair job may not have started yet. When storage is healthy, it removes `C:\ProgramData\AzureLocal-LiveMigrationFix`.
+This check changes nothing in the cluster. It waits up to 4 minutes until every storage job has finished and every virtual disk is Healthy with OperationalStatus OK. No running job alone isn't enough, because the repair job may not have started yet. When storage is healthy, it removes `HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix`.
 
 ```powershell
 & {
@@ -390,7 +394,7 @@ This check changes nothing in the cluster. It waits up to 4 minutes until every 
         Write-Output "LM_STORAGE_RESYNC_RUNNING: $($jobs.Count) storage job(s) aren't finished and $($disks.Count) virtual disk(s) aren't Healthy and OK."
         return
     }
-    Remove-Item -LiteralPath (Join-Path $env:ProgramData 'AzureLocal-LiveMigrationFix') -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath 'HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix' -Recurse -Force -ErrorAction SilentlyContinue
     Write-Output "LM_STORAGE_HEALTHY: every storage job has finished and every virtual disk is Healthy and OK."
 }
 ```
