@@ -363,11 +363,36 @@ nothing. On a machine that isn't in a cluster yet, it skips these update checks.
             $notes += ('Note: a service did not start: {0}' -f $_.Exception.Message)
         }
     }
-    $disabled = @(Get-Service -Name wuauserv, bits -ErrorAction SilentlyContinue | Where-Object { "$($_.StartType)" -eq 'Disabled' -and "$($_.Status)" -ne 'Running' } | ForEach-Object { $_.Name })
+    # A service whose status or startup type can't be read counts as not running.
+    $disabled = @()
+    $stopped = @()
+    foreach ($name in 'wuauserv', 'bits') {
+        $status = ''
+        $startType = ''
+        try {
+            $found = @(Get-Service -Name $name -ErrorAction Stop)
+            if ($found.Count -eq 1) {
+                $status = "$($found[0].Status)"
+                $startType = "$($found[0].StartType)"
+            }
+        }
+        catch {
+            $status = ''
+        }
+        if ([string]::IsNullOrEmpty($status) -or [string]::IsNullOrEmpty($startType)) {
+            $stopped += $name
+            $notes += ('Note: the status of {0} could not be read, so it counts as not running.' -f $name)
+        }
+        elseif ($startType -eq 'Disabled' -and $status -ne 'Running') {
+            $disabled += $name
+        }
+        elseif ($status -ne 'Running') {
+            $stopped += $name
+        }
+    }
     if ($disabled.Count -gt 0) {
         $notes += ('Note: {0} is disabled on this machine, so it was left stopped.' -f ($disabled -join ', '))
     }
-    $stopped = @(Get-Service -Name wuauserv, bits -ErrorAction SilentlyContinue | Where-Object { "$($_.Status)" -ne 'Running' -and "$($_.StartType)" -ne 'Disabled' } | ForEach-Object { $_.Name })
     if ($stopped.Count -gt 0) {
         Write-Output ('SYSTEM_DRIVE_SERVICES_NOT_RUNNING: {0} is not running after the block stopped and restarted it, so the temporary files were not deleted.' -f ($stopped -join ', '))
         $notes | ForEach-Object { Write-Output $_ }
@@ -401,7 +426,7 @@ nothing. On a machine that isn't in a cluster yet, it skips these update checks.
 | --- | --- | --- |
 | `SYSTEM_DRIVE_LOW_NONE` | The machine has at least 30 GB free again. | Go to [4. Verify the fix](#4-verify-the-fix). |
 | `SYSTEM_DRIVE_LOW_CONFIRMED` | The cleanup ran, and the machine still has less than 30 GB free. | Go to [Remaining fixes if the machine is still low](#remaining-fixes-if-the-machine-is-still-low). |
-| `SYSTEM_DRIVE_SERVICES_NOT_RUNNING` | The Windows Update or BITS service that the line names didn't start again. The temporary files weren't deleted. | Start it with `Start-Service -Name wuauserv, bits`, and check that `Get-Service -Name wuauserv, bits` shows both as `Running`. If both are running, run this block once more. If a service doesn't start, don't run the block again; see [When to escalate](#when-to-escalate). |
+| `SYSTEM_DRIVE_SERVICES_NOT_RUNNING` | The Windows Update or BITS service that the line names didn't start again. The temporary files weren't deleted. | Start only the service or services that the line names, with `Start-Service`, and check with `Get-Service` that each one shows `Running`. A service that a `Note:` line reports as disabled stays stopped: don't start it. If every service the line names is running, run this block once more. If a named service doesn't start, or its status can't be read, don't run the block again; see [When to escalate](#when-to-escalate). |
 | `SYSTEM_DRIVE_RECLAIM_BLOCKED` | A solution update or a health check may be running or about to start. Nothing was deleted. | Wait until `Get-SolutionUpdate` shows no update downloading, preparing, health checking, installing, or scheduled, `Get-SolutionUpdateEnvironment` shows neither `HealthState` `InProgress` nor `State` `UpdateInProgress` or `PreparationInProgress`, no update schedule is pending or starting, and `Get-CauRun` reports `RunNotInProgress` or `RunFailed`. Then run this block once more. If it prints this result again, see [When to escalate](#when-to-escalate). |
 | `SYSTEM_DRIVE_UPDATE_STATE_UNKNOWN` | The block couldn't read the update state, or couldn't tell whether the machine is in a cluster. Nothing was deleted. | Go to [Remaining fixes if the machine is still low](#remaining-fixes-if-the-machine-is-still-low). |
 | `SYSTEM_DRIVE_CHECK_UNAVAILABLE` | The free space of `C:` couldn't be read. | Run this block once more. If it prints this result again, see [When to escalate](#when-to-escalate). |
