@@ -235,6 +235,8 @@ Environment Checker cuts very long event messages short, so a result in the even
         $results = @($pick.Results)
         $unreadable = @($pick.Unreadable)
         $failed = @($results | Where-Object { (Get-CheckStatus $_) -ne 'SUCCESS' })
+        # A SUCCESS result whose Detail says (0/0 checks passed) tested nothing, so it isn't a pass.
+        $zero = @($results | Where-Object { (Get-CheckStatus $_) -eq 'SUCCESS' -and "$(if ($_.AdditionalData) { $_.AdditionalData.Detail })" -match '\(\s*\d+\s*/\s*0\s+checks?\s+passed' })
         $warned = @($unreadable | Where-Object { $_.Level -eq 3 })
         $unclassified = @($unreadable | Where-Object { $_.Level -ne 3 -and $_.Level -ne 4 })
         $total = $results.Count + $unreadable.Count
@@ -257,6 +259,9 @@ Environment Checker cuts very long event messages short, so a result in the even
         elseif ($unclassified.Count -gt 0) {
             "STORAGE_CONNECTIVITY_CHECK_UNAVAILABLE: $($unclassified.Count) of $total storage connectivity result(s) on $env:COMPUTERNAME couldn't be read or classified. Recorded $when (local time) in $($pick.Source).$readNote"
         }
+        elseif ($zero.Count -gt 0) {
+            "STORAGE_CONNECTIVITY_CHECK_UNAVAILABLE: $($zero.Count) of $total storage connectivity result(s) on $env:COMPUTERNAME say 0/0 checks passed, so they tested nothing: $(@($zero | ForEach-Object { "$($_.TargetResourceID)" }) -join ', '). Recorded $when (local time) in $($pick.Source).$readNote"
+        }
         else {
             "STORAGE_CONNECTIVITY_ISSUE_NONE: all $total storage connectivity result(s) on $env:COMPUTERNAME passed. Recorded $when (local time) in $($pick.Source).$readNote"
         }
@@ -273,7 +278,7 @@ The check prints one result line. After `STORAGE_CONNECTIVITY_ISSUE_CONFIRMED`, 
 | --- | --- | --- |
 | `STORAGE_CONNECTIVITY_ISSUE_CONFIRMED` | In the newest storage connectivity results on this machine, at least one didn't pass. The lines after it name the storage adapters that couldn't reach each other. | This article applies. Read the `Detail` lines as described in [Review Environment Validator Output](#review-environment-validator-output), then follow the [Remediation Steps](#remediation-steps) for those connections. After you make changes, confirm them with [How to validate storage connectivity](#how-to-validate-storage-connectivity). |
 | `STORAGE_CONNECTIVITY_ISSUE_NONE` | The newest storage connectivity results on this machine all passed. | If no machine prints `STORAGE_CONNECTIVITY_ISSUE_CONFIRMED`, the most recent recorded validation found no storage connectivity problem, and this article doesn't apply to it. The record read may be old or incomplete: rerun the validation, then this check. |
-| `STORAGE_CONNECTIVITY_CHECK_UNAVAILABLE` | No storage connectivity result is recorded on this machine, or the event log, a newer report file, or a result couldn't be read. The line says which. | This is expected on machines that didn't run the validation. If every machine prints it, there's no result to check: use [How to validate storage connectivity](#how-to-validate-storage-connectivity) to run the check. |
+| `STORAGE_CONNECTIVITY_CHECK_UNAVAILABLE` | No storage connectivity result is recorded on this machine, the event log, a newer report file, or a result couldn't be read, or a result says `0/0 checks passed`, so it tested nothing. The line says which. | This is expected on machines that didn't run the validation. If every machine prints it, there's no result to check: use [How to validate storage connectivity](#how-to-validate-storage-connectivity) to run the check. |
 
 If more than one machine prints a result, the one with the later time is the current one. If you changed cabling, switch configuration, or adapter settings after the time printed, the result is out of date: run the validation again before you rely on it.
 
@@ -438,197 +443,108 @@ The simplest way to validate any configuration changes is to run the storage con
 
 `-DeployAnswerFile` is the deployment answer file, `-PSSession` is a PowerShell session to every machine in the deployment, and `-ProxyEnabled` says whether the deployment uses a proxy. All three commands also take `-PassThru`, which returns the results instead of printing them. The 10.2601 and later commands test storage connections only when they get sessions to at least two machines. For other versions, and for the network validator's other parameters, see the `Network` tab on [Evaluate the deployment readiness of your environment for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/manage/use-environment-checker).
 
-Run the following block on one machine in the deployment, in an elevated Windows PowerShell session. It finds the newest installed AzStackHci.EnvironmentChecker module and picks the command for that version. It uses the newest deployment answer file in `C:\MASLogs` (named `Unattended-<date>.json`); to use another answer file, put its full path on the `$answerFilePath` line. It opens a session to each machine listed in the answer file, by the machine name in the answer file, with the account you're signed in with, runs the check, and removes the sessions. It doesn't prompt, with one exception: if a storage adapter has a default route, the validator asks for confirmation before it removes that route. So run the block in an interactive PowerShell window, where you can answer, or remove the default route from the storage adapters before you run it (the compare block below shows each adapter's default route). Where the validator can't ask, its step fails on that machine, the route stays, and that machine isn't tested; the block then prints `STORAGE_CHECK_NOT_TESTED`. To use another account, such as the machines' local administrator, change the `$credential` line to `$credential = Get-Credential` before you run the block. If your deployment uses a proxy, set `$proxyEnabled` to `$true`; only the 10.2505 to 10.2510 command uses it. On converged deployments the check, like the deployment validation, creates a temporary virtual switch on the storage adapters and test network adapters on it, then removes them. On other deployments it sets the storage VLAN on each storage adapter, which restarts the adapter, removes the adapter's IPv4 addresses, and adds a test IP address, which turns DHCP off. When it finishes, it removes the test address. With AzStackHci.EnvironmentChecker 10.2610, the storage VLAN stays set and DHCP stays off on the storage adapters afterwards, and Windows gives each adapter its link-local (169.254.x.x) address back within seconds. On any version, compare the settings before and after the check, as the warning below describes. Either change can briefly interrupt traffic on the storage adapters, so make sure you can reach each machine through another management interface, such as its BMC, before you run the block.
+Run the following block on one machine in the deployment, in an elevated Windows PowerShell session. It finds the newest installed AzStackHci.EnvironmentChecker module and picks the command for that version. It uses the newest deployment answer file in `C:\MASLogs` (named `Unattended-<date>.json`); to use another answer file, put its full path on the `$answerFilePath` line. It opens a session to each machine listed in the answer file, by the machine name in the answer file, with the account you're signed in with, runs the check, and removes the sessions. It doesn't prompt, with one exception on a storage intent that carries only storage traffic: if a storage adapter has a default route, the validator asks for confirmation before it removes that route. For such an intent, run the block in an interactive PowerShell window, where you can answer, or remove the default route from the storage adapters before you run it (the display block below shows each adapter's default routes). Where the validator can't ask, its step fails on that machine, the route stays, and that machine isn't tested; the block then prints `STORAGE_CHECK_NOT_TESTED`. When the storage intent also carries management or compute traffic, the check tests its own temporary adapters and doesn't ask about or remove any route on the storage adapters; a default route on them stays, and it is the management gateway when management is in the intent, so don't remove it. To use another account, such as the machines' local administrator, change the `$credential` line to `$credential = Get-Credential` before you run the block. If your deployment uses a proxy, set `$proxyEnabled` to `$true`; only the 10.2505 to 10.2510 command uses it. On converged deployments the check, like the deployment validation, creates a temporary virtual switch on the storage adapters and test network adapters on it, then removes them. On other deployments it sets the storage VLAN on each storage adapter, which restarts the adapter, removes the adapter's IPv4 addresses, and adds a test IP address, which turns DHCP off. When it finishes, it removes the test address. With AzStackHci.EnvironmentChecker 10.2610, the storage VLAN stays set and DHCP stays off on the storage adapters afterwards, and Windows gives each adapter its link-local (169.254.x.x) address back within seconds. On any version, compare the settings before and after the check with the display block below, as the warning below describes. Either change can briefly interrupt traffic on the storage adapters, so make sure you can reach each machine through another management interface, such as its BMC, before you run the block.
 
 **Changes:** on converged deployments the validator creates a temporary virtual switch and test network adapters on the storage adapters of every machine, and removes them when it finishes. On other deployments it sets the storage VLAN on each storage adapter, replaces the adapter's IPv4 addresses with a test address, and turns DHCP off; when it finishes, it removes the test address. With AzStackHci.EnvironmentChecker 10.2610, the storage VLAN stays set and DHCP stays off afterwards, and each adapter gets its link-local address back. It doesn't change other adapters.
 
 **Plan for:** a time when storage traffic on these machines can be briefly interrupted, and access to each machine through its BMC.
 
 > [!WARNING]
-> If the block is stopped partway, or the session to a machine is lost while the check runs, the validator may not remove its changes, and storage traffic on that machine can stay interrupted. Even when the check finishes, the storage adapters can keep the storage VLAN and have DHCP off. Before you run the block, record each machine's adapter settings with the compare block below, and run that block again afterwards. For each setting that differs, it prints the command that sets it back. Run those commands only for the storage adapters you want back as they were. Or follow the cleanup step for your deployment type under **Manual Validation**.
+> If the block is stopped partway, or the session to a machine is lost while the check runs, the validator may not remove its changes, and storage traffic on that machine can stay interrupted. Even when the check finishes, the storage adapters can keep the storage VLAN and have DHCP off. Before you run the block, show each machine's adapter settings with the display block below and keep a copy of its output, then run it again afterwards and compare. Set back only the storage adapters you want back as they were, as described after the display block's table.
 
-Run this block on each machine, before and after the check. Its first run on a machine saves the VLAN, DHCP state, IPv4 addresses, and default routes (with their metrics, whether DHCP assigned them, and their metric in the active and the persistent route store) of every adapter to `adapter-settings-before.json` in the `AzureLocal-StorageConnectionsCheck` folder under `$env:ProgramData`, and prints `STORAGE_SETTINGS_RECORDED`. Each later run compares the adapters with that record.
+Run this read-only block on each machine before and after the check, and keep a copy of the output from before. After a rerun that follows `STORAGE_CHECK_NOT_TESTED`, compare with the copy taken before the first check. For each adapter it shows the VLAN, the IPv4 DHCP state, each IPv4 address with its prefix length and origin (manual, DHCP, or link-local), and the default routes in the active store and in the persistent store, listed separately. It also lists the virtual switches. It saves nothing and prints no commands.
 
-**Changes:** the first run creates the `AzureLocal-StorageConnectionsCheck` folder under `$env:ProgramData` and saves one file in it. No adapter or network setting changes.
+The before output shows only changes made after it was taken. Any earlier run of the check on that machine, the deployment validation's included, already left the storage VLAN set and DHCP off on a storage intent that carries only storage traffic (AzStackHci.EnvironmentChecker 10.2610 and 10.2701). With 10.2610, each storage adapter's VLANID must be 0 before the deployment validation runs again, whatever the before output shows.
 
 ```powershell
 & {
-    $folder = Join-Path -Path $env:ProgramData -ChildPath 'AzureLocal-StorageConnectionsCheck'
-    $recordPath = Join-Path -Path $folder -ChildPath 'adapter-settings-before.json'
-    $quote = { param($Text) "'" + ("$Text" -replace "'", "''") + "'" }
-    # Runs one query. "No matching object" means the adapter has none of that setting; any other error stops the block.
+    # Runs one query: its results, an empty list when the object has none, or $null when it couldn't be read.
     $read = {
         param([scriptblock]$Query)
-        try { & $Query }
-        catch {
-            if ("$($_.CategoryInfo.Category)" -eq 'ObjectNotFound') { return }
-            throw
-        }
+        try { , @(& $Query) }
+        catch { if ("$($_.CategoryInfo.Category)" -eq 'ObjectNotFound') { , @() } else { $null } }
     }
     try {
-        $now = @(Get-NetAdapter -ErrorAction Stop | Sort-Object -Property Name | ForEach-Object {
-            $name = "$($_.Name)"
-            $vlan = @(& $read { Get-NetAdapterAdvancedProperty -Name $name -RegistryKeyword VLANID -ErrorAction Stop })
-            $ipInterface = @(& $read { Get-NetIPInterface -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction Stop })
-            [pscustomobject]@{
-                Name          = $name
-                VlanId        = $(if ($vlan.Count -gt 0) { "$(@($vlan[0].RegistryValue)[0])" } else { '' })
-                Dhcp          = $(if ($ipInterface.Count -gt 0) { "$($ipInterface[0].Dhcp)" } else { '' })
-                Addresses     = @(& $read { Get-NetIPAddress -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction Stop } | ForEach-Object { '{0}/{1}|{2}' -f $_.IPAddress, $_.PrefixLength, $_.PrefixOrigin } | Sort-Object)
-                # Each default route is saved once per store: the active store holds the routes in use now, the persistent store the ones that come back after a restart.
-                DefaultRoutes = @(@(& $read { Get-NetRoute -InterfaceAlias $name -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -PolicyStore ActiveStore -ErrorAction Stop } | ForEach-Object { '{0}|{1}|{2}|Active' -f $_.NextHop, $_.RouteMetric, $_.Protocol }) + @(& $read { Get-NetRoute -InterfaceAlias $name -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -PolicyStore PersistentStore -ErrorAction Stop } | ForEach-Object { '{0}|{1}|{2}|Persistent' -f $_.NextHop, $_.RouteMetric, $_.Protocol }) | Sort-Object)
-            }
-        })
-        $switches = @()
-        if (Get-Command -Name Get-VMSwitch -ErrorAction SilentlyContinue) { $switches = @(Get-VMSwitch -ErrorAction Stop | ForEach-Object { "$($_.Name)" } | Sort-Object) }
+        $adapters = @(Get-NetAdapter -ErrorAction Stop | Sort-Object -Property Name)
     }
     catch {
-        "STORAGE_SETTINGS_UNAVAILABLE: the adapter settings on $env:COMPUTERNAME couldn't all be read, so nothing was saved or compared. Error: $($_.Exception.Message)"
+        "STORAGE_SETTINGS_UNAVAILABLE: the adapters on $env:COMPUTERNAME couldn't be listed. Error: $($_.Exception.Message)"
         return
     }
-    $lines = @()
-    if (-not (Test-Path -LiteralPath $recordPath -PathType Leaf)) {
-        try {
-            $null = New-Item -Path $folder -ItemType Directory -Force -ErrorAction Stop
-            $record = [pscustomobject]@{ RecordFormat = 5; Computer = $env:COMPUTERNAME; RecordedUtc = [DateTime]::UtcNow.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture); Adapters = $now; Switches = $switches }
-            ConvertTo-Json -InputObject $record -Depth 4 | Set-Content -LiteralPath $recordPath -Encoding UTF8 -ErrorAction Stop
+    $switches = & $read { Get-VMSwitch -ErrorAction Stop }
+    $unreadable = 0
+    $rows = foreach ($adapter in $adapters) {
+        $row = [ordered]@{ Adapter = "$($adapter.Name)"; Status = "$($adapter.Status)"; VLAN = 'unreadable'; DHCP = 'unreadable'; IPv4 = 'unreadable'; 'Default route (active)' = 'unreadable'; 'Default route (persistent)' = 'unreadable' }
+        $vlan = & $read { Get-NetAdapterAdvancedProperty -Name $adapter.Name -RegistryKeyword VLANID -ErrorAction Stop }
+        if ($null -ne $vlan) { $row.VLAN = if ($vlan.Count -gt 0) { "$($vlan[0].RegistryValue -join ',')" } else { 'none' } }
+        $bound = @($switches | Where-Object { $_ -and @($_.NetAdapterInterfaceDescriptions) + @($_.NetAdapterInterfaceDescription) -contains $adapter.InterfaceDescription } | ForEach-Object { "$($_.Name)" })
+        $ip = & $read { Get-NetIPInterface -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction Stop }
+        if ($bound.Count -gt 0) {
+            $row.DHCP = $row.IPv4 = $row.'Default route (active)' = $row.'Default route (persistent)' = "bound to virtual switch $($bound -join ', ')"
         }
-        catch {
-            "STORAGE_SETTINGS_UNAVAILABLE: the adapter settings couldn't be saved to $recordPath. Error: $($_.Exception.Message)"
-            return
+        elseif ($null -eq $ip -or $ip.Count -eq 0) {
+            $unreadable++
+            $row.IPv4 = "unreadable (adapter is $($adapter.Status))"
         }
-        $result = "STORAGE_SETTINGS_RECORDED: the adapter settings of $env:COMPUTERNAME are saved in $recordPath. Run this block again after the check."
+        else {
+            $row.DHCP = "$($ip[0].Dhcp)"
+            $addresses = & $read { Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction Stop }
+            if ($null -ne $addresses) { $row.IPv4 = if ($addresses.Count -gt 0) { @($addresses | ForEach-Object { $origin = switch ("$($_.PrefixOrigin)") { 'WellKnown' { 'link-local' } 'Dhcp' { 'DHCP' } default { 'manual' } }; "$($_.IPAddress)/$($_.PrefixLength) ($origin)" }) -join ', ' } else { 'none' } }
+            foreach ($store in 'ActiveStore', 'PersistentStore') {
+                $routes = & $read { Get-NetRoute -InterfaceIndex $adapter.ifIndex -DestinationPrefix '0.0.0.0/0' -PolicyStore $store -ErrorAction Stop }
+                $column = if ($store -eq 'ActiveStore') { 'Default route (active)' } else { 'Default route (persistent)' }
+                if ($null -ne $routes) { $row.$column = if ($routes.Count -gt 0) { @($routes | ForEach-Object { "$($_.NextHop) (metric $($_.RouteMetric))" }) -join ', ' } else { 'none' } }
+            }
+            if (@($row.Values) -contains 'unreadable') { $unreadable++ }
+        }
+        [pscustomobject]$row
     }
-    else {
-        try {
-            $before = Get-Content -LiteralPath $recordPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-        }
-        catch {
-            "STORAGE_SETTINGS_UNAVAILABLE: $recordPath couldn't be read. Error: $($_.Exception.Message)"
-            return
-        }
-        if ("$($before.RecordFormat)" -ne '5') {
-            "STORAGE_SETTINGS_UNAVAILABLE: $recordPath was saved by another version of this block and lacks settings this one compares, so nothing was compared. Remove the record and run this block again before the next check."
-            return
-        }
-        $oldAdapters = @($before.Adapters | Where-Object { $null -ne $_ })
-        foreach ($old in $oldAdapters) {
-            $name = "$($old.Name)"
-            $match = @($now | Where-Object { $_.Name -eq $name })
-            if ($match.Count -eq 0) { $lines += "  ${name}: this adapter isn't found now. Find out why before you continue."; continue }
-            $new = $match[0]
-            if ("$($old.VlanId)" -ne "$($new.VlanId)") {
-                $lines += "  ${name}: VLAN was '$($old.VlanId)', now '$($new.VlanId)'."
-                if ("$($old.VlanId)" -ne '') { $lines += "    To set it back (this restarts the adapter): Set-NetAdapterAdvancedProperty -Name $(& $quote $name) -RegistryKeyword VLANID -RegistryValue $(& $quote $old.VlanId)" }
-            }
-            # The DHCP command is printed last for each adapter. Windows turns DHCP off when a manual address is added, and removes manual addresses when DHCP is turned on.
-            $dhcpBack = $null
-            if ("$($old.Dhcp)" -ne "$($new.Dhcp)" -and "$($old.Dhcp)" -in @('Enabled', 'Disabled')) {
-                $lines += "  ${name}: DHCP was $($old.Dhcp), now $($new.Dhcp)."
-                $dhcpBack = "$($old.Dhcp)"
-            }
-            # Each address is saved as <address>/<prefix length>|<origin>.
-            # DHCP restores the addresses and routes it assigned, so no command is printed for those; a manual one gets a command.
-            $dhcpDifference = $false
-            $oldAddresses = @($old.Addresses | Where-Object { $_ })
-            $newAddresses = @($new.Addresses | Where-Object { $_ })
-            $oldKeys = @($oldAddresses | ForEach-Object { ("$_" -split '\|')[0] })
-            $newKeys = @($newAddresses | ForEach-Object { ("$_" -split '\|')[0] })
-            foreach ($entry in $newAddresses) {
-                $address, $origin = "$entry" -split '\|'
-                if ($address -in $oldKeys) { continue }
-                $lines += "  ${name}: has address $address ($origin), which it didn't have before."
-                if ($origin -eq 'Dhcp') { $dhcpDifference = $true }
-                elseif ($origin -ne 'WellKnown') { $lines += "    To remove it: Remove-NetIPAddress -InterfaceAlias $(& $quote $name) -IPAddress $(& $quote ($address -split '/')[0]) -Confirm:`$false" }
-            }
-            foreach ($entry in $oldAddresses) {
-                $address, $origin = "$entry" -split '\|'
-                if ($address -in $newKeys) { continue }
-                $lines += "  ${name}: no longer has address $address ($origin)."
-                # Automatic link-local addresses (origin WellKnown) come back by themselves; a manual one, 169.254.x.x included, gets a command.
-                if ($origin -eq 'Dhcp') { $dhcpDifference = $true }
-                elseif ($origin -eq 'WellKnown') { }
-                elseif ("$($old.Dhcp)" -eq 'Enabled') {
-                    $lines += "    It had DHCP on together with this manual address. Adding a manual address turns DHCP off, and turning DHCP on removes manual addresses, so no command is printed: find out how this adapter was set up before you change it."
-                }
-                else {
-                    $ip, $length = $address -split '/'
-                    $lines += "    To add it back: New-NetIPAddress -InterfaceAlias $(& $quote $name) -IPAddress $(& $quote $ip) -PrefixLength $length"
-                }
-            }
-            # Each default route is <next hop>|<metric>|<protocol>|<Active or Persistent>, once per store. Each store is compared and put back as it was.
-            $oldRoutes = @($old.DefaultRoutes | Where-Object { $_ })
-            $newRoutes = @($new.DefaultRoutes | Where-Object { $_ })
-            $hops = @(@($oldRoutes) + @($newRoutes) | ForEach-Object { ("$_" -split '\|')[0] } | Sort-Object -Unique)
-            foreach ($hop in $hops) {
-                $was = @{}; $is = @{}; $wasProtocol = ''; $isProtocol = ''
-                foreach ($route in $oldRoutes) { $h, $m, $p, $s = "$route" -split '\|'; if ($h -eq $hop) { $was[$s] = $m; $wasProtocol = $p } }
-                foreach ($route in $newRoutes) { $h, $m, $p, $s = "$route" -split '\|'; if ($h -eq $hop) { $is[$s] = $m; $isProtocol = $p } }
-                $wasText = @(@('Active', 'Persistent') | Where-Object { $was.ContainsKey($_) } | ForEach-Object { "$_ store metric $($was[$_])" }) -join ', '
-                $isText = @(@('Active', 'Persistent') | Where-Object { $is.ContainsKey($_) } | ForEach-Object { "$_ store metric $($is[$_])" }) -join ', '
-                if ($wasText -eq $isText -and $wasProtocol -eq $isProtocol) { continue }
-                $lines += "  ${name}: the default route through ${hop} was $(if ($wasText) { "$wasText ($wasProtocol)" } else { 'not there' }), and is now $(if ($isText) { "$isText ($isProtocol)" } else { 'not there' })."
-                if ($wasProtocol -eq 'Dhcp' -or $isProtocol -eq 'Dhcp') { $dhcpDifference = $true; continue }
-                if ($wasProtocol -and $isProtocol -and $wasProtocol -ne $isProtocol) { $lines += "    It was set by $wasProtocol, and now by $isProtocol. Find out why before you change it."; continue }
-                $target = "-InterfaceAlias $(& $quote $name) -DestinationPrefix '0.0.0.0/0' -NextHop $(& $quote $hop)"
-                $sameStores = (@($was.Keys | Sort-Object) -join ',') -eq (@($is.Keys | Sort-Object) -join ',')
-                if ($sameStores -and $was['Persistent'] -eq $is['Persistent']) {
-                    # Only the active-store metric differs, and it can be set on its own.
-                    $lines += "    To set it back: Set-NetRoute $target -PolicyStore ActiveStore -RouteMetric $($was['Active'])"
-                    continue
-                }
-                # Otherwise remove the route from each store it is in now, then add it back to the stores it was in, with their metrics.
-                # New-NetRoute adds a route to both stores, or with -PolicyStore ActiveStore to the active store only; Set-NetRoute can't set the persistent store alone.
-                $steps = @()
-                if ($is.ContainsKey('Active')) { $steps += "Remove-NetRoute $target -PolicyStore ActiveStore -Confirm:`$false" }
-                if ($is.ContainsKey('Persistent')) { $steps += "Remove-NetRoute $target -PolicyStore PersistentStore -Confirm:`$false" }
-                if ($was.ContainsKey('Active') -and $was.ContainsKey('Persistent')) {
-                    $steps += "New-NetRoute $target -RouteMetric $($was['Persistent'])"
-                    if ($was['Active'] -ne $was['Persistent']) { $steps += "Set-NetRoute $target -PolicyStore ActiveStore -RouteMetric $($was['Active'])" }
-                }
-                elseif ($was.ContainsKey('Active')) { $steps += "New-NetRoute $target -RouteMetric $($was['Active']) -PolicyStore ActiveStore" }
-                elseif ($was.ContainsKey('Persistent')) { $steps += "New-NetRoute $target -RouteMetric $($was['Persistent'])"; $steps += "Remove-NetRoute $target -PolicyStore ActiveStore -Confirm:`$false" }
-                $label = if ($was.Count -eq 0) { 'To remove it' } elseif ($is.Count -eq 0) { 'To add it back' } else { 'To set it back (this removes the route for a moment)' }
-                $lines += "    ${label}: $($steps -join '; ')"
-            }
-            if ($dhcpBack) {
-                $lines += "    To set DHCP back (after the other commands for ${name}): Set-NetIPInterface -InterfaceAlias $(& $quote $name) -AddressFamily IPv4 -Dhcp $dhcpBack"
-            }
-            if ($dhcpDifference) {
-                $lines += "    DHCP assigned the addresses or default routes marked (Dhcp) on ${name}, so no command is printed for them. To confirm the lease after DHCP is on (read-only): Get-NetIPAddress -InterfaceAlias $(& $quote $name) -AddressFamily IPv4 | Format-Table IPAddress, PrefixOrigin, ValidLifetime"
-            }
-        }
-        $oldNames = @($oldAdapters | ForEach-Object { "$($_.Name)" })
-        foreach ($new in $now) { if ($new.Name -notin $oldNames) { $lines += "  $($new.Name): this adapter didn't exist before the check. Follow the cleanup step for your deployment type under Manual Validation." } }
-        $oldSwitches = @($before.Switches | Where-Object { $_ })
-        foreach ($switch in $switches) { if ($switch -notin $oldSwitches) { $lines += "  Virtual switch ${switch} didn't exist before the check. Follow the cleanup step for your deployment type under Manual Validation." } }
-
-        if ($lines.Count -eq 0) { $result = "STORAGE_SETTINGS_UNCHANGED: the adapter settings of $env:COMPUTERNAME match the record saved at $($before.RecordedUtc) UTC." }
-        else { $result = "STORAGE_SETTINGS_CHANGED: $(@($lines | Where-Object { $_ -notlike '    *' }).Count) difference(s) on $env:COMPUTERNAME since the record saved at $($before.RecordedUtc) UTC. The lines below name each one, and the command that sets it back where one applies." }
-    }
-
-    $result
-    $lines
-    $now | Format-Table Name, VlanId, Dhcp, @{n='IPv4 addresses';e={@($_.Addresses | ForEach-Object { ("$_" -split '\|')[0] }) -join ', '}}, @{n='Default route (metric)';e={@($_.DefaultRoutes | ForEach-Object { $hop, $metric, $protocol, $store = "$_" -split '\|'; "$hop ($store $metric)" }) -join ', '}} -AutoSize | Out-Host
+    if ($unreadable -gt 0) { "STORAGE_SETTINGS_PARTIAL: $unreadable adapter(s) on $env:COMPUTERNAME couldn't be fully read; their settings show as unreadable." }
+    else { "STORAGE_SETTINGS_SHOWN: the settings of every adapter on $env:COMPUTERNAME are below." }
+    $rows | Format-List | Out-String -Width 300
+    if ($null -eq $switches) { 'Virtual switches: unreadable' } else { "Virtual switches: $(if ($switches.Count -gt 0) { @($switches | ForEach-Object { "$($_.Name)" }) -join ', ' } else { 'none' })" }
 }
 ```
 
 | Result | What it means | What to do |
 | --- | --- | --- |
-| `STORAGE_SETTINGS_RECORDED` | This was the first run on this machine. It saved the current settings. | Run the storage connection check, then run this block again on this machine. |
-| `STORAGE_SETTINGS_UNCHANGED` | Every adapter has the settings that were recorded before the check. | Nothing to set back on this machine. |
-| `STORAGE_SETTINGS_CHANGED` | At least one setting differs from the record. The lines after it name each difference. | For each storage adapter you want back as it was, run the commands its lines print, in the order printed, then run this block again, once. A VLAN command restarts the adapter. On a deployed cluster, Network ATC can put the storage adapter settings back by itself within a few minutes: a command that fails with `already exists` means that setting is already back. Only an automatic link-local address that changed, marked `(WellKnown)`, needs no step. For an address or default route marked `(Dhcp)`, DHCP assigned it, so no command is printed: run the DHCP command if one is printed, then the read-only lease check the block prints. Don't add or remove those by hand. An adapter that isn't found now: find out why, for example whether it was disabled or renamed, before you continue; don't run the storage connection check again until it's back. An adapter or virtual switch that didn't exist before: the check left it behind; follow the cleanup step for your deployment type under [Manual Validation](#manual-validation). If a setting you set back is still listed, follow that cleanup step too. |
-| `STORAGE_SETTINGS_UNAVAILABLE` | A setting couldn't be read, the record couldn't be read or saved, or the record was saved by another version of this block. The block saved no record and printed no command, so an incomplete record can't lead to a wrong command. The line shows the error. | Fix the cause in the error, then run the block again, once. If it prints `STORAGE_SETTINGS_UNAVAILABLE` again, compare the settings by hand with `Get-NetAdapterAdvancedProperty`, `Get-NetIPInterface`, `Get-NetIPAddress`, and `Get-NetRoute`. |
+| `STORAGE_SETTINGS_SHOWN` | Every adapter's settings were read. | Before the check: keep a copy of the output. After it: compare each storage adapter with the copy, and set back what differs as described below. |
+| `STORAGE_SETTINGS_PARTIAL` | At least one adapter couldn't be read, for example because it's restarting or disabled. Its settings show as unreadable, not as none. | Don't read an unreadable value as "no address" or "no route", and don't remove anything for it by hand. Wait a minute and run the block again, up to 3 times. If an adapter still shows unreadable, check its status with `Get-NetAdapter` before you compare. |
+| `STORAGE_SETTINGS_UNAVAILABLE` | The adapters couldn't be listed. The line shows the error. | Run the block once more. If it prints this result again, compare the settings by hand with `Get-NetAdapterAdvancedProperty`, `Get-NetIPInterface`, `Get-NetIPAddress`, and `Get-NetRoute`. |
 
-After the check, the cluster networks for the storage subnets can swap their numbers (for example, `Cluster Network 1` and `Cluster Network 2` in the `Get-ClusterNetwork` output); this is harmless if both are `Up`.
+To set back a storage adapter that differs from the copy taken before the check:
 
-The record stays until you remove it. Remove it when you're done, and before you check again later, so that the next first run records fresh settings:
+- **VLAN:** set the `VLANID` advanced property back to the value in the copy (0 for none) with `Set-NetAdapterAdvancedProperty`. This restarts the adapter.
+- **DHCP:** if the copy shows `Enabled` and the adapter now shows `Disabled`, turn it back on with `Set-NetIPInterface` and `-Dhcp Enabled`.
+- **Addresses and default routes:** add back a manual address or default route that the copy shows and the adapter no longer has, and remove a manual one the check added. Set a default route in the store the copy shows it in. Addresses and routes marked DHCP or link-local come back by themselves; don't add or remove those by hand.
+- If a setting still differs after you set it back, wait until the adapter shows `Up`, and set it back once more. On a deployed cluster, Network ATC can also put the storage adapter settings back by itself within a few minutes.
 
-**Changes:** removes only the `AzureLocal-StorageConnectionsCheck` folder that the compare block created. No adapter setting changes.
+The check can also leave its own test objects behind: host network adapters named `vStorageTestNic(<adapter>)`, and, on a machine that wasn't deployed yet, a virtual switch whose name starts with `StorageTestVMSwitch`. Remove only those. Never remove a virtual switch that existed before the check: on a deployed converged machine, the test adapters sit on the deployment's own switch, so remove the test adapters and keep the switch. A new switch with any other name isn't the check's; leave it. The Manual Validation cleanup steps are for the manual test's own objects, not for these.
+
+**Changes:** removes the host network adapters whose names start with `vStorageTestNic(`, then the virtual switches whose names start with `StorageTestVMSwitch`. It doesn't change any other adapter or switch.
 
 ```powershell
-Remove-Item -LiteralPath (Join-Path -Path $env:ProgramData -ChildPath 'AzureLocal-StorageConnectionsCheck') -Recurse -Force -ErrorAction SilentlyContinue
+& {
+    try {
+        $testAdapters = @(Get-VMNetworkAdapter -ManagementOS -ErrorAction Stop | Where-Object { "$($_.Name)" -like 'vStorageTestNic(*' })
+        $testAdapters | Remove-VMNetworkAdapter -ErrorAction Stop
+        $testSwitches = @(Get-VMSwitch -ErrorAction Stop | Where-Object { "$($_.Name)" -like 'StorageTestVMSwitch*' })
+        $testSwitches | Remove-VMSwitch -Force -ErrorAction Stop
+    }
+    catch {
+        "STORAGE_LEFTOVERS_NOT_REMOVED: $($_.Exception.Message)"
+        return
+    }
+    "STORAGE_LEFTOVERS_REMOVED: removed $($testAdapters.Count) test adapter(s) and $($testSwitches.Count) test switch(es) on $env:COMPUTERNAME."
+}
 ```
+
+| Result | What to do |
+| --- | --- |
+| `STORAGE_LEFTOVERS_REMOVED` | Run the display block again to confirm the storage adapters are as they were. |
+| `STORAGE_LEFTOVERS_NOT_REMOVED` | Fix the cause in the error and run the block once more. If it prints this result again, contact Microsoft Support. |
+
+After the check, the cluster networks for the storage subnets can swap their numbers (for example, `Cluster Network 1` and `Cluster Network 2` in the `Get-ClusterNetwork` output); this is harmless if both are `Up`.
 
 Run this block on one machine in the deployment; it connects to every machine itself.
 
@@ -731,14 +647,17 @@ Run this block on one machine in the deployment; it connects to every machine it
         $failed = @($results | Where-Object { "$($_.Status)" -ne 'SUCCESS' })
         # A result whose Detail says (0/0 checks passed) ran no test on that machine, so it isn't a pass.
         $notTested = @($results | Where-Object { "$($_.Status)" -eq 'SUCCESS' -and "$($_.AdditionalData.Detail)" -match '\(\s*\d+\s*/\s*0\s+checks?\s+passed' })
+        # A machine in the answer file with no result at all wasn't tested either.
+        $resultMachines = @($results | ForEach-Object { ("$($_.TargetResourceID)" -split '\.')[0] })
+        $noResult = @($nodes | ForEach-Object { ("$($_.name)" -split '\.')[0] } | Where-Object { $_ -and $_ -notin $resultMachines })
         if ($results.Count -eq 0) {
             "STORAGE_CHECK_NO_RESULT: $command (AzStackHci.EnvironmentChecker $($version)) returned no storage connection result."
         }
         elseif ($failed.Count -gt 0) {
             "STORAGE_CHECK_FAILED: $($failed.Count) of $($results.Count) storage connection result(s) from $command (AzStackHci.EnvironmentChecker $($version)) didn't pass.$(if ($notTested.Count -gt 0) { " $($notTested.Count) more ran no test (0/0 checks passed)." })"
         }
-        elseif ($notTested.Count -gt 0) {
-            "STORAGE_CHECK_NOT_TESTED: $($notTested.Count) of $($results.Count) storage connection result(s) from $command (AzStackHci.EnvironmentChecker $($version)) say 0/0 checks passed, so the validator tested nothing on: $(@($notTested | ForEach-Object { "$($_.TargetResourceID)" }) -join ', ')."
+        elseif ($notTested.Count -gt 0 -or $noResult.Count -gt 0) {
+            "STORAGE_CHECK_NOT_TESTED: the validator tested nothing on: $(@(@($notTested | ForEach-Object { "$($_.TargetResourceID) (0/0 checks passed)" }) + @($noResult | ForEach-Object { "$_ (no result)" })) -join ', ')."
         }
         else {
             "STORAGE_CHECK_PASSED: all $($results.Count) storage connection result(s) from $command (AzStackHci.EnvironmentChecker $($version)) passed."
@@ -757,9 +676,9 @@ The block prints one result line, then each storage connection result with its `
 
 | Result | What it means | What to do |
 | --- | --- | --- |
-| `STORAGE_CHECK_PASSED` | Every storage connection result passed, and none says `0/0 checks passed`. | Run the deployment validation again. |
+| `STORAGE_CHECK_PASSED` | Every machine in the answer file returned a result, every result passed, and none says `0/0 checks passed`. | Run the deployment validation again. |
 | `STORAGE_CHECK_FAILED` | At least one storage connection result failed. The `Detail` of each failed result names the adapters that couldn't reach each other. | Follow the [Remediation Steps](#remediation-steps) for those connections, then run the block once more. |
-| `STORAGE_CHECK_NOT_TESTED` | No result failed, but at least one result says `SUCCESS` with a `Detail` of `0/0 checks passed`. The validator tested nothing on that machine, so this isn't a pass. One cause is a default route on that machine's storage adapter when the block runs where the validator can't ask for confirmation. | On each machine the line names, run the compare block above, and set back what it lists. Remove the default route from its storage adapters, or run the block in an interactive PowerShell window and answer the prompt. Then run the block once more. If it prints `STORAGE_CHECK_NOT_TESTED` again, use [Manual Validation](#manual-validation). |
+| `STORAGE_CHECK_NOT_TESTED` | No result failed, but at least one result says `SUCCESS` with a `Detail` of `0/0 checks passed`, or a machine in the answer file returned no result at all. The validator tested nothing on that machine, so this isn't a pass. On a storage intent that carries only storage traffic, one cause is a default route on that machine's storage adapter when the block runs where the validator can't ask for confirmation. | On each machine the line names, run the display block above, compare with the copy taken before the first check, and set back what differs. For a storage intent that carries only storage traffic, remove the default route from its storage adapters, or run the block in an interactive PowerShell window and answer the prompt. For an intent that also carries management or compute, don't remove any route. Then run the block once more. If it prints `STORAGE_CHECK_NOT_TESTED` again, use [Manual Validation](#manual-validation). |
 | `STORAGE_CHECK_NO_RESULT` | The command ran but returned no storage connection result, for example because the storage intent didn't need the test. | Run the deployment validation again; it shows whether the check applies. |
 | `STORAGE_CHECK_NO_MODULE` | The AzStackHci.EnvironmentChecker module isn't installed or couldn't be loaded. | Run the deployment validation again instead. |
 | `STORAGE_CHECK_VERSION_NOT_COVERED` | The installed module version isn't in the table above, or that version doesn't have the command in the table or doesn't take its parameters. The block ran nothing. | See the `Network` tab on [Evaluate the deployment readiness of your environment for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/manage/use-environment-checker), or run the deployment validation again. |
@@ -807,7 +726,7 @@ In converged deployments, the Storage Connections validator will create a tempor
    & {
        $adapterNames = @('VMNet-711', 'VMNet-712'); if ($storageVlans) { $adapterNames = @($storageVlans | ForEach-Object { "VMNet-$_" }) }
        $sameAdapterOnly = $true   # $true: ping only the adapter with the same name on each other machine
-       $otherMachines = @()   # names of all the other machines to test; leave empty to read them from the answer file or the cluster
+       $otherMachines = @()   # names of all the other machines to test, each entry one quoted name, for example @('machine2', 'machine3'); leave empty to read them from the answer file or the cluster
        $self = @($env:COMPUTERNAME, 'localhost') + @(Get-NetIPAddress -ErrorAction SilentlyContinue | ForEach-Object { "$($_.IPAddress)" })
        $notSelf = { param($Names) @($Names | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and ($_ -split '\.')[0] -notin $self -and $_ -notin $self }) }
        $given = @($otherMachines | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
@@ -957,7 +876,7 @@ In converged deployments, the Storage Connections validator will create a tempor
    & {
        $adapterNames = @('ethernet 3', 'ethernet 4'); if ($storageAdapters) { $adapterNames = @($storageAdapters) }
        $sameAdapterOnly = $true   # $true: ping only the adapter with the same name on each other machine
-       $otherMachines = @()   # names of all the other machines to test; leave empty to read them from the answer file or the cluster
+       $otherMachines = @()   # names of all the other machines to test, each entry one quoted name, for example @('machine2', 'machine3'); leave empty to read them from the answer file or the cluster
        $self = @($env:COMPUTERNAME, 'localhost') + @(Get-NetIPAddress -ErrorAction SilentlyContinue | ForEach-Object { "$($_.IPAddress)" })
        $notSelf = { param($Names) @($Names | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and ($_ -split '\.')[0] -notin $self -and $_ -notin $self }) }
        $given = @($otherMachines | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
@@ -1077,7 +996,7 @@ Put your storage adapter names on the `$adapterNames` line and run this block on
    & {
        $adapterNames = @('ethernet 3', 'ethernet 4') # your storage adapter names
        $sameAdapterOnly = $false   # $true: ping only the adapter with the same name on each other machine
-       $otherMachines = @()   # names of all the other machines to test; leave empty to read them from the answer file or the cluster
+       $otherMachines = @()   # names of all the other machines to test, each entry one quoted name, for example @('machine2', 'machine3'); leave empty to read them from the answer file or the cluster
        $self = @($env:COMPUTERNAME, 'localhost') + @(Get-NetIPAddress -ErrorAction SilentlyContinue | ForEach-Object { "$($_.IPAddress)" })
        $notSelf = { param($Names) @($Names | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and ($_ -split '\.')[0] -notin $self -and $_ -notin $self }) }
        $given = @($otherMachines | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
