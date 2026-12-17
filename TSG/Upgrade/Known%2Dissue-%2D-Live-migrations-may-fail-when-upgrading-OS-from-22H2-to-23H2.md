@@ -77,12 +77,19 @@ To fix this issue, the following registry value needs to be set on each machine 
 
 Run this block on a machine where the check printed `LM_REGISTRY_VALUE_NEEDED` or `LM_SET_BEFORE_UPGRADE`. It creates the `Parameters` key only if it doesn't exist (it never replaces the key, so the key's other values and subkeys stay), and then sets `SkipSmallLocalAllocations` to a `REG_DWORD` 0, whether the value is missing, has another value, or has another type. It stops on the first error.
 
-**Changes:** sets one registry value on this machine. On a 23H2 machine it has no effect until the machine restarts. On a 22H2 machine it has no effect until the machine runs 23H2.
+**Changes:** sets one registry value on this machine, and prints what the value was before (missing, or its data and type). On a 23H2 machine it has no effect until the machine restarts. On a 22H2 machine it has no effect until the machine runs 23H2. To undo it, remove the value with `Remove-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\Vid\Parameters' -Name SkipSmallLocalAllocations` (or set back the earlier value the block printed), then restart a 23H2 machine as Step 2 describes so the change applies.
 
 ```powershell
 & {
     $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\Vid\Parameters'
     try {
+        $before = 'missing'
+        if (Test-Path -LiteralPath $key) {
+            $old = Get-Item -LiteralPath $key -ErrorAction Stop
+            if (@($old.GetValueNames()) -contains 'SkipSmallLocalAllocations') {
+                $before = "'$($old.GetValue('SkipSmallLocalAllocations'))' ($($old.GetValueKind('SkipSmallLocalAllocations')))"
+            }
+        }
         if (-not (Test-Path -LiteralPath $key)) {
             New-Item -Path $key -ErrorAction Stop | Out-Null
         }
@@ -91,7 +98,7 @@ Run this block on a machine where the check printed `LM_REGISTRY_VALUE_NEEDED` o
         $kind = "$($item.GetValueKind('SkipSmallLocalAllocations'))"
         $value = $item.GetValue('SkipSmallLocalAllocations')
         if ($kind -ne 'DWord' -or [int64]$value -ne 0) { throw "SkipSmallLocalAllocations reads back as '$value' ($kind)" }
-        Write-Output "LM_REGISTRY_VALUE_WRITTEN: SkipSmallLocalAllocations is a REG_DWORD 0 on $env:COMPUTERNAME (build $([Environment]::OSVersion.Version.Build))."
+        Write-Output "LM_REGISTRY_VALUE_WRITTEN: SkipSmallLocalAllocations is a REG_DWORD 0 on $env:COMPUTERNAME (build $([Environment]::OSVersion.Version.Build)). Before, it was: $before."
     }
     catch {
         Write-Output "LM_REGISTRY_WRITE_FAILED: ${env:COMPUTERNAME}: $($_.Exception.Message)"
