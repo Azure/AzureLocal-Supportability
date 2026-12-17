@@ -519,29 +519,33 @@ To set back a storage adapter that differs from the copy taken before the check:
 - **Addresses and default routes:** add back a manual address or default route that the copy shows and the adapter no longer has, and remove a manual one the check added. Set a default route in the store the copy shows it in. Addresses and routes marked DHCP or link-local come back by themselves; don't add or remove those by hand.
 - If a setting still differs after you set it back, wait until the adapter shows `Up`, and set it back once more. On a deployed cluster, Network ATC can also put the storage adapter settings back by itself within a few minutes.
 
-The check can also leave its own test objects behind: host network adapters named `vStorageTestNic(<adapter>)`, and, on a machine that wasn't deployed yet, a virtual switch whose name starts with `StorageTestVMSwitch`. Remove only those. Never remove a virtual switch that existed before the check: on a deployed converged machine, the test adapters sit on the deployment's own switch, so remove the test adapters and keep the switch. A new switch with any other name isn't the check's; leave it. The Manual Validation cleanup steps are for the manual test's own objects, not for these.
+The check can also leave its own test adapters behind: host network adapters named `vStorageTestNic(<adapter>)`. The block below removes only those, and never removes a virtual switch. On a deployed converged machine, the test adapters sit on the deployment's own switch, which stays. On a machine that isn't deployed yet, the check can also leave a virtual switch whose name starts with `StorageTestVMSwitch`. That switch is bound to the machine's storage adapters, and when the storage intent also carries management, it holds the machine's management address. Don't remove that switch or set back that machine's storage adapters; contact Microsoft Support. The Manual Validation cleanup steps are for the manual test's own objects, not for these.
 
-**Changes:** removes the host network adapters whose names start with `vStorageTestNic(`, then the virtual switches whose names start with `StorageTestVMSwitch`. It doesn't change any other adapter or switch.
+**Changes:** removes the host network adapters whose names start with `vStorageTestNic(`. It doesn't remove or change any virtual switch or any other adapter.
 
 ```powershell
 & {
     try {
+        $testSwitches = @(Get-VMSwitch -ErrorAction Stop | Where-Object { "$($_.Name)" -like 'StorageTestVMSwitch*' })
         $testAdapters = @(Get-VMNetworkAdapter -ManagementOS -ErrorAction Stop | Where-Object { "$($_.Name)" -like 'vStorageTestNic(*' })
         $testAdapters | Remove-VMNetworkAdapter -ErrorAction Stop
-        $testSwitches = @(Get-VMSwitch -ErrorAction Stop | Where-Object { "$($_.Name)" -like 'StorageTestVMSwitch*' })
-        $testSwitches | Remove-VMSwitch -Force -ErrorAction Stop
     }
     catch {
         "STORAGE_LEFTOVERS_NOT_REMOVED: $($_.Exception.Message)"
         return
     }
-    "STORAGE_LEFTOVERS_REMOVED: removed $($testAdapters.Count) test adapter(s) and $($testSwitches.Count) test switch(es) on $env:COMPUTERNAME."
+    if ($testSwitches.Count -gt 0) {
+        "STORAGE_TEST_SWITCH_LEFT: removed $($testAdapters.Count) test adapter(s) on $env:COMPUTERNAME. The check's virtual switch $(@($testSwitches | ForEach-Object { "$($_.Name)" }) -join ', ') is still bound to the storage adapters and was kept."
+        return
+    }
+    "STORAGE_LEFTOVERS_REMOVED: removed $($testAdapters.Count) test adapter(s) on $env:COMPUTERNAME."
 }
 ```
 
 | Result | What to do |
 | --- | --- |
 | `STORAGE_LEFTOVERS_REMOVED` | Run the display block again to confirm the storage adapters are as they were. |
+| `STORAGE_TEST_SWITCH_LEFT` | This machine isn't deployed yet, and the check's switch is still on its storage adapters. Don't remove the switch or set back this machine's storage adapters. Contact Microsoft Support with the line. |
 | `STORAGE_LEFTOVERS_NOT_REMOVED` | Fix the cause in the error and run the block once more. If it prints this result again, contact Microsoft Support. |
 
 After the check, the cluster networks for the storage subnets can swap their numbers (for example, `Cluster Network 1` and `Cluster Network 2` in the `Get-ClusterNetwork` output); this is harmless if both are `Up`.
@@ -647,17 +651,14 @@ Run this block on one machine in the deployment; it connects to every machine it
         $failed = @($results | Where-Object { "$($_.Status)" -ne 'SUCCESS' })
         # A result whose Detail says (0/0 checks passed) ran no test on that machine, so it isn't a pass.
         $notTested = @($results | Where-Object { "$($_.Status)" -eq 'SUCCESS' -and "$($_.AdditionalData.Detail)" -match '\(\s*\d+\s*/\s*0\s+checks?\s+passed' })
-        # A machine in the answer file with no result at all wasn't tested either.
-        $resultMachines = @($results | ForEach-Object { ("$($_.TargetResourceID)" -split '\.')[0] })
-        $noResult = @($nodes | ForEach-Object { ("$($_.name)" -split '\.')[0] } | Where-Object { $_ -and $_ -notin $resultMachines })
         if ($results.Count -eq 0) {
             "STORAGE_CHECK_NO_RESULT: $command (AzStackHci.EnvironmentChecker $($version)) returned no storage connection result."
         }
         elseif ($failed.Count -gt 0) {
             "STORAGE_CHECK_FAILED: $($failed.Count) of $($results.Count) storage connection result(s) from $command (AzStackHci.EnvironmentChecker $($version)) didn't pass.$(if ($notTested.Count -gt 0) { " $($notTested.Count) more ran no test (0/0 checks passed)." })"
         }
-        elseif ($notTested.Count -gt 0 -or $noResult.Count -gt 0) {
-            "STORAGE_CHECK_NOT_TESTED: the validator tested nothing on: $(@(@($notTested | ForEach-Object { "$($_.TargetResourceID) (0/0 checks passed)" }) + @($noResult | ForEach-Object { "$_ (no result)" })) -join ', ')."
+        elseif ($notTested.Count -gt 0) {
+            "STORAGE_CHECK_NOT_TESTED: $($notTested.Count) of $($results.Count) storage connection result(s) from $command (AzStackHci.EnvironmentChecker $($version)) say 0/0 checks passed, so the validator tested nothing on: $(@($notTested | ForEach-Object { "$($_.TargetResourceID)" }) -join ', ')."
         }
         else {
             "STORAGE_CHECK_PASSED: all $($results.Count) storage connection result(s) from $command (AzStackHci.EnvironmentChecker $($version)) passed."
@@ -676,9 +677,9 @@ The block prints one result line, then each storage connection result with its `
 
 | Result | What it means | What to do |
 | --- | --- | --- |
-| `STORAGE_CHECK_PASSED` | Every machine in the answer file returned a result, every result passed, and none says `0/0 checks passed`. | Run the deployment validation again. |
+| `STORAGE_CHECK_PASSED` | Every result passed, and none says `0/0 checks passed`. A machine that returned no result isn't reported. | Run the deployment validation again. |
 | `STORAGE_CHECK_FAILED` | At least one storage connection result failed. The `Detail` of each failed result names the adapters that couldn't reach each other. | Follow the [Remediation Steps](#remediation-steps) for those connections, then run the block once more. |
-| `STORAGE_CHECK_NOT_TESTED` | No result failed, but at least one result says `SUCCESS` with a `Detail` of `0/0 checks passed`, or a machine in the answer file returned no result at all. The validator tested nothing on that machine, so this isn't a pass. On a storage intent that carries only storage traffic, one cause is a default route on that machine's storage adapter when the block runs where the validator can't ask for confirmation. | On each machine the line names, run the display block above, compare with the copy taken before the first check, and set back what differs. For a storage intent that carries only storage traffic, remove the default route from its storage adapters, or run the block in an interactive PowerShell window and answer the prompt. For an intent that also carries management or compute, don't remove any route. Then run the block once more. If it prints `STORAGE_CHECK_NOT_TESTED` again, use [Manual Validation](#manual-validation). |
+| `STORAGE_CHECK_NOT_TESTED` | No result failed, but at least one result says `SUCCESS` with a `Detail` of `0/0 checks passed`. The validator tested nothing on that machine, so this isn't a pass. On a storage intent that carries only storage traffic, one cause is a default route on that machine's storage adapter when the block runs where the validator can't ask for confirmation. | On each machine the line names, run the display block above, compare with the copy taken before the first check, and set back what differs. For a storage intent that carries only storage traffic, remove the default route from its storage adapters, or run the block in an interactive PowerShell window and answer the prompt. For an intent that also carries management or compute, don't remove any route. Then run the block once more. If it prints `STORAGE_CHECK_NOT_TESTED` again, use [Manual Validation](#manual-validation). |
 | `STORAGE_CHECK_NO_RESULT` | The command ran but returned no storage connection result, for example because the storage intent didn't need the test. | Run the deployment validation again; it shows whether the check applies. |
 | `STORAGE_CHECK_NO_MODULE` | The AzStackHci.EnvironmentChecker module isn't installed or couldn't be loaded. | Run the deployment validation again instead. |
 | `STORAGE_CHECK_VERSION_NOT_COVERED` | The installed module version isn't in the table above, or that version doesn't have the command in the table or doesn't take its parameters. The block ran nothing. | See the `Network` tab on [Evaluate the deployment readiness of your environment for Azure Local](https://learn.microsoft.com/en-us/azure/azure-local/manage/use-environment-checker), or run the deployment validation again. |
