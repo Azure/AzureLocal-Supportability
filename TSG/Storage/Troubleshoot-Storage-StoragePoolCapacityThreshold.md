@@ -1571,7 +1571,7 @@ Get-WinEvent -FilterHashtable @{
     Format-Table -AutoSize -Wrap
 ```
 
-**Pool, volume, and disk state, plus the cluster log:**
+**Pool, volume, and disk state:**
 
 ```powershell
 Get-StoragePool -IsPrimordial $false |
@@ -1579,10 +1579,55 @@ Get-StoragePool -IsPrimordial $false |
 Get-VirtualDisk  | Format-List FriendlyName, ProvisioningType, Size, FootprintOnPool, OperationalStatus, HealthStatus
 Get-PhysicalDisk | Format-Table FriendlyName, MediaType, Size, HealthStatus, Usage -AutoSize
 Get-StorageJob
-
-# Last 2 hours of cluster log to C:\Temp
-Get-ClusterLog -Destination C:\Temp -TimeSpan 120
 ```
+
+**Cluster log.** `Get-ClusterLog` writes a new `Cluster.log` in `%windir%\Cluster\Reports` on every machine it reads, and so replaces that machine's previous `Cluster.log`. The block below works through every machine of the cluster. On each machine that is `Up` or `Paused` (the cluster service runs on both), it first copies the current `Cluster.log` to `Cluster-before-<time>.log` in the same folder, then collects the last 2 hours of that machine's cluster log into `C:\Temp`. It doesn't collect the log from a machine whose copy failed, and it doesn't touch a machine in another state (for example `Down` or `Joining`). It prints one result line for each machine. Paste or run the whole block at once.
+
+**Changes:** creates `C:\Temp` if it doesn't exist, adds one `Cluster-before-<time>.log` file on each `Up` or `Paused` machine that has a `Cluster.log`, and replaces the `Cluster.log` of each machine it collects from. Cluster, storage, and workload state are not changed.
+
+```powershell
+& {
+    New-Item -ItemType Directory -Path 'C:\Temp' -Force | Out-Null
+    $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture)
+    foreach ($node in @(Get-ClusterNode -ErrorAction Stop)) {
+        $name = "$($node.Name)"
+        $state = "$($node.State)"
+        if ($state -notin @('Up', 'Paused')) {
+            Write-Output "CLUSTER_LOG_SKIPPED: ${name}: state $state"
+            continue
+        }
+        $reports = "\\$name\ADMIN`$\Cluster\Reports"
+        try {
+            $null = Get-Item -LiteralPath $reports -ErrorAction Stop
+            # GetFiles throws when the folder can't be listed, so a read error is not taken for a missing log.
+            if (@([IO.Directory]::GetFiles($reports, 'Cluster.log')).Count -gt 0) {
+                Copy-Item -LiteralPath (Join-Path $reports 'Cluster.log') -Destination (Join-Path $reports "Cluster-before-$stamp.log") -ErrorAction Stop
+                $result = "CLUSTER_LOG_COPIED: $name"
+            } else {
+                $result = "CLUSTER_LOG_NONE: $name"
+            }
+        } catch {
+            Write-Output "CLUSTER_LOG_NOT_COPIED: ${name}: state ${state}: $($_.Exception.Message)"
+            continue
+        }
+        # Last 2 hours of this machine's cluster log, to C:\Temp
+        try {
+            $null = Get-ClusterLog -Node $name -Destination 'C:\Temp' -TimeSpan 120 -ErrorAction Stop
+            Write-Output $result
+        } catch {
+            Write-Output "CLUSTER_LOG_NOT_COLLECTED: ${name}: state ${state}: $($_.Exception.Message)"
+        }
+    }
+}
+```
+
+| Result | Meaning |
+|---|---|
+| `CLUSTER_LOG_COPIED: <machine>` | The previous `Cluster.log` is kept as `Cluster-before-<time>.log`, and the machine's log is in `C:\Temp`. |
+| `CLUSTER_LOG_NONE: <machine>` | The machine had no previous `Cluster.log` to keep, and its log is in `C:\Temp`. |
+| `CLUSTER_LOG_NOT_COPIED: <machine>: state <state>: <error>` | The previous `Cluster.log` couldn't be checked or copied, so the log wasn't collected and the previous log is unchanged. |
+| `CLUSTER_LOG_NOT_COLLECTED: <machine>: state <state>: <error>` | The previous log was kept (if there was one), but `Get-ClusterLog` failed for this machine. |
+| `CLUSTER_LOG_SKIPPED: <machine>: state <state>` | The machine isn't `Up` or `Paused`, so nothing was copied or collected. Its log isn't in `C:\Temp`. |
 
 Also capture: the pool name and node count; whether the alert settings were changed
 from default (`System.Storage.StoragePool.ThresholdAlert.Enabled`,
