@@ -454,7 +454,7 @@ Run the following block on one machine in the deployment, in an elevated Windows
 
 Run this read-only block on each machine before and after the check, and keep a copy of the output from before. After a rerun that follows `STORAGE_CHECK_NOT_TESTED`, compare with the copy taken before the first check. For each adapter it shows the VLAN, the IPv4 DHCP state, each IPv4 address with its prefix length and origin (manual, DHCP, or link-local), and the default routes in the active store and in the persistent store, listed separately. It also lists the virtual switches. It saves nothing and prints no commands.
 
-The before output shows only changes made after it was taken. Any earlier run of the check on that machine, the deployment validation's included, already left the storage VLAN set and DHCP off on a storage intent that carries only storage traffic (AzStackHci.EnvironmentChecker 10.2610 and 10.2701). With 10.2610, each storage adapter's VLANID must be 0 before the deployment validation runs again, whatever the before output shows.
+The before output shows only changes made after it was taken. Any earlier run of the check on that machine, the deployment validation's included, already left the storage VLAN set and DHCP off on a storage intent that carries only storage traffic (AzStackHci.EnvironmentChecker 10.2610 and 10.2701).
 
 ```powershell
 & {
