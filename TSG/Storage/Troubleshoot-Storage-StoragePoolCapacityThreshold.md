@@ -1581,7 +1581,7 @@ Get-PhysicalDisk | Format-Table FriendlyName, MediaType, Size, HealthStatus, Usa
 Get-StorageJob
 ```
 
-**Cluster log.** `Get-ClusterLog` writes a new `Cluster.log` in `%windir%\Cluster\Reports` on every machine it reads, and so replaces that machine's previous `Cluster.log`. The block below first copies the current `Cluster.log` of each `Up` machine to `Cluster-before-<time>.log` in the same folder on that machine. Then it collects the last 2 hours of cluster log from those machines into `C:\Temp`. It prints `CLUSTER_LOG_COPIED` or `CLUSTER_LOG_NOT_COPIED` for each machine, and it doesn't collect the log from a machine whose copy failed. Paste or run the whole block at once.
+**Cluster log.** `Get-ClusterLog` writes a new `Cluster.log` in `%windir%\Cluster\Reports` on every machine it reads, and so replaces that machine's previous `Cluster.log`. The block below first copies the current `Cluster.log` of each `Up` machine to `Cluster-before-<time>.log` in the same folder on that machine. Then it collects the last 2 hours of cluster log from those machines into `C:\Temp`. It prints `CLUSTER_LOG_COPIED`, `CLUSTER_LOG_NONE` (no previous log to keep) or `CLUSTER_LOG_NOT_COPIED` for each machine, and it doesn't collect the log from a machine whose copy failed. Paste or run the whole block at once.
 
 **Changes:** creates `C:\Temp` if it doesn't exist, adds one `Cluster-before-<time>.log` file on each `Up` machine, and replaces the `Cluster.log` of each machine it collects from. Cluster, storage, and workload state are not changed.
 
@@ -1597,9 +1597,11 @@ Get-StorageJob
             $log = Join-Path $reports 'Cluster.log'
             if (Test-Path -LiteralPath $log) {
                 Copy-Item -LiteralPath $log -Destination (Join-Path $reports "Cluster-before-$stamp.log") -ErrorAction Stop
+                Write-Output "CLUSTER_LOG_COPIED: $($node.Name)"
+            } else {
+                Write-Output "CLUSTER_LOG_NONE: $($node.Name)"
             }
             $copied += $node.Name
-            Write-Output "CLUSTER_LOG_COPIED: $($node.Name)"
         } catch {
             Write-Output "CLUSTER_LOG_NOT_COPIED: $($node.Name): $($_.Exception.Message)"
         }
