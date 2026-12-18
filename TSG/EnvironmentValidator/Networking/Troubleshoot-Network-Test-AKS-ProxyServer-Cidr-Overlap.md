@@ -116,6 +116,8 @@ Set `$newProxy` to your new proxy server, then run the block below once, on one 
 
 Before you enter `Yes`, save the block's output, and keep the old proxy working until **Verify Changes** passes on every machine. Its `Current proxy` and `Current bypass list` lines are what you need to undo the change: run `Update-AzureLocalProxy` again with the saved proxy as `-ProxyServer` and the full saved list as `-BypassList`. If the update fails or ends partway, or the instance loses its Azure connection, don't run it again. Stop and contact Microsoft Support with the saved output and the logs in `C:\MASLogs` ([Troubleshoot proxy updates](https://learn.microsoft.com/azure/azure-local/manage/update-proxy-settings#troubleshoot-proxy-updates)).
 
+The update also replaces the bypass list of Azure Arc resource bridge with the list the block passes. The block reads only the machines' lists, so if the resource bridge was given bypass entries of its own (for example for a private endpoint), don't enter `Yes`: contact Microsoft Support, because the update would remove those entries.
+
 **Changes:** on every machine of the instance, replaces the proxy server and the bypass list in WinHTTP and WinINET and the `HTTP_PROXY` and `HTTPS_PROXY` machine environment variables, and updates the proxy configuration of Azure Arc resource bridge. The bypass list keeps every entry it has now (the list that step 1 under **Verify Proxy Server Configuration** shows). Existing AKS clusters don't receive the change; see the Learn article above.
 
 ```powershell
