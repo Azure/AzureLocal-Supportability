@@ -134,6 +134,10 @@ Set `$newProxy` to your new proxy server, then run the block below once, on one 
     }
     if (-not $server) { Write-Output 'PROXY_NONE'; return }
     if ($server -match 'localhost:40343') { Write-Output "PROXY_ARC_GATEWAY: $server"; return }
+    # Update-AzureLocalProxy replaces the whole bypass list, so pass every current entry (comma-separated).
+    $bypassList = @($bypass -split '[;,\s]+' | Where-Object { $_ }) -join ','
+    Write-Output "Current proxy: $server"
+    Write-Output "Current bypass list: $bypassList"
     try {
         $nuget = Get-ASArtifactPath -NugetName 'Microsoft.AzureLocal.ArcGateway.Deploy.ProxyConfiguration' -ErrorAction Stop
         Import-Module -Name "$nuget\content\PowerShell\Roles\ProxyConfiguration\ProxyConfiguration.psm1" -Force -Verbose:$false -ErrorAction Stop
@@ -142,10 +146,6 @@ Set `$newProxy` to your new proxy server, then run the block below once, on one 
         Write-Output "PROXY_UPDATE_UNAVAILABLE: $($_.Exception.Message)"
         return
     }
-    # Update-AzureLocalProxy replaces the whole bypass list, so pass every current entry (comma-separated).
-    $bypassList = @($bypass -split '[;,\s]+' | Where-Object { $_ }) -join ','
-    Write-Output "Current proxy: $server"
-    Write-Output "Bypass list kept: $bypassList"
     Update-AzureLocalProxy -ProxyServer $newProxy -BypassList $bypassList
 }
 ```
@@ -155,7 +155,7 @@ Set `$newProxy` to your new proxy server, then run the block below once, on one 
 | `[SUCCESS] Azure Local proxy configuration has been updated successfully.` | The proxy changed on every machine. Go to **Verify Changes** and run it on each machine. |
 | `PROXY_ARC_GATEWAY: <proxy>` | This machine uses Arc gateway: its HTTPS proxy is the local Arc proxy `http://localhost:40343`. Nothing changed. Don't replace it; follow [Register Azure Local with Azure Arc using Arc gateway](https://learn.microsoft.com/azure/azure-local/deploy/deployment-with-azure-arc-gateway) and, after deployment, [Update proxy settings after deployment](https://learn.microsoft.com/azure/azure-local/manage/update-proxy-settings). |
 | `PROXY_NONE` | This machine has no WinHTTP proxy, so there is nothing to replace. Nothing changed. If the check reported a proxy on another machine, run the block on that machine. |
-| `PROXY_UPDATE_UNAVAILABLE: <error>` | `Update-AzureLocalProxy` isn't available: the instance isn't deployed yet or runs a release before 2610. Nothing changed. [Proxy requirements](https://learn.microsoft.com/azure/azure-local/plan/cloud-deployment-network-considerations#proxy-requirements) says not to configure the host proxy by hand. Use Option 2, or open a Microsoft support case. This check doesn't block deployment. |
+| `PROXY_UPDATE_UNAVAILABLE: <error>` | `Update-AzureLocalProxy` isn't available: the instance isn't deployed yet, or runs a release before 2610. Nothing changed. Go to [Fix the proxy through Arc registration](#fix-the-proxy-through-arc-registration). |
 | `PROXY_UNREAD: <error>` | The WinHTTP proxy couldn't be read. Nothing changed. Run step 1 under **Verify Proxy Server Configuration** and open a Microsoft support case with its output. |
 | You didn't enter `Yes` | `Update-AzureLocalProxy` canceled the operation. Nothing changed. |
 
@@ -180,6 +180,25 @@ netsh winhttp reset proxy
 ```
 
 > **Warning**: Only remove proxy configuration if you're certain it's not required for internet connectivity or deployment requirements.
+
+###### Fix the proxy through Arc registration
+
+Use this when Option 1 printed `PROXY_UPDATE_UNAVAILABLE`. [Proxy requirements](https://learn.microsoft.com/azure/azure-local/plan/cloud-deployment-network-considerations#proxy-requirements) says: "Since Azure Local 2506, you no longer configure the host proxy manually. For initial deployment, provide the enterprise proxy server and proxy bypass list during Arc registration."
+
+**Operator action.** Register each machine with Azure Arc again, with the new proxy server and the full bypass list, by following the proxy steps in [Register Azure Local with Azure Arc without using Arc gateway](https://learn.microsoft.com/azure/azure-local/deploy/deployment-without-azure-arc-gateway?pivots=register-proxy). Start the bypass list from the `Current bypass list` line that Option 1 printed, and check it against the bypass requirements in that article. Done when the check below prints `PROXY_SET` with the new proxy server on every machine. Then run the deployment validation again, for example with **Try again** on the **Validation** tab in the Azure portal.
+
+```powershell
+& {
+    $server = ''
+    foreach ($line in @(Get-WinhttpProxy -Default -ErrorAction Stop)) {
+        if ("$line" -match 'Proxy Server\(s\)\s*:\s*(.+)') { $server = $Matches[1].Trim() }
+    }
+    if ($server) { Write-Output "PROXY_SET: $server" } else { Write-Output 'PROXY_NONE' }
+    Get-WinhttpProxy -Default
+}
+```
+
+If you can't register the machines again, use Option 2. If neither fits, open a Microsoft support case.
 
 ##### Verify Changes
 
