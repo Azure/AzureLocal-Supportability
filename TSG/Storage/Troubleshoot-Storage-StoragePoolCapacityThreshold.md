@@ -1571,7 +1571,7 @@ Get-WinEvent -FilterHashtable @{
     Format-Table -AutoSize -Wrap
 ```
 
-**Pool, volume, and disk state, plus the cluster log:**
+**Pool, volume, and disk state:**
 
 ```powershell
 Get-StoragePool -IsPrimordial $false |
@@ -1579,9 +1579,36 @@ Get-StoragePool -IsPrimordial $false |
 Get-VirtualDisk  | Format-List FriendlyName, ProvisioningType, Size, FootprintOnPool, OperationalStatus, HealthStatus
 Get-PhysicalDisk | Format-Table FriendlyName, MediaType, Size, HealthStatus, Usage -AutoSize
 Get-StorageJob
+```
 
-# Last 2 hours of cluster log to C:\Temp
-Get-ClusterLog -Destination C:\Temp -TimeSpan 120
+**Cluster log.** `Get-ClusterLog` writes a new `Cluster.log` in `%windir%\Cluster\Reports` on every machine it reads, and so replaces that machine's previous `Cluster.log`. The block below first copies the current `Cluster.log` of each `Up` machine to `Cluster-before-<time>.log` in the same folder on that machine. Then it collects the last 2 hours of cluster log from those machines into `C:\Temp`. It prints `CLUSTER_LOG_COPIED` or `CLUSTER_LOG_NOT_COPIED` for each machine, and it doesn't collect the log from a machine whose copy failed. Paste or run the whole block at once.
+
+**Changes:** creates `C:\Temp` if it doesn't exist, adds one `Cluster-before-<time>.log` file on each `Up` machine, and replaces the `Cluster.log` of each machine it collects from. Cluster, storage, and workload state are not changed.
+
+```powershell
+& {
+    New-Item -ItemType Directory -Path 'C:\Temp' -Force | Out-Null
+    $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture)
+    $copied = @()
+    foreach ($node in @(Get-ClusterNode -ErrorAction Stop | Where-Object { $_.State -eq 'Up' })) {
+        $reports = "\\$($node.Name)\ADMIN`$\Cluster\Reports"
+        try {
+            $null = Get-Item -LiteralPath $reports -ErrorAction Stop
+            $log = Join-Path $reports 'Cluster.log'
+            if (Test-Path -LiteralPath $log) {
+                Copy-Item -LiteralPath $log -Destination (Join-Path $reports "Cluster-before-$stamp.log") -ErrorAction Stop
+            }
+            $copied += $node.Name
+            Write-Output "CLUSTER_LOG_COPIED: $($node.Name)"
+        } catch {
+            Write-Output "CLUSTER_LOG_NOT_COPIED: $($node.Name): $($_.Exception.Message)"
+        }
+    }
+    # Last 2 hours of cluster log from the machines whose Cluster.log was copied, to C:\Temp
+    if ($copied.Count -gt 0) {
+        Get-ClusterLog -Node $copied -Destination 'C:\Temp' -TimeSpan 120
+    }
+}
 ```
 
 Also capture: the pool name and node count; whether the alert settings were changed
