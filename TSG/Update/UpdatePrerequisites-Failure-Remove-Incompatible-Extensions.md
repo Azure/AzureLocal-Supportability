@@ -105,7 +105,7 @@ To make the comparison on a node without reading the two lists by eye, run this 
         Write-Output "INCOMPATIBLE_EXTENSION_CHECK_UNAVAILABLE"
         return
     }
-    $unmanaged = @($installed.PSObject.Properties.Name | Where-Object { $_ -notin $expected })
+    $unmanaged = @($installed.PSObject.Properties | ForEach-Object { $_.Name } | Where-Object { $_ -notin $expected })
     if ($unmanaged.Count -gt 0) {
         Write-Output ("INCOMPATIBLE_EXTENSIONS_FOUND: " + ($unmanaged -join ', '))
     } else {
