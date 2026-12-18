@@ -308,6 +308,10 @@ This check waits up to 4 minutes for the drain to finish. It prints `LM_DRAIN_ST
         return
     }
     try {
+        # The machine's boot counter goes up by one each time it starts. 2.4 compares it with this value.
+        $bootId = Invoke-Command -ComputerName $machine -ErrorAction Stop -ScriptBlock { (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters' -Name BootId -ErrorAction Stop).BootId }
+        if ("$bootId" -notmatch '^\d+$') { throw "the boot counter of $machine couldn't be read." }
+        $null = New-ItemProperty -LiteralPath $state -Name BootId -Value "$bootId" -PropertyType String -Force -ErrorAction Stop
         $null = New-ItemProperty -LiteralPath $state -Name RestartAt -Value (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture) -PropertyType String -Force -ErrorAction Stop
     }
     catch {
@@ -329,15 +333,15 @@ This check waits up to 4 minutes for the drain to finish. It prints `LM_DRAIN_ST
 | --- | --- |
 | `LM_RESTART_STARTED` | Go to [2.4 Check the restart](#24-check-the-restart). |
 | `LM_DRAIN_FAILED` | The machine wasn't restarted and was resumed. The workload owners shut down the virtual machines the line names; then start again with [2.1](#21-start-the-drain), once. If it prints this result again, contact Microsoft Support. |
-| `LM_RESTART_CALL_FAILED` | Go to [2.4 Check the restart](#24-check-the-restart). It tells whether the machine restarted. |
+| `LM_RESTART_CALL_FAILED` | Go to [2.4 Check the restart](#24-check-the-restart). |
 | `LM_RESTART_FAILED` | The restart couldn't be recorded, so the block didn't restart the machine, and it stays paused. Resume it in the cluster with `Resume-ClusterNode` and the machine's name, and contact Microsoft Support with the line. |
 | `LM_RESTART_NOT_RUN` | Do what the line names. |
 
 ### 2.4 Check the restart
 
-This check waits up to 3 minutes for the machine to come back after the restart, and then resumes it in the cluster. It compares the time the machine last started with the time the restart was recorded, so it also tells when the machine didn't restart.
+This check waits up to 3 minutes for the machine to come back after the restart, and then resumes it in the cluster. It counts the machine as restarted only when the machine's boot counter, read on the machine, differs from the one 2.3 recorded, and the cluster lists the machine as `Paused` or `Up` again.
 
-**Changes:** resumes the machine in the cluster once it's back, and records that in `HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix`. If the machine still runs 15 minutes after the restart was recorded and hasn't restarted, it resumes the machine and removes `HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix`.
+**Changes:** resumes the machine in the cluster once it's back, and records that in `HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix`.
 
 ```powershell
 & {
@@ -348,40 +352,31 @@ This check waits up to 3 minutes for the machine to come back after the restart,
         return
     }
     $machine = "$($saved.Machine)"
-    $since = [datetime]::Parse("$($saved.RestartAt)", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+    $recorded = "$($saved.BootId)"
     $back = $false
-    $boot = $null
+    $bootId = 'unread'
     $nodeState = 'unknown'
     $options = New-PSSessionOption -OpenTimeout 20000 -OperationTimeout 30000
     $deadline = (Get-Date).AddMinutes(3)
-    do {
-        $boot = $null
+    while ($recorded -match '^\d+$') {
+        $bootId = 'unread'
         try {
             $nodeState = "$(@(Get-ClusterNode -ErrorAction Stop | Where-Object { "$($_.Name)" -eq $machine })[0].State)"
-            $boot = Invoke-Command -ComputerName $machine -SessionOption $options -ErrorAction Stop -ScriptBlock { (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime.ToUniversalTime() }
-            $back = ($boot -gt $since) -and ($nodeState -in 'Up', 'Paused')
+            $bootId = "$(Invoke-Command -ComputerName $machine -SessionOption $options -ErrorAction Stop -ScriptBlock { (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters' -Name BootId -ErrorAction Stop).BootId })"
+            $back = ($bootId -match '^\d+$') -and ($bootId -ne $recorded) -and ($nodeState -in 'Up', 'Paused')
         }
         catch {
             $back = $false
         }
-        if ($back) { break }
+        if ($back -or (Get-Date) -ge $deadline) { break }
         Start-Sleep -Seconds 15
-    } while ((Get-Date) -lt $deadline)
+    }
     if (-not $back) {
-        $minutes = ((Get-Date).ToUniversalTime() - $since).TotalMinutes
-        if ($boot -and $boot -le $since -and $nodeState -in 'Up', 'Paused' -and $minutes -ge 15) {
-            $resumed = 'It was resumed in the cluster'
-            try { Resume-ClusterNode -Name $machine -ErrorAction Stop | Out-Null }
-            catch { $resumed = "It couldn't be resumed in the cluster ($($_.Exception.Message))" }
-            Remove-Item -LiteralPath $state -Recurse -Force -ErrorAction SilentlyContinue
-            Write-Output "LM_RESTART_NOT_HAPPENED: $machine didn't restart: it last started at $($boot.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)) UTC, before the restart was recorded at $($since.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)) UTC. $resumed, and the record of its restart was removed."
-            return
-        }
-        Write-Output "LM_RESTART_STILL_RUNNING: $machine isn't back yet (cluster state $nodeState)."
+        Write-Output "LM_RESTART_STILL_RUNNING: $machine isn't back yet, or this check can't tell (cluster state $nodeState, boot counter $bootId, recorded $(if ($recorded) { $recorded } else { 'none' }))."
         return
     }
     try {
-        Resume-ClusterNode -Name $machine -ErrorAction Stop | Out-Null
+        if ($nodeState -eq 'Paused') { Resume-ClusterNode -Name $machine -ErrorAction Stop | Out-Null }
         $null = New-ItemProperty -LiteralPath $state -Name Resumed -Value (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture) -PropertyType String -Force -ErrorAction Stop
     }
     catch {
@@ -395,8 +390,7 @@ This check waits up to 3 minutes for the machine to come back after the restart,
 | Result | What to do |
 | --- | --- |
 | `LM_RESTARTED` | Go to [2.5 Check storage](#25-check-storage). |
-| `LM_RESTART_NOT_HAPPENED` | The machine didn't restart, so it doesn't have the fix yet. Contact Microsoft Support with the line before you restart another machine. |
-| `LM_RESTART_STILL_RUNNING` | Run this check again, up to 9 more times (about 30 minutes in all). If it still prints this result after that, check the machine at its console or through its baseboard management controller (BMC), and contact Microsoft Support with the line. |
+| `LM_RESTART_STILL_RUNNING` | Run this check again, up to 9 more times (about 30 minutes in all). If it still prints this result after that, the check can't tell whether the machine restarted, so it keeps the record. Check the machine at its console or through its baseboard management controller (BMC). For a machine that didn't restart, restart it some other way and run this check again, or resume it in the cluster with `Resume-ClusterNode` and the machine's name and then remove `HKLM:\SOFTWARE\AzureLocal-LiveMigrationFix`. Don't run [Verify the fix](#verify-the-fix) for a machine that hasn't restarted. Contact Microsoft Support with the line. |
 | `LM_RESTART_FAILED` | Check that the machine is running and resume it in the cluster with `Resume-ClusterNode` and the machine's name. If it isn't back within 30 minutes, contact Microsoft Support with the line. |
 | `LM_RESTART_NOT_RUN` | Do what the line names: start with [2.1](#21-start-the-drain), or run the restart check in [2.4](#24-check-the-restart). |
 
