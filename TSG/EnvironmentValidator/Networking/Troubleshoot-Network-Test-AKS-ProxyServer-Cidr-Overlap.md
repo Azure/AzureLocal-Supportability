@@ -108,7 +108,9 @@ If the proxy server IP address conflicts with AKS CIDR ranges, consider one of t
 
 **Option 1: Use a different proxy server**
 
-If available, configure a proxy server that is not in the conflicting range:
+If available, configure a proxy server that is not in the conflicting range. Run these commands on each machine in the cluster: the WinHTTP proxy and the machine environment variables are set per machine, and the check reads them on every machine.
+
+**Changes:** sets the machine-wide WinHTTP proxy and the `HTTP_PROXY` and `HTTPS_PROXY` machine environment variables on the machine where you run the commands. Other machines are not changed. Record the current values first (step 1 under **Verify Proxy Server Configuration**) so you can put them back.
 
 ```powershell
 # Set WinHTTP proxy
