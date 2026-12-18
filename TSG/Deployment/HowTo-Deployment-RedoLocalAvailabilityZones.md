@@ -100,7 +100,7 @@ Remove nodes from their current zone assignment and delete the zone fault domain
 
 1. **Move each node out of its zone** — this detaches nodes from the rack (zone) fault domains without removing the nodes from the cluster. A deployed cluster also has a Site fault domain; nodes that are not in a zone stay under their Site, and a node leaves its zone for the zone's own parent (the Site), not for no parent:
 
-   **Changes:** moves each node that is in a Rack (zone) fault domain to the zone's parent. Nodes that are not in a zone are not changed. The nodes stay in the cluster, and running VMs are not affected.
+   **Changes:** moves each node that is in a Rack (zone) fault domain to the zone's parent. Nodes that are not in a zone are not changed. The nodes stay in the cluster.
 
    ```powershell
    & {
@@ -124,15 +124,33 @@ Remove nodes from their current zone assignment and delete the zone fault domain
    }
    ```
 
-2. **Remove the rack (zone) fault domains** now that no nodes reference them:
+2. **Remove the rack (zone) fault domains** now that no nodes reference them. The script first checks that no node is still in a zone, and removes nothing if one is:
+
+   **Changes:** removes every Rack (zone) fault domain. Nodes and the Site fault domain are not changed.
 
    ```powershell
-   $rackFDs = Get-ClusterFaultDomain | Where-Object { $_.Type -eq 'Rack' }
-   foreach ($rack in $rackFDs) {
-       Write-Host "Removing rack fault domain '$($rack.Name)'"
-       Remove-ClusterFaultDomain -Name $rack.Name -ErrorAction Stop
+   & {
+       $ErrorActionPreference = "Stop"
+
+       $rackFDs = @(Get-ClusterFaultDomain | Where-Object { $_.Type -eq 'Rack' })
+       $rackNames = @($rackFDs | ForEach-Object { $_.Name })
+       $stillZoned = @(Get-ClusterFaultDomain | Where-Object { $_.Type -eq 'Node' -and $_.ParentName -in $rackNames })
+       if ($stillZoned.Count -gt 0) {
+           Write-Output ("LAZ_NODES_STILL_IN_ZONES: " + (@($stillZoned | ForEach-Object { $_.Name }) -join ', '))
+           return
+       }
+       foreach ($rack in $rackFDs) {
+           Write-Output "Removing rack fault domain '$($rack.Name)'"
+           Remove-ClusterFaultDomain -Name $rack.Name
+       }
+       Write-Output "LAZ_ZONES_REMOVED"
    }
    ```
+
+   | Result | What to do |
+   |---|---|
+   | `LAZ_ZONES_REMOVED` | Go to item 3 below. |
+   | `LAZ_NODES_STILL_IN_ZONES: <names>` | Run item 1 of [Step 2](#step-2-remove-cluster-fault-domains) once more, then this item. If it prints this result again, stop and contact Microsoft Support with the output of both items. |
 
 3. **Verify cleanup** — no Rack-type fault domains should remain, and each node is back under its Site (or has no parent if the cluster has no Site):
 
