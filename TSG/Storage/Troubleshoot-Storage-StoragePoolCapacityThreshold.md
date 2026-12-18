@@ -1581,38 +1581,53 @@ Get-PhysicalDisk | Format-Table FriendlyName, MediaType, Size, HealthStatus, Usa
 Get-StorageJob
 ```
 
-**Cluster log.** `Get-ClusterLog` writes a new `Cluster.log` in `%windir%\Cluster\Reports` on every machine it reads, and so replaces that machine's previous `Cluster.log`. The block below first copies the current `Cluster.log` of each `Up` machine to `Cluster-before-<time>.log` in the same folder on that machine. Then it collects the last 2 hours of cluster log from those machines into `C:\Temp`. It prints `CLUSTER_LOG_COPIED`, `CLUSTER_LOG_NONE` (no previous log to keep) or `CLUSTER_LOG_NOT_COPIED` for each machine, and it doesn't collect the log from a machine whose copy failed. Paste or run the whole block at once.
+**Cluster log.** `Get-ClusterLog` writes a new `Cluster.log` in `%windir%\Cluster\Reports` on every machine it reads, and so replaces that machine's previous `Cluster.log`. The block below works through every machine of the cluster. On each machine that is `Up` or `Paused` (the cluster service runs on both), it first copies the current `Cluster.log` to `Cluster-before-<time>.log` in the same folder, then collects the last 2 hours of that machine's cluster log into `C:\Temp`. It doesn't collect the log from a machine whose copy failed, and it doesn't touch a machine in another state (for example `Down` or `Joining`). It prints one result line for each machine. Paste or run the whole block at once.
 
-**Changes:** creates `C:\Temp` if it doesn't exist, adds one `Cluster-before-<time>.log` file on each `Up` machine, and replaces the `Cluster.log` of each machine it collects from. Cluster, storage, and workload state are not changed.
+**Changes:** creates `C:\Temp` if it doesn't exist, adds one `Cluster-before-<time>.log` file on each `Up` or `Paused` machine that has a `Cluster.log`, and replaces the `Cluster.log` of each machine it collects from. Cluster, storage, and workload state are not changed.
 
 ```powershell
 & {
     New-Item -ItemType Directory -Path 'C:\Temp' -Force | Out-Null
     $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture)
-    $copied = @()
-    foreach ($node in @(Get-ClusterNode -ErrorAction Stop | Where-Object { $_.State -eq 'Up' })) {
-        $reports = "\\$($node.Name)\ADMIN`$\Cluster\Reports"
+    foreach ($node in @(Get-ClusterNode -ErrorAction Stop)) {
+        $name = "$($node.Name)"
+        $state = "$($node.State)"
+        if ($state -notin @('Up', 'Paused')) {
+            Write-Output "CLUSTER_LOG_SKIPPED: ${name}: state $state"
+            continue
+        }
+        $reports = "\\$name\ADMIN`$\Cluster\Reports"
         try {
             $null = Get-Item -LiteralPath $reports -ErrorAction Stop
-            $log = Join-Path $reports 'Cluster.log'
-            # List the folder with -ErrorAction Stop, so a read error is not taken for a missing log.
-            if (@(Get-ChildItem -LiteralPath $reports -Filter 'Cluster.log' -File -ErrorAction Stop).Count -gt 0) {
-                Copy-Item -LiteralPath $log -Destination (Join-Path $reports "Cluster-before-$stamp.log") -ErrorAction Stop
-                Write-Output "CLUSTER_LOG_COPIED: $($node.Name)"
+            # GetFiles throws when the folder can't be listed, so a read error is not taken for a missing log.
+            if (@([IO.Directory]::GetFiles($reports, 'Cluster.log')).Count -gt 0) {
+                Copy-Item -LiteralPath (Join-Path $reports 'Cluster.log') -Destination (Join-Path $reports "Cluster-before-$stamp.log") -ErrorAction Stop
+                $result = "CLUSTER_LOG_COPIED: $name"
             } else {
-                Write-Output "CLUSTER_LOG_NONE: $($node.Name)"
+                $result = "CLUSTER_LOG_NONE: $name"
             }
-            $copied += $node.Name
         } catch {
-            Write-Output "CLUSTER_LOG_NOT_COPIED: $($node.Name): $($_.Exception.Message)"
+            Write-Output "CLUSTER_LOG_NOT_COPIED: ${name}: state ${state}: $($_.Exception.Message)"
+            continue
         }
-    }
-    # Last 2 hours of cluster log from the machines whose Cluster.log was copied, to C:\Temp
-    if ($copied.Count -gt 0) {
-        Get-ClusterLog -Node $copied -Destination 'C:\Temp' -TimeSpan 120
+        # Last 2 hours of this machine's cluster log, to C:\Temp
+        try {
+            $null = Get-ClusterLog -Node $name -Destination 'C:\Temp' -TimeSpan 120 -ErrorAction Stop
+            Write-Output $result
+        } catch {
+            Write-Output "CLUSTER_LOG_NOT_COLLECTED: ${name}: state ${state}: $($_.Exception.Message)"
+        }
     }
 }
 ```
+
+| Result | Meaning |
+|---|---|
+| `CLUSTER_LOG_COPIED: <machine>` | The previous `Cluster.log` is kept as `Cluster-before-<time>.log`, and the machine's log is in `C:\Temp`. |
+| `CLUSTER_LOG_NONE: <machine>` | The machine had no previous `Cluster.log` to keep, and its log is in `C:\Temp`. |
+| `CLUSTER_LOG_NOT_COPIED: <machine>: state <state>: <error>` | The previous `Cluster.log` couldn't be checked or copied, so the log wasn't collected and the previous log is unchanged. |
+| `CLUSTER_LOG_NOT_COLLECTED: <machine>: state <state>: <error>` | The previous log was kept (if there was one), but `Get-ClusterLog` failed for this machine. |
+| `CLUSTER_LOG_SKIPPED: <machine>: state <state>` | The machine isn't `Up` or `Paused`, so nothing was copied or collected. Its log isn't in `C:\Temp`. |
 
 Also capture: the pool name and node count; whether the alert settings were changed
 from default (`System.Storage.StoragePool.ThresholdAlert.Enabled`,
