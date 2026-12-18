@@ -1,3 +1,7 @@
+# Solution upgrade of an existing cluster fails at CleanUpDeploymentPackageAndNugetStoreOnNonSeedNodes because the CloudCommon module is missing
+
+**Applies to:** the **solution upgrade** of an existing Azure Local cluster, the upgrade you install after the cluster's operating system was upgraded to a new version, for example from 22H2. It doesn't apply to the **deployment of a new cluster** that fails with the same error; for that, use [Azure Local deployment failed with missing CloudCommon folder](../Deployment/Azure-Local-deployment-failed-with-missing-CloudCommon-folder.md).
+
 The issue is during solution upgrade, the step to clean up deployment package on other node is failing due to module missing. This TSG will explain how to mitigate the issue and resume upgrade.
 
 **Severity:** the solution upgrade stops at this step and can't continue until the module is on every machine. Running workloads aren't affected.
