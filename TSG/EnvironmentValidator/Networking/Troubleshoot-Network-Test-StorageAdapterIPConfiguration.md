@@ -90,11 +90,31 @@ If the user chooses to not use AutoIP for storage adapters (but using a customiz
 #### Verification and Remediation Steps
 
 ##### If you are using AutoIP for your storage adapters
-1. Check if the adapter contains valid IP on it:
+
+Steps 1 and 2 only read the configuration. Run them before you change anything.
+
+1. Check if each storage adapter on this machine has a valid IP. The script finds the storage adapters from the storage intent, so you do not need to type their names. On a converged intent the IP is on the `vSMB(<intent name>#<adapter name>)` adapter; on a storage-only intent it is on the physical adapter.
    ```powershell
-   Get-NetIPaddress -InterfaceAlias "storage2" -AddressFamily IPv4 -PrefixOrigin Manual -ErrorAction SilentlyContinue
+   & {
+       $intents = @(Get-NetIntent -ErrorAction Stop | Where-Object { $_.IsStorageIntentSet })
+       if ($intents.Count -eq 0) {
+           Write-Output "NO_STORAGE_INTENT: no network intent on this machine carries storage"
+       }
+       foreach ($intent in $intents) {
+           foreach ($nic in @($intent.NetAdapterNamesAsList)) {
+               $alias = if ($intent.IsOnlyStorage) { $nic } else { "vSMB($($intent.IntentName)#$nic)" }
+               $ips = @(Get-NetIPAddress -InterfaceAlias $alias -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+               $valid = @($ips | Where-Object { $_.IPAddress -notlike '169.254.*' -and $_.AddressState -eq 'Preferred' })
+               if ($valid.Count -eq 0) {
+                   Write-Output "NO_VALID_IP: $alias has no valid IPv4 address: $(@($ips.IPAddress) -join ', ')"
+               } else {
+                   Write-Output "VALID_IP: $alias has $(@($valid.IPAddress) -join ', ')"
+               }
+           }
+       }
+   }
    ```
-   You can also verify this by running `ipconfig /all` to check the result. Like below:
+   An adapter with only a `169.254.x.x` (APIPA) address, or no address, prints `NO_VALID_IP`. `NO_STORAGE_INTENT` means the script found no storage intent; check the intents with `Get-NetIntent`. You can also verify this by running `ipconfig /all` to check the result. Like below:
    ```
    Ethernet adapter storage1:
 
