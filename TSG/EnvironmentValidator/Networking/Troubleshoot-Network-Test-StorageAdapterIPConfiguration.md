@@ -101,7 +101,8 @@ Steps 1 and 2 only read the configuration. Run them before you change anything.
            Write-Output "NO_STORAGE_INTENT: no network intent on this machine carries storage"
        }
        foreach ($intent in $intents) {
-           foreach ($nic in @($intent.NetAdapterNamesAsList)) {
+           # NetAdapterNamesAsList can be a list or one comma-separated string.
+           foreach ($nic in @(@($intent.NetAdapterNamesAsList) | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
                $alias = if ($intent.IsOnlyStorage) { $nic } else { "vSMB($($intent.IntentName)#$nic)" }
                $ips = @(Get-NetIPAddress -InterfaceAlias $alias -AddressFamily IPv4 -ErrorAction SilentlyContinue)
                $valid = @($ips | Where-Object { $_.IPAddress -notlike '169.254.*' -and $_.AddressState -eq 'Preferred' })
