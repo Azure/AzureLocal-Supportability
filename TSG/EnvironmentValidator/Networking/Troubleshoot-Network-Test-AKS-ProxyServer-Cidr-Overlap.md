@@ -108,18 +108,56 @@ If the proxy server IP address conflicts with AKS CIDR ranges, consider one of t
 
 **Option 1: Use a different proxy server**
 
-If available, configure a proxy server that is not in the conflicting range. Run these commands on each machine in the cluster: the WinHTTP proxy and the machine environment variables are set per machine, and the check reads them on every machine.
+If available, use a proxy server that is not in the conflicting range. Change it the supported way, not by hand:
 
-**Changes:** sets the machine-wide WinHTTP proxy and the `HTTP_PROXY` and `HTTPS_PROXY` machine environment variables on the machine where you run the commands. Other machines are not changed. Record the current values first (step 1 under **Verify Proxy Server Configuration**) so you can put them back.
+- Arc registration sets the proxy server and the bypass list in WinHTTP, WinINET and the machine environment variables together. The bypass list must keep the name and IP address of each machine and of the cluster, and the infrastructure IP addresses or subnet ([Proxy requirements](https://learn.microsoft.com/azure/azure-local/plan/cloud-deployment-network-considerations#proxy-requirements)).
+- `netsh winhttp set proxy` sets the proxy server and the bypass list together ([netsh winhttp](https://learn.microsoft.com/windows-server/administration/windows-commands/netsh-winhttp)). So a proxy set by hand replaces that bypass list.
+- On a deployed instance on Azure Local 2610 or later, `Update-AzureLocalProxy` (preview) changes the proxy on all machines and on Azure Arc resource bridge together ([Update proxy settings after deployment](https://learn.microsoft.com/azure/azure-local/manage/update-proxy-settings)).
+
+Set `$newProxy` to your new proxy server, then run the block below once, on one machine. It first reads this machine's WinHTTP proxy and bypass list. It changes nothing on a machine that uses Arc gateway or has no proxy. Otherwise it passes the new proxy server and every entry of the current bypass list to `Update-AzureLocalProxy`. That cmdlet shows the planned values and applies them only when you enter `Yes`.
+
+**Changes:** on every machine of the instance, replaces the proxy server and the bypass list in WinHTTP and WinINET and the `HTTP_PROXY` and `HTTPS_PROXY` machine environment variables, and updates the proxy configuration of Azure Arc resource bridge. The bypass list keeps every entry it has now (the list that step 1 under **Verify Proxy Server Configuration** shows). Existing AKS clusters don't receive the change; see the Learn article above.
 
 ```powershell
-# Set WinHTTP proxy
-netsh winhttp set proxy proxy-server="newproxy.contoso.com:8080" bypass-list="<local>"
-
-# Set environment variables
-[Environment]::SetEnvironmentVariable("HTTP_PROXY", "http://newproxy.contoso.com:8080", "Machine")
-[Environment]::SetEnvironmentVariable("HTTPS_PROXY", "http://newproxy.contoso.com:8080", "Machine")
+& {
+    $newProxy = 'http://newproxy.contoso.com:8080'
+    $server = ''; $bypass = ''
+    try {
+        Import-Module WinHttpProxy -Verbose:$false -ErrorAction Stop
+        foreach ($line in @(Get-WinhttpProxy -Default -ErrorAction Stop)) {
+            if ("$line" -match 'Proxy Server\(s\)\s*:\s*(.+)') { $server = $Matches[1].Trim() }
+            elseif ("$line" -match 'Bypass[^:]*:\s*(.*)') { $bypass = $Matches[1].Trim() }
+        }
+    } catch {
+        Write-Output "PROXY_UNREAD: $($_.Exception.Message)"
+        return
+    }
+    if (-not $server) { Write-Output 'PROXY_NONE'; return }
+    if ($server -match 'localhost:40343') { Write-Output "PROXY_ARC_GATEWAY: $server"; return }
+    try {
+        $nuget = Get-ASArtifactPath -NugetName 'Microsoft.AzureLocal.ArcGateway.Deploy.ProxyConfiguration' -ErrorAction Stop
+        Import-Module -Name "$nuget\content\PowerShell\Roles\ProxyConfiguration\ProxyConfiguration.psm1" -Force -Verbose:$false -ErrorAction Stop
+        $null = Get-Command Update-AzureLocalProxy -ErrorAction Stop
+    } catch {
+        Write-Output "PROXY_UPDATE_UNAVAILABLE: $($_.Exception.Message)"
+        return
+    }
+    # Update-AzureLocalProxy replaces the whole bypass list, so pass every current entry (comma-separated).
+    $bypassList = @($bypass -split '[;,\s]+' | Where-Object { $_ }) -join ','
+    Write-Output "Current proxy: $server"
+    Write-Output "Bypass list kept: $bypassList"
+    Update-AzureLocalProxy -ProxyServer $newProxy -BypassList $bypassList
+}
 ```
+
+| Result | Meaning and what to do |
+|---|---|
+| `[SUCCESS] Azure Local proxy configuration has been updated successfully.` | The proxy changed on every machine. Go to **Verify Changes** and run it on each machine. |
+| `PROXY_ARC_GATEWAY: <proxy>` | This machine uses Arc gateway: its HTTPS proxy is the local Arc proxy `http://localhost:40343`. Nothing changed. Don't replace it; follow [Register Azure Local with Azure Arc using Arc gateway](https://learn.microsoft.com/azure/azure-local/deploy/deployment-with-azure-arc-gateway) and, after deployment, [Update proxy settings after deployment](https://learn.microsoft.com/azure/azure-local/manage/update-proxy-settings). |
+| `PROXY_NONE` | This machine has no WinHTTP proxy, so there is nothing to replace. Nothing changed. If the check reported a proxy on another machine, run the block on that machine. |
+| `PROXY_UPDATE_UNAVAILABLE: <error>` | `Update-AzureLocalProxy` isn't available: the instance isn't deployed yet or runs a release before 2610. Nothing changed. [Proxy requirements](https://learn.microsoft.com/azure/azure-local/plan/cloud-deployment-network-considerations#proxy-requirements) says not to configure the host proxy by hand. Use Option 2, or open a Microsoft support case. This check doesn't block deployment. |
+| `PROXY_UNREAD: <error>` | The WinHTTP proxy couldn't be read. Nothing changed. Run step 1 under **Verify Proxy Server Configuration** and open a Microsoft support case with its output. |
+| You didn't enter `Yes` | `Update-AzureLocalProxy` canceled the operation. Nothing changed. |
 
 **Option 2: Contact your network administrator**
 
