@@ -108,6 +108,7 @@ To make the comparison on a node without reading the two lists by eye, run this 
     }
     $previousDir = [Environment]::GetEnvironmentVariable('AZURE_EXTENSION_DIR', 'Process')
     $previousAutoUpgrade = [Environment]::GetEnvironmentVariable('AZURE_AUTO-UPGRADE_ENABLE', 'Process')
+    $installed = $null
     try {
         [Environment]::SetEnvironmentVariable('AZURE_EXTENSION_DIR', $extensionDir, 'Process')
         # So that az version can't start an automatic Az CLI upgrade.
