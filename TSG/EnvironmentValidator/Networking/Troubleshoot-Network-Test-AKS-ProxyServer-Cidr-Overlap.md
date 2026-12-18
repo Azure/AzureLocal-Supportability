@@ -112,7 +112,7 @@ If available, use a proxy server that is not in the conflicting range. Change it
 - `netsh winhttp set proxy` sets the proxy server and the bypass list together ([netsh winhttp](https://learn.microsoft.com/windows-server/administration/windows-commands/netsh-winhttp)). So a proxy set by hand replaces that bypass list.
 - On a deployed instance on Azure Local 2610 or later, `Update-AzureLocalProxy` (preview) changes the proxy on all machines and on Azure Arc resource bridge together ([Update proxy settings after deployment](https://learn.microsoft.com/azure/azure-local/manage/update-proxy-settings)).
 
-Set `$newProxy` to your new proxy server, then run the block below once, on one machine. It changes nothing until you enter `Yes`. First it reads the three proxy sources the check reads: WinHTTP, the WinHTTP advanced proxy (`Get-WinhttpProxy -Advanced`, which the check reports as WinInet) and the `HTTP_PROXY` and `HTTPS_PROXY` machine variables. It prints each source's proxy and bypass list. It stops on a machine that uses Arc gateway, has no proxy, or whose sources don't agree, and on a machine that isn't deployed yet. Otherwise it passes the new proxy server and every entry of the current bypass list to `Update-AzureLocalProxy`, which shows the planned values and applies them only when you enter `Yes`.
+Set `$newProxy` to your new proxy server, then run the block below once, on one machine. It changes nothing until you enter `Yes`. First it reads the three proxy sources the check reads: WinHTTP, the WinHTTP advanced proxy (`Get-WinhttpProxy -Advanced`, which the check reports as WinInet) and the `HTTP_PROXY` and `HTTPS_PROXY` machine variables. It prints each source's proxy and bypass list. It stops on a machine that uses Arc gateway, has no proxy, or whose sources don't have the same proxy and bypass list, and on a machine that isn't deployed yet. Otherwise it passes the new proxy server and every entry of the current bypass list to `Update-AzureLocalProxy`, which shows the planned values and applies them only when you enter `Yes`.
 
 Before you enter `Yes`, save the block's output, and keep the old proxy working until **Verify Changes** passes on every machine. Its `Current proxy` and `Current bypass list` lines are what you need to undo the change: run `Update-AzureLocalProxy` again with the saved proxy as `-ProxyServer` and the full saved list as `-BypassList`. If the update fails or ends partway, or the instance loses its Azure connection, don't run it again. Stop and contact Microsoft Support with the saved output and the logs in `C:\MASLogs` ([Troubleshoot proxy updates](https://learn.microsoft.com/azure/azure-local/manage/update-proxy-settings#troubleshoot-proxy-updates)).
 
@@ -150,6 +150,7 @@ Before you enter `Yes`, save the block's output, and keep the old proxy working 
     }
     $envHttp = [Environment]::GetEnvironmentVariable('HTTP_PROXY', 'Machine')
     $envHttps = [Environment]::GetEnvironmentVariable('HTTPS_PROXY', 'Machine')
+    $noProxy = [Environment]::GetEnvironmentVariable('NO_PROXY', 'Machine')
     $sources = [ordered]@{
         'WinHTTP'          = & $pair $winhttp
         'WinHTTP advanced' = & $pair $advanced
@@ -157,11 +158,21 @@ Before you enter `Yes`, save the block's output, and keep the old proxy working 
     }
     $shown = @($sources.Keys | ForEach-Object { "$_=$(if ($sources[$_]) { $sources[$_] } else { 'none' })" }) -join '; '
     Write-Output "Proxy sources: $shown"
-    Write-Output "Bypass lists: WinHTTP=$bypass; WinHTTP advanced=$advBypass; NO_PROXY=$([Environment]::GetEnvironmentVariable('NO_PROXY', 'Machine'))"
+    Write-Output "Bypass lists: WinHTTP=$bypass; WinHTTP advanced=$advBypass; NO_PROXY=$noProxy"
     if (@($sources.Values | Where-Object { $_ -match 'localhost:40343' }).Count -gt 0) { Write-Output "PROXY_ARC_GATEWAY: $shown"; return }
     $found = @($sources.Values | Where-Object { $_ } | Sort-Object -Unique)
     if ($found.Count -eq 0) { Write-Output 'PROXY_NONE'; return }
     if ($found.Count -gt 1 -or @($sources.Values | Where-Object { -not $_ }).Count -gt 0) { Write-Output "PROXY_SOURCES_DIFFER: $shown"; return }
+    # Compare the bypass lists as case-insensitive sets. In NO_PROXY, ".contoso.com" means "*.contoso.com",
+    # and the Kubernetes-only entries (.svc, .svc.cluster.local, kubernetes.default.svc) aren't compared.
+    $set = { param($list, [switch]$NoProxy)
+        @("$list" -split '[;,\s]+' | ForEach-Object { $e = $_.Trim().ToLowerInvariant(); if ($NoProxy) { $e -replace '^\.', '*.' } else { $e } } |
+            Where-Object { $_ -and -not ($NoProxy -and $_ -in @('*.svc', '*.svc.cluster.local', 'kubernetes.default.svc')) } | Sort-Object -Unique)
+    }
+    $lists = [ordered]@{ 'WinHTTP' = & $set $bypass; 'WinHTTP advanced' = & $set $advBypass; 'NO_PROXY' = & $set $noProxy -NoProxy }
+    $all = @($lists.Values | ForEach-Object { $_ } | Sort-Object -Unique)
+    $missing = @($lists.Keys | ForEach-Object { $k = $_; $m = @($all | Where-Object { $_ -notin @($lists[$k]) }); if ($m.Count) { "$k is missing $($m -join ',')" } })
+    if ($missing.Count) { Write-Output ("PROXY_BYPASS_DIFFER: " + ($missing -join '; ')); return }
     # Update-AzureLocalProxy replaces the whole bypass list, so pass every current entry (comma-separated).
     $bypassList = @($bypass -split '[;,\s]+' | Where-Object { $_ }) -join ','
     Write-Output "Current proxy: $envHttp"
@@ -188,6 +199,7 @@ Before you enter `Yes`, save the block's output, and keep the old proxy working 
 | `PROXY_ARC_GATEWAY: <sources>` | This machine uses Arc gateway: its HTTPS proxy is the local Arc proxy `http://localhost:40343`. Nothing changed. Don't replace it; follow [Register Azure Local with Azure Arc using Arc gateway](https://learn.microsoft.com/azure/azure-local/deploy/deployment-with-azure-arc-gateway) and, after deployment, [Update proxy settings after deployment](https://learn.microsoft.com/azure/azure-local/manage/update-proxy-settings). |
 | `PROXY_NONE` | None of the three sources has a proxy on this machine, so there is nothing to replace. Nothing changed. If the check reported a proxy on another machine, run the block on that machine. |
 | `PROXY_SOURCES_DIFFER: <sources>` | The three sources don't have the same proxy. Nothing changed. Make them the same the supported way: [Fix the proxy through Arc registration](#fix-the-proxy-through-arc-registration) on a machine that isn't deployed yet, or `Update-AzureLocalProxy` on a deployed instance on 2610 or later. If neither fits, contact Microsoft Support with this output. |
+| `PROXY_BYPASS_DIFFER: <missing entries>` | The proxy is the same in every source, but the bypass lists aren't: the line names the entries each list is missing. Nothing changed, so no entry is dropped. Make the lists the same the supported way, as for `PROXY_SOURCES_DIFFER`, or contact Microsoft Support with this output. |
 | `PROXY_NOT_DEPLOYED` | This machine isn't in a failover cluster yet, so the instance isn't deployed and `Update-AzureLocalProxy` can't run. Nothing changed. Go to [Fix the proxy through Arc registration](#fix-the-proxy-through-arc-registration). |
 | `PROXY_UPDATE_UNAVAILABLE: <error>` | The instance is deployed, but `Update-AzureLocalProxy` isn't available: it needs Azure Local 2610 or later. Nothing changed. Don't register the machines again. Update the instance to 2610 or later and then run this block, or contact Microsoft Support with this output. |
 | `PROXY_UNREAD: <error>` | The proxy settings couldn't be read. Nothing changed. Run step 1 under **Verify Proxy Server Configuration** and contact Microsoft Support with its output. |
