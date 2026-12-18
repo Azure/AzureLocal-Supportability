@@ -70,9 +70,9 @@ Proxy server address(es): proxyserver.contoso.com. POD CIDR: 10.244.0.0/16; Serv
 ##### Verify Proxy Server Configuration
 
 The validator checks proxy configuration from three sources:
-- WinHTTP proxy settings
-- WinINET proxy settings
-- Environment variables (HTTP_PROXY and HTTPS_PROXY)
+- WinHTTP proxy settings (`Get-WinhttpProxy -Default`)
+- WinHTTP advanced proxy settings (`Get-WinhttpProxy -Advanced`), which the check reports as WinInet
+- Machine environment variables (HTTP_PROXY and HTTPS_PROXY)
 
 1. Check the current proxy configuration:
 
@@ -80,14 +80,12 @@ The validator checks proxy configuration from three sources:
    # Check WinHTTP proxy settings
    netsh winhttp show proxy
 
-   # Check WinINET proxy settings (Internet Explorer proxy)
-   Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings" | Select-Object ProxyEnable, ProxyServer
+   # Check WinHTTP advanced proxy settings (the check reports these as WinInet)
+   Get-WinhttpProxy -Advanced
 
-   # Check environment variables
+   # Check machine environment variables
    [Environment]::GetEnvironmentVariable("HTTP_PROXY", "Machine")
    [Environment]::GetEnvironmentVariable("HTTPS_PROXY", "Machine")
-   [Environment]::GetEnvironmentVariable("HTTP_PROXY", "User")
-   [Environment]::GetEnvironmentVariable("HTTPS_PROXY", "User")
    ```
 
 2. Resolve the proxy server hostname to verify its IP address:
@@ -114,7 +112,7 @@ If available, use a proxy server that is not in the conflicting range. Change it
 - `netsh winhttp set proxy` sets the proxy server and the bypass list together ([netsh winhttp](https://learn.microsoft.com/windows-server/administration/windows-commands/netsh-winhttp)). So a proxy set by hand replaces that bypass list.
 - On a deployed instance on Azure Local 2610 or later, `Update-AzureLocalProxy` (preview) changes the proxy on all machines and on Azure Arc resource bridge together ([Update proxy settings after deployment](https://learn.microsoft.com/azure/azure-local/manage/update-proxy-settings)).
 
-Set `$newProxy` to your new proxy server, then run the block below once, on one machine. It changes nothing until you enter `Yes`. First it reads the three proxy sources the check reads: WinHTTP, WinINET (machine settings) and the `HTTP_PROXY` and `HTTPS_PROXY` machine variables. It stops on a machine that uses Arc gateway, has no proxy, or whose sources don't agree, and on a machine that isn't deployed yet. Otherwise it passes the new proxy server and every entry of the current bypass list to `Update-AzureLocalProxy`, which shows the planned values and applies them only when you enter `Yes`.
+Set `$newProxy` to your new proxy server, then run the block below once, on one machine. It changes nothing until you enter `Yes`. First it reads the three proxy sources the check reads: WinHTTP, the WinHTTP advanced proxy (`Get-WinhttpProxy -Advanced`, which the check reports as WinInet) and the `HTTP_PROXY` and `HTTPS_PROXY` machine variables. It prints each source's proxy and bypass list. It stops on a machine that uses Arc gateway, has no proxy, or whose sources don't agree, and on a machine that isn't deployed yet. Otherwise it passes the new proxy server and every entry of the current bypass list to `Update-AzureLocalProxy`, which shows the planned values and applies them only when you enter `Yes`.
 
 Before you enter `Yes`, save the block's output, and keep the old proxy working until **Verify Changes** passes on every machine. Its `Current proxy` and `Current bypass list` lines are what you need to undo the change: run `Update-AzureLocalProxy` again with the saved proxy as `-ProxyServer` and the full saved list as `-BypassList`. If the update fails or ends partway, or the instance loses its Azure connection, don't run it again. Stop and contact Microsoft Support with the saved output and the logs in `C:\MASLogs` ([Troubleshoot proxy updates](https://learn.microsoft.com/azure/azure-local/manage/update-proxy-settings#troubleshoot-proxy-updates)).
 
@@ -134,15 +132,17 @@ Before you enter `Yes`, save the block's output, and keep the old proxy working 
         }
         if ($h -or $s) { "$h|$s" } else { '' }
     }
-    $winhttp = ''; $wininet = ''; $bypass = ''
+    $winhttp = ''; $advanced = ''; $bypass = ''; $advBypass = ''
     try {
         Import-Module WinHttpProxy -Verbose:$false -ErrorAction Stop
         foreach ($line in @(Get-WinhttpProxy -Default -ErrorAction Stop)) {
             if ("$line" -match 'Proxy Server\(s\)\s*:\s*(.+)') { $winhttp = $Matches[1].Trim() }
             elseif ("$line" -match 'Bypass[^:]*:\s*(.*)') { $bypass = $Matches[1].Trim() }
         }
+        # The check reads this source as "WinInet".
         foreach ($line in @(Get-WinhttpProxy -Advanced -ErrorAction Stop)) {
-            if ("$line" -match '^\s*Proxy\s*:\s*(.+)$') { $wininet = $Matches[1].Trim() }
+            if ("$line" -match '^Proxy\s*:\s*(.+)$') { $advanced = $Matches[1].Trim() }
+            elseif ("$line" -match 'Bypass[^:]*:\s*(.*)') { $advBypass = $Matches[1].Trim() }
         }
     } catch {
         Write-Output "PROXY_UNREAD: $($_.Exception.Message)"
@@ -151,11 +151,13 @@ Before you enter `Yes`, save the block's output, and keep the old proxy working 
     $envHttp = [Environment]::GetEnvironmentVariable('HTTP_PROXY', 'Machine')
     $envHttps = [Environment]::GetEnvironmentVariable('HTTPS_PROXY', 'Machine')
     $sources = [ordered]@{
-        WinHTTP     = & $pair $winhttp
-        WinINET     = & $pair $wininet
-        Environment = $(if ($envHttp -or $envHttps) { "$(& $norm $envHttp)|$(& $norm $envHttps)" } else { '' })
+        'WinHTTP'          = & $pair $winhttp
+        'WinHTTP advanced' = & $pair $advanced
+        'Environment'      = $(if ($envHttp -or $envHttps) { "$(& $norm $envHttp)|$(& $norm $envHttps)" } else { '' })
     }
     $shown = @($sources.Keys | ForEach-Object { "$_=$(if ($sources[$_]) { $sources[$_] } else { 'none' })" }) -join '; '
+    Write-Output "Proxy sources: $shown"
+    Write-Output "Bypass lists: WinHTTP=$bypass; WinHTTP advanced=$advBypass; NO_PROXY=$([Environment]::GetEnvironmentVariable('NO_PROXY', 'Machine'))"
     if (@($sources.Values | Where-Object { $_ -match 'localhost:40343' }).Count -gt 0) { Write-Output "PROXY_ARC_GATEWAY: $shown"; return }
     $found = @($sources.Values | Where-Object { $_ } | Sort-Object -Unique)
     if ($found.Count -eq 0) { Write-Output 'PROXY_NONE'; return }
@@ -217,22 +219,29 @@ netsh winhttp reset proxy
 
 Use this only on machines that aren't deployed yet: when Option 1 printed `PROXY_NOT_DEPLOYED`, or `PROXY_SOURCES_DIFFER` on such a machine. [Proxy requirements](https://learn.microsoft.com/azure/azure-local/plan/cloud-deployment-network-considerations#proxy-requirements) says: "Since Azure Local 2506, you no longer configure the host proxy manually. For initial deployment, provide the enterprise proxy server and proxy bypass list during Arc registration."
 
-**Operator action.** Register each machine with Azure Arc again, with the new proxy server and the full bypass list, by following the proxy steps in [Register Azure Local with Azure Arc without using Arc gateway](https://learn.microsoft.com/azure/azure-local/deploy/deployment-without-azure-arc-gateway?pivots=register-proxy). Start the bypass list from the `Current bypass list` line that Option 1 printed, and check it against the bypass requirements in that article. Done when the check below prints `PROXY_SET` on every machine and its three lines show the new proxy server. Then run the deployment validation again, for example with **Try again** on the **Validation** tab in the Azure portal. If it still reports this check, contact Microsoft Support.
+**Operator action.** Register each machine with Azure Arc again, with the new proxy server and the full bypass list, by following the proxy steps in [Register Azure Local with Azure Arc without using Arc gateway](https://learn.microsoft.com/azure/azure-local/deploy/deployment-without-azure-arc-gateway?pivots=register-proxy). Start the bypass list from the `Bypass lists` line that Option 1 printed, and check it against the bypass requirements in that article. Done when the check below prints `PROXY_SET` on every machine and its four lines show the new proxy server. Then run the deployment validation again, for example with **Try again** on the **Validation** tab in the Azure portal. If it still reports this check, contact Microsoft Support.
 
 ```powershell
 & {
-    $winhttp = ''; $wininet = ''
+    $winhttp = ''; $advanced = ''
     foreach ($line in @(Get-WinhttpProxy -Default -ErrorAction Stop)) {
         if ("$line" -match 'Proxy Server\(s\)\s*:\s*(.+)') { $winhttp = $Matches[1].Trim() }
     }
     foreach ($line in @(Get-WinhttpProxy -Advanced -ErrorAction Stop)) {
-        if ("$line" -match '^\s*Proxy\s*:\s*(.+)$') { $wininet = $Matches[1].Trim() }
+        if ("$line" -match '^Proxy\s*:\s*(.+)$') { $advanced = $Matches[1].Trim() }
     }
-    $envHttp = [Environment]::GetEnvironmentVariable('HTTP_PROXY', 'Machine')
-    if ($winhttp -and $wininet -and $envHttp) { Write-Output 'PROXY_SET' } else { Write-Output 'PROXY_NOT_SET_EVERYWHERE' }
-    Write-Output "WinHTTP: $winhttp"
-    Write-Output "WinINET: $wininet"
-    Write-Output "HTTP_PROXY: $envHttp"
+    $values = [ordered]@{
+        'WinHTTP'          = $winhttp
+        'WinHTTP advanced' = $advanced
+        'HTTP_PROXY'       = [Environment]::GetEnvironmentVariable('HTTP_PROXY', 'Machine')
+        'HTTPS_PROXY'      = [Environment]::GetEnvironmentVariable('HTTPS_PROXY', 'Machine')
+    }
+    # Every source set, and every one names the same proxy server (scheme and http=/https= prefixes removed).
+    $servers = @($values.Values | ForEach-Object { "$_" -split ';' } |
+        ForEach-Object { ($_.Trim() -replace '^https?=', '' -replace '^\w+://', '' -replace '/+$', '').ToLowerInvariant() } |
+        Where-Object { $_ } | Sort-Object -Unique)
+    if (@($values.Values | Where-Object { -not $_ }).Count -eq 0 -and $servers.Count -eq 1) { Write-Output 'PROXY_SET' } else { Write-Output 'PROXY_NOT_SAME_EVERYWHERE' }
+    $values.Keys | ForEach-Object { Write-Output "${_}: $($values[$_])" }
 }
 ```
 
@@ -306,14 +315,13 @@ The validator checks the following proxy configuration sources:
    - Used by Windows services and applications
    - Configured via `netsh winhttp`
 
-2. **WinINET Proxy**:
-   - User-level proxy settings (Internet Explorer proxy)
-   - Used by some applications
-   - Configured via Internet Options or registry
+2. **WinHTTP Advanced Proxy** (reported by the check as WinInet):
+   - Machine-level advanced WinHTTP proxy settings
+   - Read with `Get-WinhttpProxy -Advanced`
 
 3. **Environment Variables**:
-   - `HTTP_PROXY` (Machine and User level)
-   - `HTTPS_PROXY` (Machine and User level)
+   - `HTTP_PROXY` (Machine level)
+   - `HTTPS_PROXY` (Machine level)
    - Used by many command-line tools and applications
 
 All unique proxy servers found in these sources are checked against the AKS CIDR ranges.
