@@ -112,9 +112,9 @@ If available, use a proxy server that is not in the conflicting range. Change it
 - `netsh winhttp set proxy` sets the proxy server and the bypass list together ([netsh winhttp](https://learn.microsoft.com/windows-server/administration/windows-commands/netsh-winhttp)). So a proxy set by hand replaces that bypass list.
 - On a deployed instance on Azure Local 2610 or later, `Update-AzureLocalProxy` (preview) changes the proxy on all machines and on Azure Arc resource bridge together ([Update proxy settings after deployment](https://learn.microsoft.com/azure/azure-local/manage/update-proxy-settings)).
 
-Set `$newProxy` to your new proxy server, then run the block below once, on one machine. It changes nothing until you enter `Yes`. First it reads the three proxy sources the check reads: WinHTTP, the WinHTTP advanced proxy (`Get-WinhttpProxy -Advanced`, which the check reports as WinInet) and the `HTTP_PROXY` and `HTTPS_PROXY` machine variables. It prints each source's proxy and bypass list. It stops on a machine that uses Arc gateway, has no proxy, or whose sources don't have the same proxy and bypass list, and on a machine that isn't deployed yet. Otherwise it passes the new proxy server and every entry of the current bypass list to `Update-AzureLocalProxy`, which shows the planned values and applies them only when you enter `Yes`.
+Set `$newProxy` to your new proxy server. The update replaces the proxy and the bypass list on every machine with the values this machine has, so read every machine first. Run the block below on each machine with `$apply = $false`: it changes nothing, and it ends with `PROXY_READ_ONLY`. Compare the `Current proxy` and `Current bypass list` lines of all machines. If any machine's lines differ from the others, or a machine stops with another result, don't continue: contact Microsoft Support with the saved output. When every machine shows the same lines, set `$apply = $true` and run the block once, on one machine. It changes nothing until you enter `Yes`. First it reads the three proxy sources the check reads: WinHTTP, the WinHTTP advanced proxy (`Get-WinhttpProxy -Advanced`, which the check reports as WinInet) and the `HTTP_PROXY` and `HTTPS_PROXY` machine variables. It prints each source's proxy and bypass list. It stops on a machine that uses Arc gateway, has no proxy, or whose sources don't have the same proxy and bypass list, and on a machine that isn't deployed yet. Otherwise it passes the new proxy server and every entry of the current bypass list to `Update-AzureLocalProxy`, which shows the planned values and applies them only when you enter `Yes`.
 
-Before you enter `Yes`, save the block's output, and keep the old proxy working until **Verify Changes** passes on every machine. Its `Current proxy` and `Current bypass list` lines are what you need to undo the change: run `Update-AzureLocalProxy` again with the saved proxy as `-ProxyServer` and the full saved list as `-BypassList`. If the update fails or ends partway, or the instance loses its Azure connection, don't run it again. Stop and contact Microsoft Support with the saved output and the logs in `C:\MASLogs` ([Troubleshoot proxy updates](https://learn.microsoft.com/azure/azure-local/manage/update-proxy-settings#troubleshoot-proxy-updates)).
+Before you enter `Yes`, save the output of every machine, and keep the old proxy working until **Verify Changes** passes on every machine. Its `Current proxy` and `Current bypass list` lines are what you need to undo the change: run `Update-AzureLocalProxy` again with the saved proxy as `-ProxyServer` and the full saved list as `-BypassList`. If the update fails or ends partway, or the instance loses its Azure connection, don't run it again. Stop and contact Microsoft Support with the saved output and the logs in `C:\MASLogs` ([Troubleshoot proxy updates](https://learn.microsoft.com/azure/azure-local/manage/update-proxy-settings#troubleshoot-proxy-updates)).
 
 The update also replaces the bypass list of Azure Arc resource bridge with the list the block passes. The block reads only the machines' lists, so if the resource bridge was given bypass entries of its own (for example for a private endpoint), don't enter `Yes`: contact Microsoft Support, because the update would remove those entries.
 
@@ -123,6 +123,8 @@ The update also replaces the bypass list of Azure Arc resource bridge with the l
 ```powershell
 & {
     $newProxy = 'http://newproxy.contoso.com:8080'
+    # $false: read this machine's settings only. $true: update every machine (run on one machine).
+    $apply = $false
     # "<http proxy>|<https proxy>" without the scheme, so the three sources can be compared.
     $norm = { param($v) ("$v".Trim() -replace '^\w+://', '' -replace '/+$', '').ToLowerInvariant() }
     $pair = { param($raw)
@@ -183,6 +185,7 @@ The update also replaces the bypass list of Azure Arc resource bridge with the l
     $deployed = $true
     try { $null = Get-Cluster -ErrorAction Stop } catch { $deployed = (Get-Service -Name ClusSvc -ErrorAction SilentlyContinue).Status -eq 'Running' }
     if (-not $deployed) { Write-Output 'PROXY_NOT_DEPLOYED'; return }
+    if (-not $apply) { Write-Output 'PROXY_READ_ONLY'; return }
     try {
         $nuget = Get-ASArtifactPath -NugetName 'Microsoft.AzureLocal.ArcGateway.Deploy.ProxyConfiguration' -ErrorAction Stop
         Import-Module -Name "$nuget\content\PowerShell\Roles\ProxyConfiguration\ProxyConfiguration.psm1" -Force -Verbose:$false -ErrorAction Stop
@@ -197,6 +200,7 @@ The update also replaces the bypass list of Azure Arc resource bridge with the l
 
 | Result | Meaning and what to do |
 |---|---|
+| `PROXY_READ_ONLY` | `$apply` is `$false`, so nothing changed. Save this machine's `Current proxy` and `Current bypass list` lines and run the block on the next machine. When every machine shows the same lines, set `$apply = $true` and run it once, on one machine. |
 | `[SUCCESS] Azure Local proxy configuration has been updated successfully.` | The proxy changed on every machine. Go to **Verify Changes** and run it on each machine. |
 | `PROXY_ARC_GATEWAY: <sources>` | This machine uses Arc gateway: its HTTPS proxy is the local Arc proxy `http://localhost:40343`. Nothing changed. Don't replace it; follow [Register Azure Local with Azure Arc using Arc gateway](https://learn.microsoft.com/azure/azure-local/deploy/deployment-with-azure-arc-gateway) and, after deployment, [Update proxy settings after deployment](https://learn.microsoft.com/azure/azure-local/manage/update-proxy-settings). |
 | `PROXY_NONE` | None of the three sources has a proxy on this machine, so there is nothing to replace. Nothing changed. If the check reported a proxy on another machine, run the block on that machine. |
