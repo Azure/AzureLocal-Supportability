@@ -114,8 +114,11 @@ To make the comparison on a node without reading the two lists by eye, run this 
         [Environment]::SetEnvironmentVariable('AZURE_AUTO-UPGRADE_ENABLE', 'no', 'Process')
         $installed = (az version --output json --only-show-errors | ConvertFrom-Json).extensions
     } finally {
-        [Environment]::SetEnvironmentVariable('AZURE_EXTENSION_DIR', $previousDir, 'Process')
-        [Environment]::SetEnvironmentVariable('AZURE_AUTO-UPGRADE_ENABLE', $previousAutoUpgrade, 'Process')
+        # Put back the session values; remove a variable that was not set before.
+        foreach ($v in @(@('AZURE_EXTENSION_DIR', $previousDir), @('AZURE_AUTO-UPGRADE_ENABLE', $previousAutoUpgrade))) {
+            if ($null -eq $v[1]) { Remove-Item -LiteralPath "Env:$($v[0])" -ErrorAction SilentlyContinue }
+            else { [Environment]::SetEnvironmentVariable($v[0], $v[1], 'Process') }
+        }
     }
     if ($expected.Count -eq 0 -or $null -eq $installed) {
         Write-Output "INCOMPATIBLE_EXTENSION_CHECK_UNAVAILABLE"
