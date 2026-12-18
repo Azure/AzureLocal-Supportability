@@ -78,7 +78,7 @@ Review the current fault domain and MOC zone state before making changes.
    Zone2     Rack
    ```
 
-   Nodes with a `ParentName` of a zone (e.g., `Zone1`) are assigned to that zone. Rack-type fault domains are the LAZ zones themselves.
+   Nodes with a `ParentName` of a zone (e.g., `Zone1`) are assigned to that zone. Rack-type fault domains are the LAZ zones themselves. `Enable-AsLocalAvailabilityZones` creates each zone as a Rack fault domain under the cluster's Site-type fault domain, and a node that is in no zone shows the Site as its `ParentName`. A Site parent is not a LAZ zone.
 
 2. **Check MOC zones** to see the MOC-side configuration:
 
@@ -98,16 +98,29 @@ Review the current fault domain and MOC zone state before making changes.
 
 Remove nodes from their current zone assignment and delete the zone fault domains.
 
-1. **Unparent all nodes from their zones** — this detaches nodes from the rack fault domains without removing the nodes from the cluster:
+1. **Move each node out of its zone** — this detaches nodes from the rack (zone) fault domains without removing the nodes from the cluster. A deployed cluster also has a Site fault domain; nodes that are not in a zone stay under their Site, and a node leaves its zone for the zone's own parent (the Site), not for no parent:
+
+   **Changes:** moves each node that is in a Rack (zone) fault domain to the zone's parent. Nodes that are not in a zone are not changed. The nodes stay in the cluster, and running VMs are not affected.
 
    ```powershell
-   $ErrorActionPreference = "Stop"
+   & {
+       $ErrorActionPreference = "Stop"
 
-   # Get all nodes currently parented to a Rack fault domain
-   $zonedNodes = Get-ClusterFaultDomain | Where-Object { $_.Type -eq 'Node' -and $_.ParentName }
-   foreach ($node in $zonedNodes) {
-       Write-Host "Removing node '$($node.Name)' from zone '$($node.ParentName)'"
-       Set-ClusterFaultDomain -Name $node.Name -Parent ""
+       $racks = @(Get-ClusterFaultDomain | Where-Object { $_.Type -eq 'Rack' })
+       $rackNames = @($racks | ForEach-Object { $_.Name })
+       # Only nodes whose parent is a Rack (zone) fault domain. A Site parent is not a zone.
+       $zonedNodes = @(Get-ClusterFaultDomain | Where-Object { $_.Type -eq 'Node' -and $_.ParentName -in $rackNames })
+       if ($zonedNodes.Count -eq 0) {
+           Write-Output "LAZ_NODES_NOT_IN_ZONES"
+           return
+       }
+       foreach ($node in $zonedNodes) {
+           $rack = $racks | Where-Object { $_.Name -eq $node.ParentName } | Select-Object -First 1
+           $newParent = if ($rack.ParentName) { [string]$rack.ParentName } else { "" }
+           Write-Output "Moving node '$($node.Name)' from zone '$($node.ParentName)' to '$newParent'"
+           Set-ClusterFaultDomain -Name $node.Name -Parent $newParent
+       }
+       Write-Output "LAZ_NODES_MOVED_OUT_OF_ZONES"
    }
    ```
 
@@ -121,21 +134,22 @@ Remove nodes from their current zone assignment and delete the zone fault domain
    }
    ```
 
-3. **Verify cleanup** — no Rack-type fault domains should remain, and nodes should have no parent:
+3. **Verify cleanup** — no Rack-type fault domains should remain, and each node is back under its Site (or has no parent if the cluster has no Site):
 
    ```powershell
    Get-ClusterFaultDomain | Format-Table Name, Type, ParentName -AutoSize
    ```
 
-   Expected output — nodes only, no parent, no Rack entries:
+   Expected output on a cluster with a Site — no Rack entries, nodes under the Site:
 
    ```
    Name      Type ParentName
    ----      ---- ----------
-   NODE1     Node
-   NODE2     Node
-   NODE3     Node
-   NODE4     Node
+   NODE1     Node <site>
+   NODE2     Node <site>
+   NODE3     Node <site>
+   NODE4     Node <site>
+   <site>    Site
    ```
 
 ## Step 3: Remove MOC Zones
