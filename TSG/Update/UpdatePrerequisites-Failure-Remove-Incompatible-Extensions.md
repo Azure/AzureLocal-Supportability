@@ -90,7 +90,7 @@ stack-hci-vm   : 1.12.0
 
 Compare this against the expected list from Step 1. Any extension present here that is **not** in the ValidatedRecipe (e.g., `connectedmachine`, `azurestackhci` in the example above) is an **unmanaged extension** and should be removed before updating. These can be added back once the Solution Update completes.
 
-To make the comparison on a node without reading the two lists by eye, run this read-only check in Windows PowerShell on **every node**. It prints one result line:
+To make the comparison on a node without reading the two lists by eye, run this read-only check in Windows PowerShell on **every node**. It reads the extensions from the folder that the update uses, the one the machine environment variable `AZURE_EXTENSION_DIR` names, even when this session uses another folder. It prints one result line:
 
 ```powershell
 & {
@@ -100,7 +100,23 @@ To make the comparison on a node without reading the two lists by eye, run this 
     # Keep ConvertFrom-Json in parentheses: Windows PowerShell 5.1 passes a JSON array down a pipeline as one object.
     $recipe = (Get-Content $recipePath -Raw | ConvertFrom-Json)
     $expected = @($recipe | Where-Object { $_.Type -eq 'AzCliExtension' } | ForEach-Object { $_.Name.Split('.')[-1] })
-    $installed = (az version --output json --only-show-errors | ConvertFrom-Json).extensions
+    # Read the extensions from the folder the update uses (the machine AZURE_EXTENSION_DIR), not this session's folder.
+    $extensionDir = [string][Environment]::GetEnvironmentVariable('AZURE_EXTENSION_DIR', 'Machine')
+    if (-not $extensionDir -or -not (Test-Path -LiteralPath $extensionDir -PathType Container)) {
+        Write-Output "INCOMPATIBLE_EXTENSION_CHECK_UNAVAILABLE: the machine environment variable AZURE_EXTENSION_DIR ('$extensionDir') does not name an existing folder"
+        return
+    }
+    $previousDir = [Environment]::GetEnvironmentVariable('AZURE_EXTENSION_DIR', 'Process')
+    $previousAutoUpgrade = [Environment]::GetEnvironmentVariable('AZURE_AUTO-UPGRADE_ENABLE', 'Process')
+    try {
+        [Environment]::SetEnvironmentVariable('AZURE_EXTENSION_DIR', $extensionDir, 'Process')
+        # So that az version can't start an automatic Az CLI upgrade.
+        [Environment]::SetEnvironmentVariable('AZURE_AUTO-UPGRADE_ENABLE', 'no', 'Process')
+        $installed = (az version --output json --only-show-errors | ConvertFrom-Json).extensions
+    } finally {
+        [Environment]::SetEnvironmentVariable('AZURE_EXTENSION_DIR', $previousDir, 'Process')
+        [Environment]::SetEnvironmentVariable('AZURE_AUTO-UPGRADE_ENABLE', $previousAutoUpgrade, 'Process')
+    }
     if ($expected.Count -eq 0 -or $null -eq $installed) {
         Write-Output "INCOMPATIBLE_EXTENSION_CHECK_UNAVAILABLE"
         return
@@ -118,7 +134,7 @@ To make the comparison on a node without reading the two lists by eye, run this 
 |---|---|---|
 | `INCOMPATIBLE_EXTENSIONS_FOUND: <names>` | These extensions on this node are not in the ValidatedRecipe | Remove only the listed extensions, as described in [Mitigation](#mitigation) |
 | `INCOMPATIBLE_EXTENSIONS_NONE` | Every installed extension on this node is a managed one | Nothing to remove on this node |
-| `INCOMPATIBLE_EXTENSION_CHECK_UNAVAILABLE` | The recipe or the installed list could not be read | Run Step 1 and the `az version` command above on this node and compare by hand |
+| `INCOMPATIBLE_EXTENSION_CHECK_UNAVAILABLE` | The recipe, the update's extension folder or the installed list could not be read | Run Step 1 and the `az version` command above on this node and compare by hand |
 
 > [!WARNING]
 > Never remove an extension that the ValidatedRecipe lists (for example `arcappliance`, `customlocation`, `k8s-extension` or `stack-hci-vm`). Azure Local needs them.
