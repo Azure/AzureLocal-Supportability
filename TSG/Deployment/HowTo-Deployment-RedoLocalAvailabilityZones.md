@@ -78,7 +78,7 @@ Review the current fault domain and MOC zone state before making changes.
    Zone2     Rack
    ```
 
-   Nodes with a `ParentName` of a zone (e.g., `Zone1`) are assigned to that zone. Rack-type fault domains are the LAZ zones themselves. `Enable-AsLocalAvailabilityZones` creates each zone as a Rack fault domain under the cluster's Site-type fault domain, and a node that is in no zone shows the Site as its `ParentName`. A Site parent is not a LAZ zone.
+   Nodes with a `ParentName` of a zone (e.g., `Zone1`) are assigned to that zone. `Enable-AsLocalAvailabilityZones` creates each zone as a Rack fault domain under the cluster's Site-type fault domain, and a node that is in no zone shows the Site as its `ParentName`. On releases before 2610, adding a node to a SAN cluster in a zone that didn't exist yet created that zone as a Site fault domain, named like the zone, with the node under it. So a zone is a Site when the cluster has more than one Site, when a Site has the same name as a Rack zone, or when the Rack zones aren't under the cluster's only Site. Step 2 stops when it finds one and sends you to Microsoft Support.
 
 2. **Check MOC zones** to see the MOC-side configuration:
 
@@ -98,7 +98,7 @@ Review the current fault domain and MOC zone state before making changes.
 
 Remove nodes from their current zone assignment and delete the zone fault domains.
 
-1. **Move each node out of its zone** — this detaches nodes from the rack (zone) fault domains without removing the nodes from the cluster. A deployed cluster also has a Site fault domain; nodes that are not in a zone stay under their Site, and a node leaves its zone for the zone's own parent (the Site), not for no parent:
+1. **Move each node out of its zone** — this detaches nodes from the rack (zone) fault domains without removing the nodes from the cluster. A deployed cluster also has a Site fault domain; nodes that are not in a zone stay under their Site, and a node leaves its zone for the zone's own parent (the Site), not for no parent. The script first checks that no zone is a Site (see [Step 1](#step-1-inspect-current-laz-configuration)), and changes nothing if one is:
 
    **Changes:** moves each node that is in a Rack (zone) fault domain to the zone's parent. Nodes that are not in a zone are not changed. The nodes stay in the cluster.
 
@@ -106,10 +106,18 @@ Remove nodes from their current zone assignment and delete the zone fault domain
    & {
        $ErrorActionPreference = "Stop"
 
-       $racks = @(Get-ClusterFaultDomain | Where-Object { $_.Type -eq 'Rack' })
+       $fds = @(Get-ClusterFaultDomain -ErrorAction Stop)
+       $racks = @($fds | Where-Object { $_.Type -eq 'Rack' })
        $rackNames = @($racks | ForEach-Object { $_.Name })
-       # Only nodes whose parent is a Rack (zone) fault domain. A Site parent is not a zone.
-       $zonedNodes = @(Get-ClusterFaultDomain | Where-Object { $_.Type -eq 'Node' -and $_.ParentName -in $rackNames })
+       # A zone created as a Site: a second Site, a Site named like a Rack zone, or Rack zones not under the only Site.
+       $sites = @($fds | Where-Object { $_.Type -eq 'Site' })
+       $siteNames = @($sites | ForEach-Object { $_.Name })
+       if ($sites.Count -gt 1 -or @($siteNames | Where-Object { $_ -in $rackNames }).Count -gt 0 -or
+           ($sites.Count -eq 1 -and @($racks | Where-Object { $_.ParentName -ne $siteNames[0] }).Count -gt 0)) {
+           Write-Output ("LAZ_SITE_ZONE_FOUND: " + (@($sites | ForEach-Object { $_.Name }) -join ', '))
+           return
+       }
+       $zonedNodes = @($fds | Where-Object { $_.Type -eq 'Node' -and $_.ParentName -in $rackNames })
        if ($zonedNodes.Count -eq 0) {
            Write-Output "LAZ_NODES_NOT_IN_ZONES"
            return
@@ -118,13 +126,25 @@ Remove nodes from their current zone assignment and delete the zone fault domain
            $rack = $racks | Where-Object { $_.Name -eq $node.ParentName } | Select-Object -First 1
            $newParent = if ($rack.ParentName) { [string]$rack.ParentName } else { "" }
            Write-Output "Moving node '$($node.Name)' from zone '$($node.ParentName)' to '$newParent'"
-           Set-ClusterFaultDomain -Name $node.Name -Parent $newParent
+           Set-ClusterFaultDomain -Name $node.Name -Parent $newParent -ErrorAction Stop
+       }
+       $stillZoned = @(Get-ClusterFaultDomain -ErrorAction Stop | Where-Object { $_.Type -eq 'Node' -and $_.ParentName -in $rackNames })
+       if ($stillZoned.Count -gt 0) {
+           Write-Output ("LAZ_NODES_STILL_IN_ZONES: " + (@($stillZoned | ForEach-Object { $_.Name }) -join ', '))
+           return
        }
        Write-Output "LAZ_NODES_MOVED_OUT_OF_ZONES"
    }
    ```
 
-2. **Remove the rack (zone) fault domains** now that no nodes reference them. The script first checks that no node is still in a zone, and removes nothing if one is:
+   | Result | What to do |
+   |---|---|
+   | `LAZ_NODES_MOVED_OUT_OF_ZONES` or `LAZ_NODES_NOT_IN_ZONES` | No node is in a Rack zone now. Go to item 2. |
+   | `LAZ_NODES_STILL_IN_ZONES: <names>` | Run this item once more. If it prints this result again, stop and contact Microsoft Support with the output. |
+   | `LAZ_SITE_ZONE_FOUND: <sites>` | A zone is a Site fault domain. Nothing was changed. Stop and contact Microsoft Support with the output of [Step 1](#step-1-inspect-current-laz-configuration). |
+   | An error and no result line | A fault domain read or move failed, and the script stopped there. Run [Step 1](#step-1-inspect-current-laz-configuration) item 1 to see the current state, and contact Microsoft Support with both outputs. |
+
+2. **Remove the rack (zone) fault domains** now that no nodes reference them. The script first checks that no zone is a Site and no node is still in a zone, and removes nothing if one is. After the removals it reads the fault domains again:
 
    **Changes:** removes every Rack (zone) fault domain. Nodes and the Site fault domain are not changed.
 
@@ -132,16 +152,30 @@ Remove nodes from their current zone assignment and delete the zone fault domain
    & {
        $ErrorActionPreference = "Stop"
 
-       $rackFDs = @(Get-ClusterFaultDomain | Where-Object { $_.Type -eq 'Rack' })
+       $fds = @(Get-ClusterFaultDomain -ErrorAction Stop)
+       $rackFDs = @($fds | Where-Object { $_.Type -eq 'Rack' })
        $rackNames = @($rackFDs | ForEach-Object { $_.Name })
-       $stillZoned = @(Get-ClusterFaultDomain | Where-Object { $_.Type -eq 'Node' -and $_.ParentName -in $rackNames })
+       # A zone created as a Site: a second Site, a Site named like a Rack zone, or Rack zones not under the only Site.
+       $sites = @($fds | Where-Object { $_.Type -eq 'Site' })
+       $siteNames = @($sites | ForEach-Object { $_.Name })
+       if ($sites.Count -gt 1 -or @($siteNames | Where-Object { $_ -in $rackNames }).Count -gt 0 -or
+           ($sites.Count -eq 1 -and @($rackFDs | Where-Object { $_.ParentName -ne $siteNames[0] }).Count -gt 0)) {
+           Write-Output ("LAZ_SITE_ZONE_FOUND: " + (@($sites | ForEach-Object { $_.Name }) -join ', '))
+           return
+       }
+       $stillZoned = @($fds | Where-Object { $_.Type -eq 'Node' -and $_.ParentName -in $rackNames })
        if ($stillZoned.Count -gt 0) {
            Write-Output ("LAZ_NODES_STILL_IN_ZONES: " + (@($stillZoned | ForEach-Object { $_.Name }) -join ', '))
            return
        }
        foreach ($rack in $rackFDs) {
            Write-Output "Removing rack fault domain '$($rack.Name)'"
-           Remove-ClusterFaultDomain -Name $rack.Name
+           Remove-ClusterFaultDomain -Name $rack.Name -Confirm:$false -ErrorAction Stop
+       }
+       $racksLeft = @(Get-ClusterFaultDomain -ErrorAction Stop | Where-Object { $_.Type -eq 'Rack' })
+       if ($racksLeft.Count -gt 0) {
+           Write-Output ("LAZ_ZONES_NOT_REMOVED: " + (@($racksLeft | ForEach-Object { $_.Name }) -join ', '))
+           return
        }
        Write-Output "LAZ_ZONES_REMOVED"
    }
@@ -150,9 +184,12 @@ Remove nodes from their current zone assignment and delete the zone fault domain
    | Result | What to do |
    |---|---|
    | `LAZ_ZONES_REMOVED` | Go to item 3 below. |
+   | `LAZ_ZONES_NOT_REMOVED: <names>` | These Rack zones are still there. Run this item once more. If it prints this result again, stop and contact Microsoft Support with the output. |
    | `LAZ_NODES_STILL_IN_ZONES: <names>` | Run item 1 of [Step 2](#step-2-remove-cluster-fault-domains) once more, then this item. If it prints this result again, stop and contact Microsoft Support with the output of both items. |
+   | `LAZ_SITE_ZONE_FOUND: <sites>` | A zone is a Site fault domain. Nothing was changed. Stop and contact Microsoft Support with the output of [Step 1](#step-1-inspect-current-laz-configuration). |
+   | An error and no result line | A fault domain read or removal failed, and the script stopped there. Run [Step 1](#step-1-inspect-current-laz-configuration) item 1 to see the current state, and contact Microsoft Support with both outputs. |
 
-3. **Verify cleanup** — no Rack-type fault domains should remain, and each node is back under its Site (or has no parent if the cluster has no Site):
+3. **Verify cleanup** — no Rack-type fault domains remain, the cluster has one Site, and each node is under that Site (or has no parent if the cluster has no Site). A second Site, or a Site with the same name as a zone, is a zone created as a Site: stop and contact Microsoft Support.
 
    ```powershell
    Get-ClusterFaultDomain | Format-Table Name, Type, ParentName -AutoSize
