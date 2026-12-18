@@ -1595,7 +1595,8 @@ Get-StorageJob
         try {
             $null = Get-Item -LiteralPath $reports -ErrorAction Stop
             $log = Join-Path $reports 'Cluster.log'
-            if (Test-Path -LiteralPath $log) {
+            # List the folder with -ErrorAction Stop, so a read error is not taken for a missing log.
+            if (@(Get-ChildItem -LiteralPath $reports -Filter 'Cluster.log' -File -ErrorAction Stop).Count -gt 0) {
                 Copy-Item -LiteralPath $log -Destination (Join-Path $reports "Cluster-before-$stamp.log") -ErrorAction Stop
                 Write-Output "CLUSTER_LOG_COPIED: $($node.Name)"
             } else {
