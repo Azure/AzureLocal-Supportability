@@ -48,15 +48,33 @@ This is not a general PowerShell downgrade procedure or guidance for unrelated u
 Run this on each node. It starts a new PowerShell 7 process rather than reporting the version of the current shell:
 
 ```powershell
-& 'C:\Program Files\PowerShell\7\pwsh.exe' -NoLogo -NoProfile -NonInteractive `
-    -Command '$PSVersionTable.PSVersion.ToString()'
+& {
+    $pwsh = 'C:\Program Files\PowerShell\7\pwsh.exe'
+    if (-not (Test-Path -LiteralPath $pwsh)) {
+        'PWSH7_MISSING'
+        return
+    }
+    try {
+        $text = & $pwsh -NoLogo -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()'
+        $version = [version](("$text".Trim()) -replace '-.*$', '')
+    } catch {
+        "PWSH7_CHECK_FAILED: $($_.Exception.Message)"
+        return
+    }
+    if ($version -ge [version]'7.6.7') { "PWSH7_CURRENT: $text" } else { "PWSH7_OLDER: $text" }
+}
 ```
 
-If the output is **`7.6.7` or higher**, installation is not required on that node. If an older version is installed, continue to the next section. If PowerShell 7 is missing ("The term 'C:\Program Files\PowerShell\7\pwsh.exe' is not recognized"), first check whether a PowerShell 7 is still registered on the node, as described in [Check for a registered PowerShell 7](#check-for-a-registered-powershell-7). Stop and contact Microsoft support for other unexpected errors instead of treating them as evidence that installation is needed.
+| The check prints | What to do |
+| --- | --- |
+| `PWSH7_CURRENT` | Installation is not required on that node. |
+| `PWSH7_OLDER` | Continue to [2. Install PowerShell 7.6.7](#2-install-powershell-767). |
+| `PWSH7_MISSING` | First check whether a PowerShell 7 is still registered on the node, as described in [Check for a registered PowerShell 7](#check-for-a-registered-powershell-7). |
+| `PWSH7_CHECK_FAILED` | Stop and contact Microsoft support. Do not treat the error as evidence that installation is needed. |
 
 ### Check for a registered PowerShell 7
 
-Use this check when step 1 reports that `pwsh.exe` is missing. The 7.6.7 installer refuses to run when a newer PowerShell 7 is still registered on the node, even if its `pwsh.exe` is missing, and stops with **A newer version of PowerShell is already installed**. This check prints which case applies. It changes nothing:
+Use this check when step 1 prints `PWSH7_MISSING`. The 7.6.7 installer refuses to run when a newer PowerShell 7 is still registered on the node, even if its `pwsh.exe` is missing, and stops with **A newer version of PowerShell is already installed**. This check prints which case applies. It changes nothing:
 
 ```powershell
 & {
