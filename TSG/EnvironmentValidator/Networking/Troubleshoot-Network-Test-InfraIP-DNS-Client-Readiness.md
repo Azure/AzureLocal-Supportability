@@ -162,19 +162,81 @@ foreach ($dnsServer in $dnsConfig.ServerAddresses) {
 
 ##### 5. Check Firewall Rules
 
-Ensure firewall is not blocking DNS:
+Windows Firewall allows outbound traffic unless a rule blocks it, so check for an outbound rule on this node that blocks TCP or UDP port 53. This check changes nothing:
 
 ```powershell
-# Check DNS Client firewall rule
-Get-NetFirewallRule -DisplayName "*DNS*" | Where-Object { $_.Enabled -eq $true } |
-    Select-Object DisplayName, Direction, Action, Enabled |
-    Format-Table -AutoSize
-
-# Ensure DNS Client rule is enabled
-Enable-NetFirewallRule -DisplayGroup "Network Discovery"
+& {
+    # Enabled outbound Block rules (local and Group Policy) whose remote port covers 53
+    try {
+        $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Direction Outbound -Action Block -Enabled True -ErrorAction Stop)
+    } catch {
+        if ("$($_.CategoryInfo.Category)" -ne 'ObjectNotFound') {
+            Write-Output "FIREWALL_READ_FAILED: $($_.Exception.Message)"
+            return
+        }
+        $rules = @()
+    }
+    $blocking = @($rules | Where-Object {
+        $pf = $_ | Get-NetFirewallPortFilter
+        $covers53 = @(@($pf.RemotePort) | Where-Object {
+            "$_" -eq 'Any' -or "$_" -eq '53' -or
+            ("$_" -match '^(\d+)-(\d+)$' -and [int]$Matches[1] -le 53 -and [int]$Matches[2] -ge 53) })
+        "$($pf.Protocol)" -in @('TCP', 'UDP', 'Any') -and $covers53.Count -gt 0
+    })
+    if ($blocking.Count -eq 0) {
+        Write-Output 'NO_LOCAL_DNS_BLOCK_RULE'
+    } else {
+        Write-Output 'LOCAL_DNS_BLOCK_RULE_FOUND'
+        $blocking | Format-Table Name, DisplayName, Profile, PolicyStoreSourceType -AutoSize | Out-String | Write-Output
+    }
+}
 ```
 
-##### 6. Retry the Validation
+| Result | What to do |
+|---|---|
+| `NO_LOCAL_DNS_BLOCK_RULE` | No rule on this node blocks outbound DNS. Go to step 6. |
+| `LOCAL_DNS_BLOCK_RULE_FOUND` | A rule on this node blocks outbound DNS. Follow step 4 of [DNS server port 53](./Troubleshoot-Network-Test-InfraIP-DNS-Port-53.md#4-check-firewall-rules) to remove it. |
+| `FIREWALL_READ_FAILED: <error>` | The firewall rules couldn't be read. Run the check again in an administrator session. If it fails again, contact Microsoft Support with the error. |
+
+##### 6. Check the Domain Secure Channel
+
+While a domain-joined node has no working DNS server, it can lose its secure channel to the domain controllers, and restoring the DNS servers doesn't always repair it. Name lookups and the validator can then pass while domain authentication from this node fails. After DNS works again (step 3), run this check on each node. It changes nothing:
+
+```powershell
+& {
+    $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+    if (-not $cs.PartOfDomain) {
+        Write-Output 'NOT_DOMAIN_JOINED'
+        return
+    }
+    try {
+        if (Test-ComputerSecureChannel -ErrorAction Stop) {
+            Write-Output "SECURE_CHANNEL_OK: $($cs.Domain)"
+        } else {
+            Write-Output "SECURE_CHANNEL_BROKEN: $($cs.Domain)"
+        }
+    } catch {
+        Write-Output "SECURE_CHANNEL_CHECK_FAILED: $($_.Exception.Message)"
+    }
+}
+```
+
+| Result | What to do |
+|---|---|
+| `SECURE_CHANNEL_OK: <domain>` or `NOT_DOMAIN_JOINED` | Nothing to repair. Go to step 7. |
+| `SECURE_CHANNEL_BROKEN: <domain>` | Reset the secure channel with the command below, then run this check again. If it still prints `SECURE_CHANNEL_BROKEN`, contact Microsoft Support with the output. |
+| `SECURE_CHANNEL_CHECK_FAILED: <error>` | The check couldn't run. Confirm step 3 resolves names, then run it again. If it fails again, contact Microsoft Support with the error. |
+
+**Changes:** resets this node's secure channel to a domain controller of the node's domain. The computer account, its password, and the DNS settings are not changed.
+
+```powershell
+& {
+    $domain = "$((Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).Domain)"
+    nltest "/sc_reset:$domain"
+}
+```
+
+##### 7. Retry the Validation
 
 After configuring DNS servers, re-run the Environment Validator.
 
