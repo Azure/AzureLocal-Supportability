@@ -188,15 +188,25 @@ Two things on the node can block DNS: an outbound Block rule, or a firewall prof
     if ($inUse.Count -eq 0) { $inUse = @('Domain', 'Private', 'Public') }
     $defaultBlock = @($profiles | Where-Object { "$($_.Enabled)" -eq 'True' -and "$($_.DefaultOutboundAction)" -eq 'Block' -and "$($_.Name)" -in $inUse })
     # Enabled outbound rules on a profile in use whose protocol and remote port can carry DNS (TCP or UDP port 53)
+    $unreadable = @()
     $dnsRules = @($rules | Where-Object {
         $ruleProfile = "$($_.Profile)"
-        $pf = $_ | Get-NetFirewallPortFilter
+        try {
+            $pf = $_ | Get-NetFirewallPortFilter -ErrorAction Stop
+        } catch {
+            $unreadable += "$($_.Exception.Message)"
+            return $false
+        }
         $port53 = @(@($pf.RemotePort) | Where-Object {
             "$_" -eq 'Any' -or "$_" -eq '53' -or
             ("$_" -match '^(\d+)-(\d+)$' -and [int]$Matches[1] -le 53 -and [int]$Matches[2] -ge 53) })
         ($ruleProfile -eq 'Any' -or @($inUse | Where-Object { $ruleProfile -match $_ }).Count -gt 0) -and
             "$($pf.Protocol)" -in @('TCP', 'UDP', 'Any') -and $port53.Count -gt 0
     })
+    if ($unreadable.Count -gt 0) {
+        Write-Output "FIREWALL_READ_FAILED: the ports of $($unreadable.Count) rule(s) couldn't be read: $($unreadable[0])"
+        return
+    }
     $blockRules = @($dnsRules | Where-Object { "$($_.Action)" -eq 'Block' })
     $allowRules = @($dnsRules | Where-Object { "$($_.Action)" -eq 'Allow' })
     if ($blockRules.Count -gt 0) { Write-Output "DNS_BLOCK_RULE_CANDIDATE: $($blockRules.Count) rule(s)" }
