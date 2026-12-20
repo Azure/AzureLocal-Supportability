@@ -10,32 +10,42 @@ Type 'AfterOSPlatformUpdate' of Role 'ComposedImageUpdate' raised an exception: 
 # Issue Validation
 To confirm the scenario that you are encountering is the issue documented in this article, confirm that you are seeing the error message above in the update portal.
 
-Then run this read-only check in PowerShell on each node of your cluster. It prints `VSR_KEY_MISSING` on a node that does not have the registry key, and `VSR_KEY_PRESENT` on a node that has it.
+Then run this read-only check in PowerShell on each node of your cluster. It prints `VSR_KEY_MISSING` on a node that does not have the registry key, `VSR_VALUE_MISSING` on a node whose key has no `VSRInfo` value with a valid solution version, and `VSR_KEY_PRESENT` on a node where both are in place.
 
 ```powershell
-$RegKeyPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\VSR'
-if (Test-Path -Path $RegKeyPath) {
+& {
+    $RegKeyPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\VSR'
+    if (-not (Test-Path -Path $RegKeyPath)) {
+        "VSR_KEY_MISSING: $env:COMPUTERNAME"
+        return
+    }
     $Value = (Get-ItemProperty -Path $RegKeyPath -Name VSRInfo -ErrorAction SilentlyContinue).VSRInfo
-    "VSR_KEY_PRESENT: $env:COMPUTERNAME VSRInfo=$Value"
-} else {
-    "VSR_KEY_MISSING: $env:COMPUTERNAME"
+    $Version = $null
+    $Parsed = $null
+    try { $Version = ("$Value" | ConvertFrom-Json -ErrorAction Stop).SolutionVersion } catch { }
+    if ($Version -and [version]::TryParse("$Version", [ref]$Parsed)) {
+        "VSR_KEY_PRESENT: $env:COMPUTERNAME VSRInfo=$Value"
+    } else {
+        "VSR_VALUE_MISSING: $env:COMPUTERNAME VSRInfo=$Value"
+    }
 }
 ```
 
 | Result | What it means | What to do |
 |---|---|---|
 | `VSR_KEY_MISSING` | This node has the issue in this article. | Go to [Step 1](#step-1-find-the-solution-version-for-the-fix) on this node. |
-| `VSR_KEY_PRESENT` on every node | The registry key exists on every node, so this article does not apply. | Do not change the registry. |
+| `VSR_VALUE_MISSING` | The key exists, but its `VSRInfo` value is missing or has no valid solution version. | Go to [Step 1](#step-1-find-the-solution-version-for-the-fix) on this node. |
+| `VSR_KEY_PRESENT` on every node | The registry key and its value are in place on every node, so this article does not apply. | Do not change the registry. |
 
 # Mitigation Details
-Do Step 1 to Step 3 only on a node that printed `VSR_KEY_MISSING`. Do not change a node that printed `VSR_KEY_PRESENT`.
+Do Step 1 to Step 3 only on a node that printed `VSR_KEY_MISSING` or `VSR_VALUE_MISSING`. Do not change a node that printed `VSR_KEY_PRESENT`.
 
 ## Step 1: Find the solution version for the fix
 This read-only check prints the solution version that each source on the node reports. The update service (`Get-SolutionUpdateEnvironment`) reports the solution version that the system runs now. `C:\ImageComposition\VSRInfo.json` is the solution version file that the product keeps on the node. The check prints `VSR_VERSION_FOUND` with the version to use, or `VSR_VERSION_UNKNOWN` when no source gives a valid version.
 
 ```powershell
 $FromUpdateService = $null
-try { $FromUpdateService = (Get-SolutionUpdateEnvironment -ErrorAction SilentlyContinue | Select-Object -First 1).CurrentVersion } catch { }
+try { $FromUpdateService = @(Get-SolutionUpdateEnvironment -ErrorAction SilentlyContinue)[0].CurrentVersion } catch { }
 $FromImageFile = $null
 $ImageFile = 'C:\ImageComposition\VSRInfo.json'
 if (Test-Path -Path $ImageFile) {
@@ -55,36 +65,56 @@ if ($Found) { "VSR_VERSION_FOUND: $Found" } else { 'VSR_VERSION_UNKNOWN' }
 **Stop here and confirm.** A person who manages the Azure Local instance finds the solution version that the system runs now. In the Azure portal, open your Azure Local instance and go to **Updates**. Use the current version. Do not use the version of the update that you are installing, or a later version. Step 3 checks this. Before Step 3, run the next step with `$SolutionVersion` set to that version.
 
 ## Step 2: Create the registry key and value
-Run this on the node that printed `VSR_KEY_MISSING`. Leave `$SolutionVersion` empty to use the version that Step 1 found. Set it only to the version that a person confirmed in [If Step 1 prints `VSR_VERSION_UNKNOWN`](#if-step-1-prints-vsr_version_unknown). Step 2 makes no change when the version is not valid or is later than the failed update.
+Run this on the node that printed `VSR_KEY_MISSING` or `VSR_VALUE_MISSING`. Paste or run the whole block at once. Leave `$SolutionVersion` empty to use the version that Step 1 found. Set it only to the version that a person confirmed in [If Step 1 prints `VSR_VERSION_UNKNOWN`](#if-step-1-prints-vsr_version_unknown). Step 2 makes no change when the version is not valid or is later than the failed update.
 
-**Changes:** Creates the folder `C:\Windows\System32\AzureLocalImage` if it does not exist. Creates the registry key `HKLM:\SYSTEM\CurrentControlSet\Services\VSR` and its `VSRInfo` value only if the key does not exist. It does not change a key that exists, and it does not change other nodes.
+**Changes:** Creates the folder `C:\Windows\System32\AzureLocalImage` if it does not exist. Creates the registry key `HKLM:\SYSTEM\CurrentControlSet\Services\VSR` if it does not exist, and adds its `VSRInfo` value only if that value does not exist. It never replaces an existing `VSRInfo` value, and it does not change other nodes.
 
 ```powershell
 $SolutionVersion = ''
-$RegKeyPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\VSR'
-$ImageFolder = 'C:\Windows\System32\AzureLocalImage'
-$Parsed = $null
-$Target = (Get-SolutionUpdate -ErrorAction SilentlyContinue | Where-Object { "$($_.State)" -eq 'InstallationFailed' } | Select-Object -First 1).Version
-if (-not (Test-Path -Path $ImageFolder)) { New-Item -Path $ImageFolder -ItemType Directory | Out-Null }
-if (-not $SolutionVersion) {
-    $FromUpdateService = $null
-    try { $FromUpdateService = (Get-SolutionUpdateEnvironment -ErrorAction SilentlyContinue | Select-Object -First 1).CurrentVersion } catch { }
-    $FromImageFile = $null
-    if (Test-Path -Path 'C:\ImageComposition\VSRInfo.json') {
-        try { $FromImageFile = (Get-Content -Path 'C:\ImageComposition\VSRInfo.json' -Raw | ConvertFrom-Json).SolutionVersion } catch { }
+& {
+    $ErrorActionPreference = 'Stop'
+    $RegKeyPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\VSR'
+    $ImageFolder = 'C:\Windows\System32\AzureLocalImage'
+    $Parsed = $null
+    $TargetParsed = $null
+    $Target = $null
+    try { $Target = @(@(Get-SolutionUpdate -ErrorAction SilentlyContinue) | Where-Object { "$($_.State)" -eq 'InstallationFailed' })[0].Version } catch { }
+    if (-not $SolutionVersion) {
+        $FromUpdateService = $null
+        try { $FromUpdateService = @(Get-SolutionUpdateEnvironment -ErrorAction SilentlyContinue)[0].CurrentVersion } catch { }
+        $FromImageFile = $null
+        if (Test-Path -Path 'C:\ImageComposition\VSRInfo.json') {
+            try { $FromImageFile = (Get-Content -Path 'C:\ImageComposition\VSRInfo.json' -Raw | ConvertFrom-Json).SolutionVersion } catch { }
+        }
+        $SolutionVersion = @(@($FromUpdateService, $FromImageFile) | Where-Object { $_ -and [version]::TryParse("$_", [ref]$Parsed) })[0]
     }
-    $SolutionVersion = @($FromUpdateService, $FromImageFile) | Where-Object { $_ -and [version]::TryParse("$_", [ref]$Parsed) } | Select-Object -First 1
-}
-if (Test-Path -Path $RegKeyPath) {
-    "VSR_KEY_PRESENT: $env:COMPUTERNAME no change made"
-} elseif (-not $SolutionVersion -or -not [version]::TryParse("$SolutionVersion", [ref]$Parsed)) {
-    "VSR_VERSION_UNKNOWN: $env:COMPUTERNAME no change made"
-} elseif ($Target -and [version]"$Target" -lt $Parsed) {
-    "VSR_VERSION_INVALID: $env:COMPUTERNAME $SolutionVersion is later than the failed update $Target, no change made"
-} else {
-    $DesiredValue = @{ SolutionVersion = "$SolutionVersion" } | ConvertTo-Json
-    New-Item -Path $RegKeyPath | Out-Null
+    $KeyExists = Test-Path -Path $RegKeyPath
+    $CurrentValue = $null
+    if ($KeyExists) { $CurrentValue = (Get-ItemProperty -Path $RegKeyPath -Name VSRInfo -ErrorAction SilentlyContinue).VSRInfo }
+    if ($KeyExists -and $null -ne $CurrentValue) {
+        $Existing = $null
+        try { $Existing = ("$CurrentValue" | ConvertFrom-Json -ErrorAction Stop).SolutionVersion } catch { }
+        if ($Existing -and [version]::TryParse("$Existing", [ref]$Parsed)) {
+            "VSR_KEY_PRESENT: $env:COMPUTERNAME no change made"
+        } else {
+            "VSR_VALUE_INVALID: $env:COMPUTERNAME VSRInfo=$CurrentValue no change made"
+        }
+        return
+    }
+    if (-not $SolutionVersion -or -not [version]::TryParse("$SolutionVersion", [ref]$Parsed)) {
+        "VSR_VERSION_UNKNOWN: $env:COMPUTERNAME no change made"
+        return
+    }
+    if ($Target -and [version]::TryParse("$Target", [ref]$TargetParsed) -and $TargetParsed -lt $Parsed) {
+        "VSR_VERSION_INVALID: $env:COMPUTERNAME $SolutionVersion is later than the failed update $Target, no change made"
+        return
+    }
+    if (-not (Test-Path -Path $ImageFolder)) { New-Item -Path $ImageFolder -ItemType Directory | Out-Null }
+    $DesiredValue = @{ SolutionVersion = "$SolutionVersion" } | ConvertTo-Json -Compress
+    if (-not $KeyExists) { New-Item -Path $RegKeyPath | Out-Null }
     New-ItemProperty -Path $RegKeyPath -Name VSRInfo -PropertyType String -Value $DesiredValue | Out-Null
+    $ReadBack = (Get-ItemProperty -Path $RegKeyPath -Name VSRInfo).VSRInfo
+    if ("$ReadBack" -ne $DesiredValue) { throw "VSRInfo reads back '$ReadBack', expected '$DesiredValue'." }
     "VSR_KEY_CREATED: $env:COMPUTERNAME SolutionVersion=$SolutionVersion"
 }
 ```
@@ -95,23 +125,35 @@ if (Test-Path -Path $RegKeyPath) {
 | `VSR_KEY_PRESENT` | The key already exists. Step 2 made no change. | Go to [Step 3](#step-3-confirm-the-registry-key). |
 | `VSR_VERSION_UNKNOWN` | No valid version was found or set. Step 2 made no change. | Go to [If Step 1 prints `VSR_VERSION_UNKNOWN`](#if-step-1-prints-vsr_version_unknown). |
 | `VSR_VERSION_INVALID` | The version is later than the failed update. Step 2 made no change. | Go to [If Step 1 prints `VSR_VERSION_UNKNOWN`](#if-step-1-prints-vsr_version_unknown) and confirm the version again, once. If Step 2 prints `VSR_VERSION_INVALID` again, stop and contact Microsoft Support. |
+| `VSR_VALUE_INVALID` | The key has a `VSRInfo` value that is not a valid solution version. Step 2 made no change. | Stop and contact Microsoft Support with the output. Do not retry the update. |
+| An error and no result line | The folder, key or value could not be created, or the value read back differs. | Do not retry the update. Contact Microsoft Support with the error. |
 
 ## Step 3: Confirm the registry key
-Run this read-only check on each node that printed `VSR_KEY_MISSING`. It prints `VSR_KEY_PRESENT` with the value when the key exists, and `VSR_KEY_MISSING` when it does not.
+Run this read-only check on each node that you changed. It prints `VSR_KEY_PRESENT` when the key has a `VSRInfo` value with a valid solution version, `VSR_VALUE_MISSING` when the key has no such value, and `VSR_KEY_MISSING` when the key does not exist.
 
 ```powershell
-$RegKeyPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\VSR'
-if (Test-Path -Path $RegKeyPath) {
+& {
+    $RegKeyPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\VSR'
+    if (-not (Test-Path -Path $RegKeyPath)) {
+        "VSR_KEY_MISSING: $env:COMPUTERNAME"
+        return
+    }
     $Value = (Get-ItemProperty -Path $RegKeyPath -Name VSRInfo -ErrorAction SilentlyContinue).VSRInfo
-    "VSR_KEY_PRESENT: $env:COMPUTERNAME VSRInfo=$Value"
-} else {
-    "VSR_KEY_MISSING: $env:COMPUTERNAME"
+    $Version = $null
+    $Parsed = $null
+    try { $Version = ("$Value" | ConvertFrom-Json -ErrorAction Stop).SolutionVersion } catch { }
+    if ($Version -and [version]::TryParse("$Version", [ref]$Parsed)) {
+        "VSR_KEY_PRESENT: $env:COMPUTERNAME VSRInfo=$Value"
+    } else {
+        "VSR_VALUE_MISSING: $env:COMPUTERNAME VSRInfo=$Value"
+    }
 }
 ```
 
 | Result | What it means | What to do |
 |---|---|---|
-| `VSR_KEY_PRESENT` | The registry key exists on this node. | When every node that you changed prints this, go to [Step 4](#step-4-retry-the-update). |
+| `VSR_KEY_PRESENT` | The registry key and its value are in place on this node. | When every node that you changed prints this, go to [Step 4](#step-4-retry-the-update). |
+| `VSR_VALUE_MISSING` | The key exists, but `VSRInfo` has no valid solution version. | Run [Step 2](#step-2-create-the-registry-key-and-value) on this node once more, then this check. If it prints `VSR_VALUE_MISSING` again, stop and contact Microsoft Support. Do not retry the update. |
 | `VSR_KEY_MISSING` | Step 2 did not create the key on this node. | Stop here and contact Microsoft Support. Do not retry the update. |
 
 ## Step 4: Retry the update
