@@ -23,7 +23,7 @@
   </tr>
   <tr>
     <th style="text-align:left;">Requirement</th>
-    <td>The machine environment variables that record the installed Solution Builder Extension (<code>SBEInstalledContent</code> and <code>SBEInstalledMetadata</code>), together with the SBE version read from <code>oemMetadata.xml</code>, must be internally consistent: either a complete installed SBE (both set), or no SBE at all (both unset).</td>
+    <td>The machine environment variables that record the installed Solution Builder Extension (<code>SBEInstalledContent</code> and <code>SBEInstalledMetadata</code>), together with the SBE version read from <code>oemMetadata.xml</code>, must be internally consistent: either a complete installed SBE (both set and a version resolves), or no SBE (the version is <code>1.0</code>).</td>
   </tr>
   <tr>
     <th style="text-align:left;">Applicable Scenarios</th>
@@ -59,17 +59,15 @@ platform records where it lives on the node in two **machine environment variabl
 During **pre-update** validation, the SBE health check reads those two variables and the
 derived version, and reports the installed-SBE state as one of three outcomes:
 
-- **Installed (SUCCESS).** Both variables are set: that pairing is the installed signal. The
-  node has a complete installed SBE. The SBE version shown in the detail is read from
-  `oemMetadata.xml` under the metadata path and is informational; it defaults to `1.0` when
-  that file is absent, so a missing version does not by itself change this outcome. The detail
-  reads *"Detected SBE `<version>` is installed."*
-- **No SBE (SUCCESS).** Both variables are unset (or no version resolves). There is no
-  installed SBE, which is a valid state; SBE health checks are simply skipped. The detail
-  reads *"No SBE installed."*
-- **Inconsistent (WARNING).** The variables are in a mismatched combination that is neither
-  a complete install nor a clean "no SBE" (for example the content path is missing while
-  the metadata path still points at a real SBE version). The detail reads *"Inconsistent
+- **Installed (SUCCESS).** Both variables are set and a version resolves. The version is read
+  from `oemMetadata.xml` under the metadata path; it is `1.0` when that file is absent. The
+  detail reads *"Detected SBE `<version>` is installed."*
+- **No SBE (SUCCESS).** Otherwise, the version is `1.0`: neither variable is set, or the
+  metadata path has no `oemMetadata.xml` (or one that gives version `1.0`). A content path set
+  with no metadata path is also reported this way. There is no installed SBE, which is a valid
+  state; SBE health checks are simply skipped. The detail reads *"No SBE installed."*
+- **Inconsistent (WARNING).** Anything else: the metadata path gives a version other than `1.0`
+  while the content path is unset, or `oemMetadata.xml` exists but has no version. The detail reads *"Inconsistent
   SBE ENV vars!!"* and lists the content path, metadata path, and version it saw. The
   remediation is *"Update to latest available Solution Builder Extension to restore
   consistent SBE state."*
@@ -158,39 +156,56 @@ that re-stages the SBE and re-populates these variables consistently across the 
 
 A consistent installed-SBE state is one of:
 
-- **A complete installed SBE:** `SBEInstalledContent` and `SBEInstalledMetadata` are both set
-  (that pairing is what marks the SBE installed). Normally both paths exist and `oemMetadata.xml`
-  under the metadata path supplies the SBE version, though the version is informational and
-  defaults to `1.0` when that file is absent.
-- **No SBE at all:** `SBEInstalledContent` and `SBEInstalledMetadata` are both unset.
+- **A complete installed SBE:** `SBEInstalledContent` and `SBEInstalledMetadata` are both set,
+  and a version resolves. The version comes from `oemMetadata.xml` under the metadata path, and
+  is `1.0` when that file is absent.
+- **No SBE:** otherwise, the version is `1.0`. That covers both variables unset, and a metadata
+  path with no `oemMetadata.xml` (or one that gives version `1.0`).
 
-Anything else (one set and the other missing, or a metadata path with a real version but no
-content path) is inconsistent and raises the warning.
+The check warns in every other case: a metadata path whose `oemMetadata.xml` gives a version
+other than `1.0` while the content path is unset, or an `oemMetadata.xml` that has no version.
 
 ## Troubleshooting Steps
 
 ### 1. Read the warning detail and the two variables
 
-Run this read-only check on each node. It decides from the two machine variables themselves, by the rule in [Requirements](#requirements), so it works even when the node has no recent health check result. It prints one result line first, then the two values:
+Run this read-only check on each node. It decides by the same rule as the health check (see [Requirements](#requirements)), so it works even when the node has no recent health check result. It prints one result line first, then the two values and the version:
 
 ```powershell
 & {
     $content = [System.Environment]::GetEnvironmentVariable('SBEInstalledContent', 'Machine')
     $metadata = [System.Environment]::GetEnvironmentVariable('SBEInstalledMetadata', 'Machine')
-    $hasContent = -not [string]::IsNullOrWhiteSpace($content)
-    $hasMetadata = -not [string]::IsNullOrWhiteSpace($metadata)
-    if ($hasContent -and $hasMetadata) { "SBE_ENV_CONSISTENT: both variables are set on $env:COMPUTERNAME" }
-    elseif (-not $hasContent -and -not $hasMetadata) { "SBE_ENV_CONSISTENT: neither variable is set on $env:COMPUTERNAME (no SBE)" }
-    else { "SBE_ENV_INCONSISTENT: only one variable is set on $env:COMPUTERNAME" }
+    $version = '1.0'
+    if ($null -ne $metadata) {
+        try {
+            $oem = Join-Path -Path $metadata -ChildPath 'oemMetadata.xml' -ErrorAction Stop
+            if (Test-Path -Path $oem) {
+                [xml]$oemXml = Get-Content -Path $oem -ErrorAction Stop
+                $version = $oemXml.UpdatePackageManifest.UpdateInfo.Version
+            }
+        } catch {
+            'SBE_ENV_CHECK_FAILED: cannot read oemMetadata.xml under ' + $metadata + ': ' + $_.Exception.Message
+            return
+        }
+    }
+    if ($null -ne $content -and $null -ne $metadata -and $null -ne $version) {
+        "SBE_ENV_CONSISTENT: SBE $version is installed on $env:COMPUTERNAME"
+    } elseif ($version -eq '1.0') {
+        "SBE_ENV_CONSISTENT: no SBE is installed on $env:COMPUTERNAME"
+    } else {
+        "SBE_ENV_INCONSISTENT: the variables and the SBE version disagree on $env:COMPUTERNAME"
+    }
     "SBEInstalledContent: $content"
     "SBEInstalledMetadata: $metadata"
+    "SBE version: $version"
 }
 ```
 
 | The check prints | What it means | What to do |
 | --- | --- | --- |
-| `SBE_ENV_INCONSISTENT` | One variable is set and the other is not. This node has the problem in this article. | Read the warning detail below, then go to [2. Reconcile the installed SBE by re-running the update](#2-reconcile-the-installed-sbe-by-re-running-the-update). |
-| `SBE_ENV_CONSISTENT` | Both variables are set, or neither is. | If the warning still shows, read its detail below: it can also report a metadata path with a real version but no content path. Otherwise this node does not have the problem. |
+| `SBE_ENV_INCONSISTENT` | The variables and the version are in the state the check warns about. This node has the problem in this article. | Read the warning detail below, then go to [2. Reconcile the installed SBE by re-running the update](#2-reconcile-the-installed-sbe-by-re-running-the-update). |
+| `SBE_ENV_CONSISTENT` | A complete installed SBE, or no SBE. | This node does not have the problem. |
+| `SBE_ENV_CHECK_FAILED` | The check cannot read `oemMetadata.xml` under the metadata path. The Environment Checker fails on the same file. | Contact Microsoft Support with the message the check printed. |
 
 Then run the Event ID 17205 query above (or open the `HealthCheckResult.*.json`) and read the
 `Detail`, then read the two environment variables directly (the second snippet above).
@@ -358,8 +373,7 @@ Re-read the Event ID 17205 result (step 1). A reconciled node reports `Test-Inst
 with an `AdditionalData.Detail` of either *"Detected SBE `<version>` is installed."* (both variables
 now set) or *"No SBE installed."* (both now cleared), and no longer the *"Inconsistent SBE ENV vars"*
 detail (the numeric `Severity` returns to its non-warning value). The check in step 1 prints
-`SBE_ENV_CONSISTENT` on every node: the two variables are **both set** or **both empty**, never one
-without the other.
+`SBE_ENV_CONSISTENT` on every node.
 If you re-ran the check with `-SystemHealth` (step 3), confirm the overall result with
 `Get-SolutionUpdateEnvironment | Format-List HealthState, HealthCheckDate` and check that
 `HealthState` is `Success` (not `Failure`). In the portal, the SBE health warning clears on the
