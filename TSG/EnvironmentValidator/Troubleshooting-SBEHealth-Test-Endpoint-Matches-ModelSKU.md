@@ -259,8 +259,12 @@ nothing:
     # Newest first
     $results = @($events | ForEach-Object { $_.Message | ConvertFrom-Json } | Where-Object { "$($_.Name)" -like '*SBEHealth*' })
     $modelSku = @($results | Where-Object { "$($_.Name)" -like '*Test-Endpoint-Matches-ModelSKU*' })
-    if ($modelSku.Count -gt 0) {
-        if ("$($modelSku[0].Status)" -in @('0', 'SUCCESS')) { Write-Output 'MODELSKU_SUCCESS' } else { Write-Output 'MODELSKU_STILL_FAILING' }
+    # The newest result for each node that was checked; every one must pass.
+    $latest = @($modelSku | Group-Object { "$($_.Name)|$($_.TargetName)|$($_.TargetResourceName)|$($_.TargetResourceID)" } |
+        ForEach-Object { $_.Group[0] })
+    $failing = @($latest | Where-Object { "$($_.Status)" -notin @('0', 'SUCCESS') })
+    if ($latest.Count -gt 0) {
+        if ($failing.Count -eq 0) { Write-Output "MODELSKU_SUCCESS: $($latest.Count) result(s)" } else { Write-Output "MODELSKU_STILL_FAILING: $($failing.Count) of $($latest.Count) result(s)" }
     } else {
         $endpoint = "$((Get-SolutionDiscoveryDiagnosticInfo -ErrorAction Stop).Configuration.ComponentUris['SBE'])"
         # The manifest connectivity check runs just before this one; require that it ran and passed.
@@ -272,15 +276,18 @@ nothing:
             Write-Output "MODELSKU_NO_RESULT_SINCE_RERUN: $since"
         }
     }
-    $modelSku | Select-Object -First 1 Name, @{n='Detail';e={$_.AdditionalData.Detail}} | Format-List | Out-String | Write-Output
+    foreach ($r in $latest) {
+        $status = switch ("$($r.Status)") { '0' { 'SUCCESS' } '1' { 'FAILURE' } '2' { 'ERROR' } default { "$($r.Status)" } }
+        Write-Output "  $($r.Name): $status. $($r.AdditionalData.Detail)"
+    }
 }
 ```
 
 | Result | What to do |
 |---|---|
-| `MODELSKU_SUCCESS` | Fixed. The manifest lists this server's model and SKU. Remove the folder with the block below. |
+| `MODELSKU_SUCCESS` | Fixed. The newest result for every node the re-run checked passed: the manifest lists each server's model and SKU. Remove the folder with the block below. |
 | `MODELSKU_SKIPPED_DEFAULT_ENDPOINT: <endpoint>` | Fixed. The endpoint is the default, so the check doesn't compare the model and SKU, and the SBE manifest connectivity check ran after the re-run and passed. Remove the folder with the block below. |
-| `MODELSKU_STILL_FAILING` | The re-run failed the check again. Compare the detail with step 1, and see **When to escalate**. |
+| `MODELSKU_STILL_FAILING` | The re-run failed the check again for at least one node. The lines after it show the newest result for each node. Compare each failing detail with that node's model and SKU from step 1, and see **When to escalate**. |
 | `SBE_RERUN_IN_PROGRESS` or `MODELSKU_NO_RESULT_SINCE_RERUN` | The health check hasn't finished or hasn't written results on this node yet, or (on the default endpoint) the SBE manifest connectivity check didn't pass; for that case see [Firewall blocks update discovery](../SolutionExtension/Firewall-blocks-update-discovery.md). Run the check again every 10 minutes, up to 6 times. The results are on the node that ran the health check, so also run it on the other nodes (step 4's file must be on that node too; if it isn't, the check prints `SBE_RERUN_START_MISSING`). If no node prints another result after the last time, contact Microsoft Support. |
 | `SBE_RERUN_START_MISSING` | Step 4's start time isn't recorded on this node. Run the step 4 record block, re-run the health check, then run this check again. |
 
