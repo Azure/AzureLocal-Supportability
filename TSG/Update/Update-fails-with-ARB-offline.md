@@ -1,5 +1,5 @@
 # Overview
-An Azure Local update can fail when the Arc resource bridge (ARB) VM is offline. The ARB VM runs as a cluster role whose name is a long hexadecimal string followed by `-control-plane-` and a number; while it is offline, the update can't upgrade the resource bridge and stops with one of the errors below. Use the errors to match the issue.
+An Azure Local update can fail when the Arc resource bridge (ARB) VM is offline. The ARB VM runs as a cluster role whose name is a long hexadecimal string followed by `-control-plan` and more characters, for example `<hex>-control-plane-0-<suffix>`, or `<hex>-control-plan<5 characters>-<suffix>` where the name is shortened; while it is offline, the update can't upgrade the resource bridge and stops with one of the errors below. Use the errors to match the issue.
 
 You can also use this article before you start an update, to find and fix an offline ARB VM ahead of time.
 
@@ -29,11 +29,11 @@ The ARB may go Offline for many reasons, including a known issue related to CAU 
 ---
 
 # Validation
-Check whether the ARB VM's cluster role is offline. Run this on any machine in the cluster; it changes nothing. It selects the resource bridge's role by its name, a long hexadecimal string followed by `-control-plane-` and a number, so it doesn't pick up the control-plane roles of AKS Arc clusters, whose names also contain `control-plane`.
+Check whether the ARB VM's cluster role is offline. Run this on any machine in the cluster; it changes nothing. It selects the resource bridge's role by its name, a long hexadecimal string followed by `-control-plan`, so it finds the role whether its name continues `-control-plane-0-` or is shortened to `-control-plan` and five more characters. It doesn't pick up the control-plane roles of AKS Arc clusters, whose names also contain `control-plane` but start with the AKS cluster's name.
 ```powershell
 & {
     try {
-        $roles = @(Get-ClusterGroup -ErrorAction Stop | Where-Object { $_.Name -match '^[0-9a-f]{40,50}-control-plane-\d+' })
+        $roles = @(Get-ClusterGroup -ErrorAction Stop | Where-Object { $_.Name -match '^[0-9a-f]{40,50}-control-plan' })
     }
     catch {
         Write-Output "ARB_ROLE_UNAVAILABLE: Get-ClusterGroup failed on $env:COMPUTERNAME. Error: $($_.Exception.Message)"
@@ -63,9 +63,9 @@ If the role isn't `Offline` and the update still fails, contact Microsoft suppor
 | --- | --- | --- |
 | PowerShell on an Azure Local node | shown | The check under **Validation**, run on any node, prints `ARB_ROLE_STATE` with the ARB VM's cluster role `Offline`. |
 | Azure portal | absent | Not characterized. |
-| Windows event logs | shown | Event Viewer > Applications and Services Logs > Microsoft > Windows > Health-Hci > Operational, Event ID 8710 from the provider `Microsoft-Windows-Health-Hci`: an `HciMetric.ClusterResource.State` record whose `Instance` is the ARB VM's configuration (its name is a long hexadecimal string followed by `-control-plane-` and a number) with `CounterValue` 3, which is `Offline`. The event is on the node that owns the role; if you aren't sure which node that is, check each one. |
-| Cluster logs using Get-ClusterLog | shown | The cluster log (`Get-ClusterLog`) records the ARB VM's virtual machine resource (its name is a long hexadecimal string followed by `-control-plane-` and a number) going `Offline`. `Get-ClusterLog` run on any node collects the cluster log of every node. |
-| Windows Failover Cluster Manager | shown | In **Roles**, the resource bridge's role (a long hexadecimal name followed by `-control-plane-` and a number) shows `Offline`. |
+| Windows event logs | shown | Event Viewer > Applications and Services Logs > Microsoft > Windows > Health-Hci > Operational, Event ID 8710 from the provider `Microsoft-Windows-Health-Hci`: an `HciMetric.ClusterResource.State` record whose `Instance` is the ARB VM's configuration (its name is a long hexadecimal string followed by `-control-plan`) with `CounterValue` 3, which is `Offline`. The event is on the node that owns the role; if you aren't sure which node that is, check each one. |
+| Cluster logs using Get-ClusterLog | shown | The cluster log (`Get-ClusterLog`) records the ARB VM's virtual machine resource (its name is a long hexadecimal string followed by `-control-plan`) going `Offline`. `Get-ClusterLog` run on any node collects the cluster log of every node. |
+| Windows Failover Cluster Manager | shown | In **Roles**, the resource bridge's role (a long hexadecimal name followed by `-control-plan`) shows `Offline`. |
 | Windows Admin Center (standalone host) | shown | In **Events**, connected to the node that owns the role (if you aren't sure which node that is, check each one), the System log shows Event ID 233 from `Microsoft-Windows-Hyper-V-VmSwitch` for the removal of the ARB VM's network adapter (its friendly name contains `control-plane`; on a cluster that also runs AKS Arc, AKS control-plane VMs match too, so compare it with the resource bridge's role name in Failover Cluster Manager). This comes from the data Windows Admin Center's own tool scripts return on a node, not from a view of the rendered page. |
 | Windows Admin Center in the Azure portal | absent | Not characterized. |
 | Component / tool log files (on disk) | absent | Not characterized. |
@@ -75,12 +75,12 @@ If the role isn't `Offline` and the update still fails, contact Microsoft suppor
 # Mitigation Steps 
 The mitigation starts the ARB VM's cluster role. Run it on any machine in the cluster.
 
-**Changes:** starts the one cluster role whose name matches the resource bridge pattern (a long hexadecimal string followed by `-control-plane-` and a number), which starts the ARB VM. If no role or more than one role matches, it starts nothing. It doesn't change other cluster roles or workload VMs.
+**Changes:** starts the one cluster role whose name matches the resource bridge pattern (a long hexadecimal string followed by `-control-plan`), which starts the ARB VM. If no role or more than one role matches, it starts nothing. It doesn't change other cluster roles or workload VMs.
 
 ```powershell
 & {
     try {
-        $roles = @(Get-ClusterGroup -ErrorAction Stop | Where-Object { $_.Name -match '^[0-9a-f]{40,50}-control-plane-\d+' })
+        $roles = @(Get-ClusterGroup -ErrorAction Stop | Where-Object { $_.Name -match '^[0-9a-f]{40,50}-control-plan' })
     }
     catch {
         Write-Output "ARB_ROLE_UNAVAILABLE: Get-ClusterGroup failed on $env:COMPUTERNAME. Error: $($_.Exception.Message)"
