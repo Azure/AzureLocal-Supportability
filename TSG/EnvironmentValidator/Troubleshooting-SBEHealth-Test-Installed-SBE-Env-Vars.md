@@ -171,7 +171,28 @@ content path) is inconsistent and raises the warning.
 
 ### 1. Read the warning detail and the two variables
 
-Run the Event ID 17205 query above (or open the `HealthCheckResult.*.json`) and read the
+Run this read-only check on each node. It decides from the two machine variables themselves, by the rule in [Requirements](#requirements), so it works even when the node has no recent health check result. It prints one result line first, then the two values:
+
+```powershell
+& {
+    $content = [System.Environment]::GetEnvironmentVariable('SBEInstalledContent', 'Machine')
+    $metadata = [System.Environment]::GetEnvironmentVariable('SBEInstalledMetadata', 'Machine')
+    $hasContent = -not [string]::IsNullOrWhiteSpace($content)
+    $hasMetadata = -not [string]::IsNullOrWhiteSpace($metadata)
+    if ($hasContent -and $hasMetadata) { "SBE_ENV_CONSISTENT: both variables are set on $env:COMPUTERNAME" }
+    elseif (-not $hasContent -and -not $hasMetadata) { "SBE_ENV_CONSISTENT: neither variable is set on $env:COMPUTERNAME (no SBE)" }
+    else { "SBE_ENV_INCONSISTENT: only one variable is set on $env:COMPUTERNAME" }
+    "SBEInstalledContent: $content"
+    "SBEInstalledMetadata: $metadata"
+}
+```
+
+| The check prints | What it means | What to do |
+| --- | --- | --- |
+| `SBE_ENV_INCONSISTENT` | One variable is set and the other is not. This node has the problem in this article. | Read the warning detail below, then go to [2. Reconcile the installed SBE by re-running the update](#2-reconcile-the-installed-sbe-by-re-running-the-update). |
+| `SBE_ENV_CONSISTENT` | Both variables are set, or neither is. | If the warning still shows, read its detail below: it can also report a metadata path with a real version but no content path. Otherwise this node does not have the problem. |
+
+Then run the Event ID 17205 query above (or open the `HealthCheckResult.*.json`) and read the
 `Detail`, then read the two environment variables directly (the second snippet above).
 Confirm the mismatch and note which side is stale: for example `SBEInstalledContent` empty
 while `SBEInstalledMetadata` still points at a metadata directory that has a real
@@ -336,8 +357,9 @@ guidance under **Related** for more on the readiness / precheck step.
 Re-read the Event ID 17205 result (step 1). A reconciled node reports `Test-Installed-SBE-Env-Vars`
 with an `AdditionalData.Detail` of either *"Detected SBE `<version>` is installed."* (both variables
 now set) or *"No SBE installed."* (both now cleared), and no longer the *"Inconsistent SBE ENV vars"*
-detail (the numeric `Severity` returns to its non-warning value). Re-reading the two environment
-variables shows them **both set** or **both empty**, never one without the other.
+detail (the numeric `Severity` returns to its non-warning value). The check in step 1 prints
+`SBE_ENV_CONSISTENT` on every node: the two variables are **both set** or **both empty**, never one
+without the other.
 If you re-ran the check with `-SystemHealth` (step 3), confirm the overall result with
 `Get-SolutionUpdateEnvironment | Format-List HealthState, HealthCheckDate` and check that
 `HealthState` is `Success` (not `Failure`). In the portal, the SBE health warning clears on the
