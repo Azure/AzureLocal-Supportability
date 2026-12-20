@@ -166,24 +166,45 @@ If you've resolved the underlying issue, you can retry the intent provisioning:
 
    ```powershell
    & {
-       $status = @(Get-NetIntentStatus -ErrorAction Stop)
-       $notReady = @($status | Where-Object { "$($_.ConfigurationStatus)" -ne 'Success' -or "$($_.ProvisioningStatus)" -ne 'Completed' })
-       if ($status.Count -eq 0) {
-           Write-Output 'INTENT_STATUS_NOT_FOUND'
-       } elseif ($notReady.Count -eq 0) {
-           Write-Output 'INTENTS_SUCCESS'
+       try {
+           $intentNames = @(Get-NetIntent -ErrorAction Stop | ForEach-Object { "$($_.IntentName)" })
+           $machines = @(Get-ClusterNode -ErrorAction Stop | ForEach-Object { "$($_.Name)" })
+           $status = @(Get-NetIntentStatus -ErrorAction Stop)
+       } catch {
+           Write-Output "INTENT_STATUS_NOT_FOUND: $($_.Exception.Message)"
+           return
+       }
+       if ($intentNames.Count -eq 0 -or $machines.Count -eq 0) {
+           Write-Output ('INTENT_STATUS_NOT_FOUND: found {0} intent(s) and {1} cluster machine(s)' -f $intentNames.Count, $machines.Count)
+           return
+       }
+       # Every intent must report Success and Completed on every cluster machine; a missing row isn't ready.
+       $problems = @()
+       foreach ($machine in $machines) {
+           foreach ($intentName in $intentNames) {
+               $rows = @($status | Where-Object { "$($_.Host)" -eq $machine -and "$($_.IntentName)" -eq $intentName })
+               $bad = @($rows | Where-Object { "$($_.ConfigurationStatus)" -ne 'Success' -or "$($_.ProvisioningStatus)" -ne 'Completed' })
+               if ($rows.Count -eq 0) {
+                   $problems += "  Intent $intentName on ${machine}: no status reported"
+               } elseif ($bad.Count -gt 0) {
+                   $problems += "  Intent $intentName on ${machine}: ConfigurationStatus $($bad[0].ConfigurationStatus), ProvisioningStatus $($bad[0].ProvisioningStatus)"
+               }
+           }
+       }
+       if ($problems.Count -eq 0) {
+           Write-Output ('INTENTS_SUCCESS: {0} intent(s) on {1} cluster machine(s)' -f $intentNames.Count, $machines.Count)
        } else {
            Write-Output 'INTENTS_NOT_SUCCESS'
+           $problems | ForEach-Object { Write-Output $_ }
        }
-       $status | Format-Table IntentName, Host, ConfigurationStatus, ProvisioningStatus -AutoSize | Out-String | Write-Output
    }
    ```
 
    | Result | What to do |
    |---|---|
-   | `INTENTS_SUCCESS` | Every intent on every node is `Success` and `Completed`. Re-run the Environment Validator. |
-   | `INTENTS_NOT_SUCCESS` | Run the check again once a minute, up to 5 more times. If it still prints `INTENTS_NOT_SUCCESS` after the last time, go back to [Step 1](#step-1-check-intent-status-details) for the intent and node in the table. If you already did and the intent still doesn't reach `Success`, contact Microsoft Support with the output. |
-   | `INTENT_STATUS_NOT_FOUND` | No intent status was returned. Run `Get-NetIntent` to check that the intents exist, and contact Microsoft Support with both outputs. |
+   | `INTENTS_SUCCESS` | Every intent reports `Success` and `Completed` on every cluster machine. Re-run the Environment Validator. |
+   | `INTENTS_NOT_SUCCESS` | Run the check again once a minute, up to 5 more times. If it still prints `INTENTS_NOT_SUCCESS` after the last time, go back to [Step 1](#step-1-check-intent-status-details) for each intent and machine it lists. If you already did and the intent still doesn't reach `Success`, contact Microsoft Support with the output. |
+   | `INTENT_STATUS_NOT_FOUND` | The intents, cluster machines, or intent status couldn't be read, or none were found, so nothing is proven. Run `Get-NetIntent` and `Get-NetIntentStatus`, and contact Microsoft Support with the outputs. |
 
 ---
 
