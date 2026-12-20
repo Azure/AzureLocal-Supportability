@@ -185,13 +185,15 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
                continue
            }
            foreach ($nic in $nics) {
-               # On a converged intent the storage IP is on vSMB(<intent>#<adapter>); otherwise on the adapter itself.
-               $alias = "vSMB($($intent.IntentName)#$nic)"
+               # A converged intent (storage with management or compute) carries the storage IP on vSMB(<intent>#<adapter>);
+               # a storage-only intent carries it on the adapter itself. The required adapter must exist.
+               if ($intent.IsManagementIntentSet -or $intent.IsComputeIntentSet) {
+                   $alias = "vSMB($($intent.IntentName)#$nic)"
+               } else {
+                   $alias = $nic
+               }
                try {
-                   if (-not (Get-NetAdapter -Name $alias -ErrorAction SilentlyContinue)) {
-                       $alias = $nic
-                       $null = Get-NetAdapter -Name $alias -ErrorAction Stop
-                   }
+                   $null = Get-NetAdapter -Name $alias -ErrorAction Stop
                    $ips = @(Get-NetIPAddress -InterfaceAlias $alias -AddressFamily IPv4 -ErrorAction Stop |
                        Where-Object { $_.IPAddress -notlike '169.254.*' })
                } catch {
@@ -203,13 +205,14 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
                        continue
                    }
                }
-               if ($ips.Count -eq 0) { $noIp = $true }
+               # At least one address must be usable (Preferred); all of them count for the subnet check.
+               if (@($ips | Where-Object { "$($_.AddressState)" -eq 'Preferred' }).Count -eq 0) { $noIp = $true }
                $subnets = @($ips | ForEach-Object {
                    $bits = -join (([Net.IPAddress]::Parse($_.IPAddress)).GetAddressBytes() | ForEach-Object { [Convert]::ToString($_, 2).PadLeft(8, '0') })
                    "$($bits.Substring(0, $_.PrefixLength))/$($_.PrefixLength)"
                } | Sort-Object -Unique)
                if ($subnets.Count -gt 1) { $mismatch = $true }
-               $lines += "  ${alias}: $(@($ips | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" }) -join ', ')"
+               $lines += "  ${alias}: $(@($ips | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength) ($($_.AddressState))" }) -join ', ')"
            }
        }
        if ($failed) { Write-Output 'STORAGE_ADAPTER_CHECK_FAILED' }
@@ -223,10 +226,10 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
 
    | Result | What it means |
    |---|---|
-   | `STORAGE_ADAPTER_SUBNET_OK` | Every storage adapter of the storage intent has at least one IPv4 address that isn't `169.254.x.x`, and each adapter's addresses are all in one subnet. |
+   | `STORAGE_ADAPTER_SUBNET_OK` | Every storage adapter of the storage intent exists, has at least one `Preferred` IPv4 address that isn't `169.254.x.x`, and has all its addresses in one subnet. |
    | `STORAGE_SUBNET_MISMATCH_REMAINS` | At least one storage adapter has addresses in more than one subnet. |
-   | `STORAGE_ADAPTER_NO_VALID_IP` | At least one storage adapter has no IPv4 address other than `169.254.x.x`. See [If you are using AutoIP for your storage adapters](#if-you-are-using-autoip-for-your-storage-adapters) for that case. |
-   | `STORAGE_ADAPTER_CHECK_FAILED` | An adapter couldn't be read, or the intent lists no adapters, so nothing is proven. The lines after it say which. |
+   | `STORAGE_ADAPTER_NO_VALID_IP` | At least one storage adapter has no `Preferred` IPv4 address other than `169.254.x.x`; the lines show each address and its state. `Duplicate` means another device on the network uses the address, so change one of them. `Tentative` means Windows is still checking the address; run the check again in a minute. With no address or only `169.254.x.x`, see [If you are using AutoIP for your storage adapters](#if-you-are-using-autoip-for-your-storage-adapters). |
+   | `STORAGE_ADAPTER_CHECK_FAILED` | A required storage adapter is missing or couldn't be read (on a converged intent, the `vSMB(<intent name>#<adapter name>)` adapter), or the intent lists no adapters, so nothing is proven. The lines after it say which. |
    | `NO_STORAGE_INTENT` | No network intent on this node carries storage. Check the intents with `Get-NetIntent`. |
 
 3. Verify the storage adapter IP configuration on __all nodes of the cluster__:
