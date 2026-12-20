@@ -200,13 +200,19 @@ run. Run this right before you start the re-run, whether you start it here or fr
 
 ```powershell
 & {
+    $ErrorActionPreference = 'Stop'
     $folder = Join-Path $env:ProgramData 'AzureLocal-SBEModelSKUCheck'
+    $file = Join-Path $folder 'rerun-start.txt'
     New-Item -ItemType Directory -Path $folder -Force | Out-Null
     $start = (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
-    Set-Content -LiteralPath (Join-Path $folder 'rerun-start.txt') -Value $start -Encoding ASCII
+    Set-Content -LiteralPath $file -Value $start -Encoding ASCII
+    # Read it back, so an old time that couldn't be replaced is never taken for this run's start.
+    if ((Get-Content -LiteralPath $file -Raw).Trim() -ne $start) { throw "The start time wasn't saved to $file." }
     Write-Output "SBE_RERUN_START_RECORDED: $start"
 }
 ```
+
+It prints `SBE_RERUN_START_RECORDED` only after the time is saved. If it prints an error instead, don't start the re-run: fix the error (for example, run PowerShell as an administrator) and run the block again.
 
 Then start the re-run. In the Azure portal, open the cluster's **Updates** page and run update readiness again;
 or on a node, an administrator can trigger a fresh system health check with
