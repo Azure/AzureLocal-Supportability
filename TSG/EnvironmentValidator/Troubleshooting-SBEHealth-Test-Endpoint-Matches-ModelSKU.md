@@ -192,7 +192,23 @@ Do not edit the check. Resolve the model/SKU mismatch one of two ways:
 ### 4. Re-run the pre-update check
 
 Re-run the same pre-update / system health check that surfaced this warning so it re-evaluates the
-manifest. In the Azure portal, open the cluster's **Updates** page and run update readiness again;
+manifest. First, on the node, record when you start the re-run, so step 5 reads only the results of this
+run. Run this right before you start the re-run, whether you start it here or from the portal.
+
+**Changes:** creates the folder `AzureLocal-SBEModelSKUCheck` under `$env:ProgramData` with one file,
+`rerun-start.txt`, that holds the current time. Nothing else changes. Step 5 says when to remove it.
+
+```powershell
+& {
+    $folder = Join-Path $env:ProgramData 'AzureLocal-SBEModelSKUCheck'
+    New-Item -ItemType Directory -Path $folder -Force | Out-Null
+    $start = (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+    Set-Content -LiteralPath (Join-Path $folder 'rerun-start.txt') -Value $start -Encoding ASCII
+    Write-Output "SBE_RERUN_START_RECORDED: $start"
+}
+```
+
+Then start the re-run. In the Azure portal, open the cluster's **Updates** page and run update readiness again;
 or on a node, an administrator can trigger a fresh system health check with
 `Invoke-SolutionUpdatePrecheck -SystemHealth`:
 
@@ -209,13 +225,66 @@ The `-SystemHealth` switch is what actually re-runs the health checks (a bare
 
 ### 5. Verify the fix
 
-Re-read the Event ID 17205 result (see **Where this failure appears**). A fixed check reports
-`Test-Endpoint-Matches-ModelSKU` with `AdditionalData.Status = SUCCESS` and an `AdditionalData.Detail`
-that the manifest *"has matching entries for the server model ... and SKU ..."* (or a benign skip, if
-you reset to the default endpoint). If you re-ran with `-SystemHealth`, confirm the overall result with
-`Get-SolutionUpdateEnvironment | Format-List HealthState, HealthCheckDate` and check that
-`HealthState` is `Success` (not `Failure`). In the portal, the SBE health check clears on the next
-validation pass.
+The health check takes a while to finish. Wait until it finishes, then run this check on the node where
+you ran step 4. It reads only the results written since the time step 4 recorded, so the failure from
+before the fix doesn't count. When the endpoint is the default, the check doesn't compare the model and
+SKU and may write no result at all, so in that case the block reads the endpoint again. It changes
+nothing:
+
+```powershell
+& {
+    $file = Join-Path $env:ProgramData 'AzureLocal-SBEModelSKUCheck\rerun-start.txt'
+    if (-not (Test-Path -LiteralPath $file)) {
+        Write-Output 'SBE_RERUN_START_MISSING'
+        return
+    }
+    $start = [datetime]::Parse((Get-Content -LiteralPath $file -Raw).Trim(), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+    $since = $start.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture)
+    if ("$((Get-SolutionUpdateEnvironment -ErrorAction Stop).HealthState)" -eq 'InProgress') {
+        Write-Output 'SBE_RERUN_IN_PROGRESS'
+        return
+    }
+    try {
+        $events = @(Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath "*[System[(EventID=17205) and TimeCreated[@SystemTime>='$since']]]" -ErrorAction Stop)
+    } catch {
+        if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw }
+        $events = @()
+    }
+    # Newest first
+    $results = @($events | ForEach-Object { $_.Message | ConvertFrom-Json } | Where-Object { "$($_.Name)" -like '*SBEHealth*' })
+    $modelSku = @($results | Where-Object { "$($_.Name)" -like '*Test-Endpoint-Matches-ModelSKU*' })
+    if ($modelSku.Count -gt 0) {
+        if ("$($modelSku[0].Status)" -in @('0', 'SUCCESS')) { Write-Output 'MODELSKU_SUCCESS' } else { Write-Output 'MODELSKU_STILL_FAILING' }
+    } else {
+        $endpoint = "$((Get-SolutionDiscoveryDiagnosticInfo -ErrorAction Stop).Configuration.ComponentUris['SBE'])"
+        if ($results.Count -gt 0 -and $endpoint -like 'https://aka.ms/AzureStackSBEUpdate/*') {
+            Write-Output "MODELSKU_SKIPPED_DEFAULT_ENDPOINT: $endpoint"
+        } else {
+            Write-Output "MODELSKU_NO_RESULT_SINCE_RERUN: $since"
+        }
+    }
+    $modelSku | Select-Object -First 1 Name, @{n='Detail';e={$_.AdditionalData.Detail}} | Format-List | Out-String | Write-Output
+}
+```
+
+| Result | What to do |
+|---|---|
+| `MODELSKU_SUCCESS` | Fixed. The manifest lists this server's model and SKU. Remove the folder with the block below. |
+| `MODELSKU_SKIPPED_DEFAULT_ENDPOINT: <endpoint>` | Fixed. The endpoint is the default, so the check doesn't compare the model and SKU, and the other SBE health checks ran. Remove the folder with the block below. |
+| `MODELSKU_STILL_FAILING` | The re-run failed the check again. Compare the detail with step 1, and see **When to escalate**. |
+| `SBE_RERUN_IN_PROGRESS` or `MODELSKU_NO_RESULT_SINCE_RERUN` | The health check hasn't finished or hasn't written results on this node yet. Run the check again every 10 minutes, up to 6 times. The results are on the node that ran the health check, so also run it on the other nodes (step 4's file must be on that node too; if it isn't, the check prints `SBE_RERUN_START_MISSING`). If no node prints another result after the last time, contact Microsoft Support. |
+| `SBE_RERUN_START_MISSING` | Step 4's start time isn't recorded on this node. Run the step 4 record block, re-run the health check, then run this check again. |
+
+If you re-ran with `-SystemHealth`, also confirm the overall result with `Get-SolutionUpdateEnvironment |
+Format-List HealthState, HealthCheckDate` and check that `HealthState` is `Success` (not `Failure`). In
+the portal, the SBE health check clears on the next validation pass.
+
+**Changes:** removes the `AzureLocal-SBEModelSKUCheck` folder that step 4 created under
+`$env:ProgramData`. Nothing else changes.
+
+```powershell
+Remove-Item -LiteralPath (Join-Path $env:ProgramData 'AzureLocal-SBEModelSKUCheck') -Recurse -Force
+```
 
 ## When to escalate
 
