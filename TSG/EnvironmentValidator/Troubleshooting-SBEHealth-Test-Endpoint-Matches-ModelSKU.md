@@ -257,7 +257,10 @@ nothing:
         if ("$($modelSku[0].Status)" -in @('0', 'SUCCESS')) { Write-Output 'MODELSKU_SUCCESS' } else { Write-Output 'MODELSKU_STILL_FAILING' }
     } else {
         $endpoint = "$((Get-SolutionDiscoveryDiagnosticInfo -ErrorAction Stop).Configuration.ComponentUris['SBE'])"
-        if ($results.Count -gt 0 -and $endpoint -like 'https://aka.ms/AzureStackSBEUpdate/*') {
+        # The manifest connectivity check runs just before this one; require that it ran and passed.
+        $connectivity = @($results | Where-Object { "$($_.Name)" -like '*Test-Endpoint-Connectivity*' })
+        if ($connectivity.Count -gt 0 -and "$($connectivity[0].Status)" -in @('0', 'SUCCESS') -and
+            $endpoint -like 'https://aka.ms/AzureStackSBEUpdate/*') {
             Write-Output "MODELSKU_SKIPPED_DEFAULT_ENDPOINT: $endpoint"
         } else {
             Write-Output "MODELSKU_NO_RESULT_SINCE_RERUN: $since"
@@ -270,9 +273,9 @@ nothing:
 | Result | What to do |
 |---|---|
 | `MODELSKU_SUCCESS` | Fixed. The manifest lists this server's model and SKU. Remove the folder with the block below. |
-| `MODELSKU_SKIPPED_DEFAULT_ENDPOINT: <endpoint>` | Fixed. The endpoint is the default, so the check doesn't compare the model and SKU, and the other SBE health checks ran. Remove the folder with the block below. |
+| `MODELSKU_SKIPPED_DEFAULT_ENDPOINT: <endpoint>` | Fixed. The endpoint is the default, so the check doesn't compare the model and SKU, and the SBE manifest connectivity check ran after the re-run and passed. Remove the folder with the block below. |
 | `MODELSKU_STILL_FAILING` | The re-run failed the check again. Compare the detail with step 1, and see **When to escalate**. |
-| `SBE_RERUN_IN_PROGRESS` or `MODELSKU_NO_RESULT_SINCE_RERUN` | The health check hasn't finished or hasn't written results on this node yet. Run the check again every 10 minutes, up to 6 times. The results are on the node that ran the health check, so also run it on the other nodes (step 4's file must be on that node too; if it isn't, the check prints `SBE_RERUN_START_MISSING`). If no node prints another result after the last time, contact Microsoft Support. |
+| `SBE_RERUN_IN_PROGRESS` or `MODELSKU_NO_RESULT_SINCE_RERUN` | The health check hasn't finished or hasn't written results on this node yet, or (on the default endpoint) the SBE manifest connectivity check didn't pass; for that case see [Firewall blocks update discovery](../SolutionExtension/Firewall-blocks-update-discovery.md). Run the check again every 10 minutes, up to 6 times. The results are on the node that ran the health check, so also run it on the other nodes (step 4's file must be on that node too; if it isn't, the check prints `SBE_RERUN_START_MISSING`). If no node prints another result after the last time, contact Microsoft Support. |
 | `SBE_RERUN_START_MISSING` | Step 4's start time isn't recorded on this node. Run the step 4 record block, re-run the health check, then run this check again. |
 
 If you re-ran with `-SystemHealth`, also confirm the overall result with `Get-SolutionUpdateEnvironment |
