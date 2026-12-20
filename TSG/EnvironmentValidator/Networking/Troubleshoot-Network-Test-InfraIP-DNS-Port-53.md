@@ -138,20 +138,51 @@ Write-Host "`nChecking if gateway $infraGateway can reach DNS server $dnsServer"
 
 ##### 4. Check Firewall Rules
 
-Verify DNS traffic is allowed:
+DNS traffic from the node can be blocked by a firewall rule on the node itself, or by a firewall on the network between the node and the DNS server. Windows Firewall allows outbound traffic unless a rule blocks it, so on the node look for an outbound rule that blocks TCP or UDP port 53. This check changes nothing:
 
 ```powershell
-# Check Windows Firewall rules for DNS
-Get-NetFirewallRule -DisplayName "*DNS*" | Where-Object { $_.Enabled -eq $true } |
-    Select-Object DisplayName, Direction, Action, Enabled |
-    Format-Table -AutoSize
-
-# Check if DNS Client service is running
-Get-Service Dnscache | Select-Object Name, Status, StartType
-
-# Enable DNS client firewall rule if needed
-Enable-NetFirewallRule -DisplayGroup "Network Discovery"
+& {
+    # Enabled outbound Block rules (local and Group Policy) whose remote port covers 53
+    try {
+        $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Direction Outbound -Action Block -Enabled True -ErrorAction Stop)
+    } catch {
+        if ("$($_.CategoryInfo.Category)" -ne 'ObjectNotFound') {
+            Write-Output "FIREWALL_READ_FAILED: $($_.Exception.Message)"
+            return
+        }
+        $rules = @()
+    }
+    $blocking = @($rules | Where-Object {
+        $pf = $_ | Get-NetFirewallPortFilter
+        $covers53 = @(@($pf.RemotePort) | Where-Object {
+            "$_" -eq 'Any' -or "$_" -eq '53' -or
+            ("$_" -match '^(\d+)-(\d+)$' -and [int]$Matches[1] -le 53 -and [int]$Matches[2] -ge 53) })
+        "$($pf.Protocol)" -in @('TCP', 'UDP', 'Any') -and $covers53.Count -gt 0
+    })
+    if ($blocking.Count -eq 0) {
+        Write-Output 'NO_LOCAL_DNS_BLOCK_RULE'
+    } else {
+        Write-Output 'LOCAL_DNS_BLOCK_RULE_FOUND'
+        $blocking | Format-Table Name, DisplayName, Profile, PolicyStoreSourceType -AutoSize | Out-String | Write-Output
+    }
+}
 ```
+
+Also check that the DNS Client service is running:
+
+```powershell
+Get-Service Dnscache | Select-Object Name, Status, StartType
+```
+
+| Result | What it means |
+|---|---|
+| `LOCAL_DNS_BLOCK_RULE_FOUND` | A rule on this node blocks outbound DNS. The check lists it after the result line; its `PolicyStoreSourceType` shows whether it comes from Group Policy. |
+| `NO_LOCAL_DNS_BLOCK_RULE` | No rule on this node blocks outbound DNS. If step 5 still fails, the block is on the network path. If step 1 shows a wrong DNS server address, fix the address instead; see [DNS client server address readiness](./Troubleshoot-Network-Test-InfraIP-DNS-Client-Readiness.md). |
+| `FIREWALL_READ_FAILED: <error>` | The firewall rules couldn't be read. Run the check again in an administrator session. If it fails again, contact Microsoft Support with the error. |
+
+**Changes:** disabling a rule changes only that rule on this node; other rules and other nodes are not changed, and `Enable-NetFirewallRule` with the same name undoes it. A change on a network firewall changes only the rules on that firewall.
+
+**Operator action.** If the check printed `LOCAL_DNS_BLOCK_RULE_FOUND`, the owner of this node's firewall policy decides whether the listed rule can go, because it may have been added on purpose. For a rule whose `PolicyStoreSourceType` isn't `GroupPolicy`, they disable it on this node with `Disable-NetFirewallRule -Name` and the rule's `Name`; a Group Policy rule is removed in that Group Policy for Azure Local machines. If the check printed `NO_LOCAL_DNS_BLOCK_RULE` and step 5 still fails, the network team allows TCP and UDP port 53 from the infrastructure IP subnet and the management IPs to the DNS servers on each network firewall on the path (step 6 shows the path). Done when step 5 shows the port open and DNS resolution working for every DNS server.
 
 ##### 5. Verify DNS Servers Are Operational
 
