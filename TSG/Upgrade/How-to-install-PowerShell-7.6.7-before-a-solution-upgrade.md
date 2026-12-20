@@ -52,11 +52,91 @@ Run this on each node. It starts a new PowerShell 7 process rather than reportin
     -Command '$PSVersionTable.PSVersion.ToString()'
 ```
 
-If the output is **`7.6.7` or higher**, installation is not required on that node. If PowerShell 7 is missing ("The term 'C:\Program Files\PowerShell\7\pwsh.exe' is not recognized") or an older version is installed, continue to the next section. Stop and contact Microsoft support for other unexpected errors instead of treating them as evidence that installation is needed.
+If the output is **`7.6.7` or higher**, installation is not required on that node. If an older version is installed, continue to the next section. If PowerShell 7 is missing ("The term 'C:\Program Files\PowerShell\7\pwsh.exe' is not recognized"), first check whether a PowerShell 7 is still registered on the node, as described in [Check for a registered PowerShell 7](#check-for-a-registered-powershell-7). Stop and contact Microsoft support for other unexpected errors instead of treating them as evidence that installation is needed.
+
+### Check for a registered PowerShell 7
+
+Use this check when step 1 reports that `pwsh.exe` is missing. The 7.6.7 installer refuses to run when a newer PowerShell 7 is still registered on the node, even if its `pwsh.exe` is missing, and stops with **A newer version of PowerShell is already installed**. This check prints which case applies. It changes nothing:
+
+```powershell
+& {
+    $keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    $products = @(Get-ItemProperty -Path $keys -ErrorAction SilentlyContinue |
+        Where-Object { "$($_.DisplayName)" -like 'PowerShell 7*-x64' -and "$($_.DisplayName)" -notlike '*preview*' -and $_.DisplayVersion })
+    if ($products.Count -eq 0) {
+        'PWSH7_NOT_REGISTERED'
+        return
+    }
+    foreach ($p in $products) {
+        $v = [version]"$($p.DisplayVersion)"
+        $version = '{0}.{1}.{2}' -f $v.Major, $v.Minor, $v.Build
+        if ([version]$version -ge [version]'7.6.7') {
+            "PWSH7_767_OR_NEWER_REGISTERED: $version"
+        } else {
+            "PWSH7_OLDER_REGISTERED: $version"
+        }
+    }
+}
+```
+
+| It prints | What it means | What to do |
+|---|---|---|
+| `PWSH7_NOT_REGISTERED` | No PowerShell 7 is registered. | Continue to [2. Install PowerShell 7.6.7](#2-install-powershell-767). |
+| `PWSH7_OLDER_REGISTERED: <version>` | A version older than 7.6.7 is registered. | Continue to [2. Install PowerShell 7.6.7](#2-install-powershell-767). |
+| `PWSH7_767_OR_NEWER_REGISTERED: <version>` | Version 7.6.7 or a newer version is registered, but its files are missing. | Go to [Repair a registered PowerShell 7](#repair-a-registered-powershell-7). Don't run the 7.6.7 installer: it refuses a newer registered version as a downgrade. |
+
+If it prints more than one line, stop and contact Microsoft support with the output.
+
+### Repair a registered PowerShell 7
+
+Run this only on a node where the check above printed `PWSH7_767_OR_NEWER_REGISTERED`, the upgrade has not started, and the maintenance window is approved. The block finds the registered version itself, downloads the official MSI for that same version, checks its Microsoft signature, and reinstalls the files of the registered product. Run the whole block at once.
+
+**Changes:** reinstalls the files of the PowerShell 7 version that is already registered in `C:\Program Files\PowerShell\7`. The version doesn't change. **Plan for:** the same maintenance window as the installation; the installer can end PowerShell 7 sessions and interrupt automation.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
+
+    $keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    $newer = @(Get-ItemProperty -Path $keys -ErrorAction SilentlyContinue |
+        Where-Object { "$($_.DisplayName)" -like 'PowerShell 7*-x64' -and "$($_.DisplayName)" -notlike '*preview*' -and $_.DisplayVersion } |
+        ForEach-Object { $v = [version]"$($_.DisplayVersion)"; '{0}.{1}.{2}' -f $v.Major, $v.Minor, $v.Build } |
+        Where-Object { [version]$_ -ge [version]'7.6.7' })
+    if ($newer.Count -ne 1) {
+        throw "Expected exactly one registered PowerShell 7 at version 7.6.7 or later; found $($newer.Count). Run the check above again."
+    }
+    $version = $newer[0]
+
+    $msi = Join-Path $env:TEMP "PowerShell-$version-win-x64.msi"
+    $log = Join-Path $env:TEMP "PowerShell-$version-repair.log"
+
+    Invoke-WebRequest -UseBasicParsing `
+        -Uri "https://github.com/PowerShell/PowerShell/releases/download/v$version/PowerShell-$version-win-x64.msi" `
+        -OutFile $msi
+
+    $signature = Get-AuthenticodeSignature -LiteralPath $msi
+    if ($signature.Status -ne 'Valid' -or
+        $signature.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') {
+        throw "MSI signature validation failed; a valid Microsoft signature is required. Status: $($signature.Status). File: $msi"
+    }
+
+    $arguments = "/i `"$msi`" /qn /norestart REINSTALL=ALL REINSTALLMODE=amus /L*v `"$log`""
+    $process = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" `
+        -ArgumentList $arguments -Wait -PassThru
+    if ($process.ExitCode -in @(0, 3010)) {
+        "PWSH7_REPAIR_RAN: $version exit code $($process.ExitCode) (log: $log)"
+    } else {
+        "PWSH7_REPAIR_FAILED: $version exit code $($process.ExitCode) (log: $log)"
+    }
+}
+```
+
+Then run the version check in [1. Check the installed version](#1-check-the-installed-version) again. Done when it prints the version the repair block printed. If the block printed `PWSH7_REPAIR_FAILED`, or the version check still reports that `pwsh.exe` is missing, inspect the log the block named and contact Microsoft support; don't run the repair a second time. Exit code 3010 means the repair needs a restart; follow the cluster maintenance procedure before starting the upgrade.
 
 ## 2. Install PowerShell 7.6.7
 
-**[MEDIUM RISK]** This changes the machine-wide PowerShell installation and can interrupt management sessions or automation. Proceed only on nodes where step 1 found an older or missing version, the upgrade has not started, and the maintenance window is approved. Stop if any of these conditions is not met.
+**[MEDIUM RISK]** This changes the machine-wide PowerShell installation and can interrupt management sessions or automation. Proceed only on nodes where step 1 found an older version, or a missing version with `PWSH7_NOT_REGISTERED` or `PWSH7_OLDER_REGISTERED`, the upgrade has not started, and the maintenance window is approved. Stop if any of these conditions is not met.
 
 Copy and paste the commands into an administrator PowerShell session on each node that needs the installation. **Expect that the session may terminate or disconnect during MSI installation.** Afterward, reopen or reconnect and verify the installed version as described below. The expected result is a fresh executable reporting **7.6.7**, not an uninterrupted installer session.
 
