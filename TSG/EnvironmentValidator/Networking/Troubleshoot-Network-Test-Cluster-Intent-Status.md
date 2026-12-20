@@ -162,12 +162,28 @@ If you've resolved the underlying issue, you can retry the intent provisioning:
    Add-NetIntent -Name "<intent name>" ... # make sure include other parameters
    ```
 
-3. Monitor the intent status:
+3. Monitor the intent status. After a retry, Network ATC provisions every intent again about once a minute for about 5 minutes, so an intent can show a transient state (for example `Validating` or `Provisioning`) during that time even when the fix worked. Wait 6 minutes after the retry, then run this check. It changes nothing:
 
    ```powershell
-   # Monitor intent provisioning
-   Get-NetIntentStatus
+   & {
+       $status = @(Get-NetIntentStatus -ErrorAction Stop)
+       $notReady = @($status | Where-Object { "$($_.ConfigurationStatus)" -ne 'Success' -or "$($_.ProvisioningStatus)" -ne 'Completed' })
+       if ($status.Count -eq 0) {
+           Write-Output 'INTENT_STATUS_NOT_FOUND'
+       } elseif ($notReady.Count -eq 0) {
+           Write-Output 'INTENTS_SUCCESS'
+       } else {
+           Write-Output 'INTENTS_NOT_SUCCESS'
+       }
+       $status | Format-Table IntentName, Host, ConfigurationStatus, ProvisioningStatus -AutoSize | Out-String | Write-Output
+   }
    ```
+
+   | Result | What to do |
+   |---|---|
+   | `INTENTS_SUCCESS` | Every intent on every node is `Success` and `Completed`. Re-run the Environment Validator. |
+   | `INTENTS_NOT_SUCCESS` | Run the check again once a minute, up to 5 more times. If it still prints `INTENTS_NOT_SUCCESS` after the last time, go back to [Step 1](#step-1-check-intent-status-details) for the intent and node in the table. If you already did and the intent still doesn't reach `Success`, contact Microsoft Support with the output. |
+   | `INTENT_STATUS_NOT_FOUND` | No intent status was returned. Run `Get-NetIntent` to check that the intents exist, and contact Microsoft Support with both outputs. |
 
 ---
 
