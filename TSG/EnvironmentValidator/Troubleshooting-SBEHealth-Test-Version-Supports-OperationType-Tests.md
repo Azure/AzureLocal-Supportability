@@ -221,21 +221,32 @@ skip notice doesn't count. It changes nothing:
     }
     $results = @($events | ForEach-Object { $_.Message | ConvertFrom-Json } | Where-Object { "$($_.Name)" -like '*SBEHealth*' })
     $notices = @($results | Where-Object { "$($_.Name)" -like '*Test-Version-Supports*' })
+    # The partner's own health tests write results named SBEHealth_<test>; the built-in checks that run first are named AzStackHci_SBEHealth_*.
+    $partner = @($results | Where-Object { "$($_.Name)" -like 'SBEHealth_*' })
+    $show = @()
     if ($notices.Count -gt 0) {
         Write-Output 'SKIP_NOTICE_STILL_PRESENT'
+        $show = @($notices | Select-Object -First 1)
+    } elseif ($partner.Count -gt 0) {
+        Write-Output "SBE_HEALTH_TESTS_RAN: $($partner.Count) partner health results since $since, no skip notice"
     } elseif ($results.Count -gt 0) {
-        Write-Output "SBE_HEALTH_TESTS_RAN: $($results.Count) SBE health results since $since, no skip notice"
+        Write-Output "SBE_PARTNER_TESTS_NOT_RUN: $since"
+        $show = $results
     } else {
         Write-Output "SBE_NO_RESULTS_SINCE_RERUN: $since"
     }
-    $notices | Select-Object -First 1 Name, @{n='Detail';e={$_.AdditionalData.Detail}} | Format-List | Out-String | Write-Output
+    foreach ($r in $show) {
+        $status = switch ("$($r.Status)") { '0' { 'SUCCESS' } '1' { 'FAILURE' } '2' { 'ERROR' } default { "$($r.Status)" } }
+        Write-Output "  $($r.Name): $status. $($r.AdditionalData.Detail)"
+    }
 }
 ```
 
 | Result | What to do |
 |---|---|
-| `SBE_HEALTH_TESTS_RAN` | Fixed. The SBE health tests ran and no skip notice was written. Confirm the installed SBE version from step 1 shows `4.1` or later, then remove the folder with the block below. |
+| `SBE_HEALTH_TESTS_RAN` | Fixed. The partner's own SBE health tests ran and no skip notice was written. Confirm the installed SBE version from step 1 shows `4.1` or later, then remove the folder with the block below. |
 | `SBE_RERUN_IN_PROGRESS` or `SBE_NO_RESULTS_SINCE_RERUN` | The health check hasn't finished or hasn't written SBE results on this node yet. Run the check again every 10 minutes, up to 6 times. The results are on the node that ran the health check, so also run it on the other nodes (step 3's file must be on that node too; if it isn't, the check prints `SBE_RERUN_START_MISSING`). If no node prints another result after the last time, contact Microsoft Support. |
+| `SBE_PARTNER_TESTS_NOT_RUN` | Only the built-in SBE checks that run before the partner's tests wrote results, so the partner's health tests didn't run and the fix isn't shown. The lines after it list those results. If one is a `FAILURE`, follow its troubleshooting guide under **Related**. If they all report `SUCCESS`, for example a skip because the SBE doesn't provide health tests, contact your hardware partner (OEM). Don't treat this as fixed. |
 | `SKIP_NOTICE_STILL_PRESENT` | The re-run wrote the skip notice again. If step 1 still shows a version older than `4.1`, finish step 2. If it shows `4.1` or later, see **When to escalate**. |
 | `SBE_RERUN_START_MISSING` | Step 3's start time isn't recorded on this node. Run the step 3 record block, re-run the health check, then run this check again. |
 
