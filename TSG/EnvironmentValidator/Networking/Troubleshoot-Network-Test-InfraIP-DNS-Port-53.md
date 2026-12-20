@@ -138,13 +138,18 @@ Write-Host "`nChecking if gateway $infraGateway can reach DNS server $dnsServer"
 
 ##### 4. Check Firewall Rules
 
-DNS traffic from the node can be blocked by a firewall rule on the node itself, or by a firewall on the network between the node and the DNS server. Windows Firewall allows outbound traffic unless a rule blocks it, so on the node look for an outbound rule that blocks TCP or UDP port 53. This check changes nothing:
+DNS traffic from the node can be blocked by the firewall on the node itself, or by a firewall on the network between the node and the DNS server. On the node, two things can block it: an outbound Block rule, or a firewall profile in use whose default outbound action is Block, which blocks everything that no Allow rule permits. This check reads the effective firewall state (local rules and Group Policy) for the profiles of the node's connected networks and lists what could block TCP or UDP port 53. It changes nothing:
 
 ```powershell
 & {
-    # Enabled outbound Block rules (local and Group Policy) whose remote port covers 53
     try {
-        $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Direction Outbound -Action Block -Enabled True -ErrorAction Stop)
+        $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop)
+    } catch {
+        Write-Output "FIREWALL_READ_FAILED: $($_.Exception.Message)"
+        return
+    }
+    try {
+        $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Direction Outbound -Enabled True -ErrorAction Stop)
     } catch {
         if ("$($_.CategoryInfo.Category)" -ne 'ObjectNotFound') {
             Write-Output "FIREWALL_READ_FAILED: $($_.Exception.Message)"
@@ -152,21 +157,50 @@ DNS traffic from the node can be blocked by a firewall rule on the node itself, 
         }
         $rules = @()
     }
-    $blocking = @($rules | Where-Object {
+    # Profiles in use: the categories of this node's connected networks (all three if they can't be read)
+    $inUse = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue | ForEach-Object {
+        switch ("$($_.NetworkCategory)") { 'DomainAuthenticated' { 'Domain' } 'Private' { 'Private' } 'Public' { 'Public' } }
+    } | Sort-Object -Unique)
+    if ($inUse.Count -eq 0) { $inUse = @('Domain', 'Private', 'Public') }
+    $defaultBlock = @($profiles | Where-Object { "$($_.Enabled)" -eq 'True' -and "$($_.DefaultOutboundAction)" -eq 'Block' -and "$($_.Name)" -in $inUse })
+    # Enabled outbound rules on a profile in use whose protocol and remote port can carry DNS (TCP or UDP port 53)
+    $dnsRules = @($rules | Where-Object {
+        $ruleProfile = "$($_.Profile)"
         $pf = $_ | Get-NetFirewallPortFilter
-        $covers53 = @(@($pf.RemotePort) | Where-Object {
+        $port53 = @(@($pf.RemotePort) | Where-Object {
             "$_" -eq 'Any' -or "$_" -eq '53' -or
             ("$_" -match '^(\d+)-(\d+)$' -and [int]$Matches[1] -le 53 -and [int]$Matches[2] -ge 53) })
-        "$($pf.Protocol)" -in @('TCP', 'UDP', 'Any') -and $covers53.Count -gt 0
+        ($ruleProfile -eq 'Any' -or @($inUse | Where-Object { $ruleProfile -match $_ }).Count -gt 0) -and
+            "$($pf.Protocol)" -in @('TCP', 'UDP', 'Any') -and $port53.Count -gt 0
     })
-    if ($blocking.Count -eq 0) {
-        Write-Output 'NO_LOCAL_DNS_BLOCK_RULE'
-    } else {
-        Write-Output 'LOCAL_DNS_BLOCK_RULE_FOUND'
-        $blocking | Format-Table Name, DisplayName, Profile, PolicyStoreSourceType -AutoSize | Out-String | Write-Output
+    $blockRules = @($dnsRules | Where-Object { "$($_.Action)" -eq 'Block' })
+    $allowRules = @($dnsRules | Where-Object { "$($_.Action)" -eq 'Allow' })
+    if ($blockRules.Count -gt 0) { Write-Output "DNS_BLOCK_RULE_CANDIDATE: $($blockRules.Count) rule(s)" }
+    if ($defaultBlock.Count -gt 0) { Write-Output "FIREWALL_DEFAULT_OUTBOUND_BLOCK: $(@($defaultBlock.Name) -join ', ')" }
+    if ($blockRules.Count -eq 0 -and $defaultBlock.Count -eq 0) { Write-Output 'NO_LOCAL_DNS_BLOCK_FOUND' }
+    $show = @($blockRules)
+    if ($defaultBlock.Count -gt 0) { $show += $allowRules }
+    foreach ($r in $show) {
+        $pf = $r | Get-NetFirewallPortFilter
+        $af = $r | Get-NetFirewallAddressFilter
+        $app = $r | Get-NetFirewallApplicationFilter
+        $svc = $r | Get-NetFirewallServiceFilter
+        $iface = $r | Get-NetFirewallInterfaceFilter
+        Write-Output ("  {0} rule '{1}' ({2}): protocol {3}, remote port {4}, remote address {5}, program {6}, service {7}, interface {8}, profile {9}, source {10}" -f
+            $r.Action, $r.Name, $r.DisplayName, $pf.Protocol, (@($pf.RemotePort) -join ';'), (@($af.RemoteAddress) -join ';'),
+            $app.Program, $svc.Service, (@($iface.InterfaceAlias) -join ';'), $r.Profile, $r.PolicyStoreSourceType)
     }
 }
 ```
+
+It prints one or two result lines, then one line for each rule to review.
+
+| Result | What it means |
+|---|---|
+| `DNS_BLOCK_RULE_CANDIDATE: <count> rule(s)` | Enabled outbound Block rules on a profile in use name TCP or UDP port 53 (or any port). Each is only a candidate. It blocks this DNS traffic only if its remote address includes the DNS server (`Any`, the server's address, or a range or subnet that contains it), its program and service are `Any` or the ones that send the request, and its interface is `Any` or the adapter the traffic leaves on (step 1). Review each listed line against the DNS servers from step 1. |
+| `FIREWALL_DEFAULT_OUTBOUND_BLOCK: <profiles>` | A profile in use blocks outbound traffic by default, so DNS works only where an outbound Allow rule permits it. The listed Allow rules are the ones that name port 53. DNS to these servers works only if they allow both TCP and UDP port 53 to the DNS servers, for the program or service that sends the request, on the adapter it leaves on. |
+| `NO_LOCAL_DNS_BLOCK_FOUND` | No outbound Block rule on a profile in use names port 53, and no profile in use blocks outbound traffic by default. The node's firewall isn't blocking DNS. If step 5 still fails, the block is on the network path. If step 1 shows a wrong DNS server address, fix the address instead; see [DNS client server address readiness](./Troubleshoot-Network-Test-InfraIP-DNS-Client-Readiness.md). |
+| `FIREWALL_READ_FAILED: <error>` | The firewall state couldn't be read, so nothing is ruled out. Run the check again in an administrator session. If it fails again, contact Microsoft Support with the error. |
 
 Also check that the DNS Client service is running:
 
@@ -174,15 +208,9 @@ Also check that the DNS Client service is running:
 Get-Service Dnscache | Select-Object Name, Status, StartType
 ```
 
-| Result | What it means |
-|---|---|
-| `LOCAL_DNS_BLOCK_RULE_FOUND` | A rule on this node blocks outbound DNS. The check lists it after the result line; its `PolicyStoreSourceType` shows whether it comes from Group Policy. |
-| `NO_LOCAL_DNS_BLOCK_RULE` | No rule on this node blocks outbound DNS. If step 5 still fails, the block is on the network path. If step 1 shows a wrong DNS server address, fix the address instead; see [DNS client server address readiness](./Troubleshoot-Network-Test-InfraIP-DNS-Client-Readiness.md). |
-| `FIREWALL_READ_FAILED: <error>` | The firewall rules couldn't be read. Run the check again in an administrator session. If it fails again, contact Microsoft Support with the error. |
+**Changes:** changing a rule on the node changes only that rule on this node; other rules and other nodes are not changed. A change on a network firewall changes only the rules on that firewall.
 
-**Changes:** disabling a rule changes only that rule on this node; other rules and other nodes are not changed, and `Enable-NetFirewallRule` with the same name undoes it. A change on a network firewall changes only the rules on that firewall.
-
-**Operator action.** If the check printed `LOCAL_DNS_BLOCK_RULE_FOUND`, the owner of this node's firewall policy decides whether the listed rule can go, because it may have been added on purpose. For a rule whose `PolicyStoreSourceType` isn't `GroupPolicy`, they disable it on this node with `Disable-NetFirewallRule -Name` and the rule's `Name`; a Group Policy rule is removed in that Group Policy for Azure Local machines. If the check printed `NO_LOCAL_DNS_BLOCK_RULE` and step 5 still fails, the network team allows TCP and UDP port 53 from the infrastructure IP subnet and the management IPs to the DNS servers on each network firewall on the path (step 6 shows the path). Done when step 5 shows the port open and DNS resolution working for every DNS server.
+**Operator action.** The owner of this node's firewall policy reviews what the check listed; a rule may have been added on purpose. For `DNS_BLOCK_RULE_CANDIDATE`, they change only a rule that the review shows matches this DNS traffic (remote address, program, service, interface, and profile): a local rule on this node with `Disable-NetFirewallRule -Name` and the rule's `Name` (`Enable-NetFirewallRule` with the same name undoes it), a rule whose source is `GroupPolicy` in that Group Policy. A rule that doesn't match is left alone. For `FIREWALL_DEFAULT_OUTBOUND_BLOCK`, they add or correct an outbound Allow rule for TCP and UDP port 53 to the DNS servers, locally or in the Group Policy that sets the profile. For `NO_LOCAL_DNS_BLOCK_FOUND` when step 5 still fails, the network team allows TCP and UDP port 53 from the infrastructure IP subnet and the management IPs to the DNS servers on each network firewall on the path (step 6 shows the path). Done when step 5 shows the port open and DNS resolution working for every DNS server.
 
 ##### 5. Verify DNS Servers Are Operational
 
