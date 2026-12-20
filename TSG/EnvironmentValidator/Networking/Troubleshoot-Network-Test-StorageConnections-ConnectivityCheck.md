@@ -454,7 +454,7 @@ Run the following block on one machine in the deployment, in an elevated Windows
 
 Run this read-only block on each machine before and after the check, and keep a copy of the output from before. After a rerun that follows `STORAGE_CHECK_NOT_TESTED`, compare with the copy taken before the first check. For each adapter it shows the VLAN, the IPv4 DHCP state, each IPv4 address with its prefix length and origin (manual, DHCP, or link-local), and the default routes in the active store and in the persistent store, listed separately. It also lists the virtual switches. It saves nothing and prints no commands.
 
-The before output shows only changes made after it was taken. Any earlier run of the check on that machine, the deployment validation's included, already left the storage VLAN set and DHCP off on a storage intent that carries only storage traffic (AzStackHci.EnvironmentChecker 10.2610 and 10.2701).
+The before output shows only changes made after it was taken. Any earlier run of the check on that machine, the deployment validation's included, already left the storage VLAN set and DHCP off on a storage intent that carries only storage traffic (AzStackHci.EnvironmentChecker 10.2610).
 
 ```powershell
 & {
@@ -721,14 +721,15 @@ In converged deployments, the Storage Connections validator will create a tempor
    Get-VMNetworkAdapter -ManagementOS | Format-Table Name, SwitchName, MacAddress
    ```
 
-3. On each host, from each VM Network Adapter, ping the other host's _corresponding_ VM Network Adapter using its APIPA IP Address. For example, Host1 VMNet-711 should ping Host2 VMNet-711, and Host1 VMNet-712 should ping Host2 VMNet-712. Run this block in the same PowerShell session as step 2, so that it reuses `$storageVlans`. It reads this host's address on each `VMNet-<VLAN>` adapter, reads the address of the adapter with the same name on each other machine over PowerShell remoting, and pings it from this host's address. It tests the machines you name on the `$otherMachines = @()` line. It skips an entry for this machine, whether it's this machine's name, FQDN, or IP address, or `localhost`. It skips this machine in the answer file and the cluster too, and it reads them only when the line is empty. If you leave that line empty, it takes the other machines from the newest deployment answer file in `C:\MASLogs` (`Unattended-<date>.json`), or from the cluster if there is one. It only reads and pings, and changes nothing.
+3. On each host, from each VM Network Adapter, ping the other host's _corresponding_ VM Network Adapter using its APIPA IP Address. For example, Host1 VMNet-711 should ping Host2 VMNet-711, and Host1 VMNet-712 should ping Host2 VMNet-712. Run this block in the same PowerShell session as step 2, so that it reuses `$storageVlans`. It reads this host's address on each `VMNet-<VLAN>` adapter, reads the address of the adapter with the same name on each other machine over PowerShell remoting, and pings it from this host's address. It tests the machines you name on the `$otherMachines = @()` line. It skips an entry for this machine, whether it's this machine's host name or its shorter NetBIOS name, its FQDN, or one of its IP addresses, or `localhost`. It skips this machine in the answer file and the cluster too, and it reads them only when the line is empty. If you leave that line empty, it takes the other machines from the newest deployment answer file in `C:\MASLogs` (`Unattended-<date>.json`), or from the cluster if there is one. It only reads and pings, and changes nothing.
 
    ```powershell
    & {
        $adapterNames = @('VMNet-711', 'VMNet-712'); if ($storageVlans) { $adapterNames = @($storageVlans | ForEach-Object { "VMNet-$_" }) }
        $sameAdapterOnly = $true   # $true: ping only the adapter with the same name on each other machine
        $otherMachines = @()   # names of all the other machines to test, each entry one quoted name, for example @('machine2', 'machine3'); leave empty to read them from the answer file or the cluster
-       $self = @($env:COMPUTERNAME, 'localhost') + @(Get-NetIPAddress -ErrorAction SilentlyContinue | ForEach-Object { "$($_.IPAddress)" })
+       $hostNames = @(try { (Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).DNSHostName } catch { }) + @(try { [System.Net.Dns]::GetHostName() } catch { })   # the full host name, which can be longer than the 15-character COMPUTERNAME
+       $self = @($env:COMPUTERNAME, 'localhost') + @($hostNames | Where-Object { $_ }) + @(Get-NetIPAddress -ErrorAction SilentlyContinue | ForEach-Object { "$($_.IPAddress)" })
        $notSelf = { param($Names) @($Names | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and ($_ -split '\.')[0] -notin $self -and $_ -notin $self }) }
        $given = @($otherMachines | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
        $otherMachines = @(& $notSelf $given)
@@ -871,14 +872,15 @@ In converged deployments, the Storage Connections validator will create a tempor
 
 2. Ping the corresponding adapter on each other node
 
-   Use `ping` to verify that the Storage Adapters can reach each other. Run this block in the same PowerShell session as step 1, so that it reuses `$storageAdapters`. For each storage adapter, it reads this node's address and the address of the adapter with the same name on each other machine (over PowerShell remoting), and pings it from this node's address. Like the check, it uses an adapter's APIPA (169.254.x.x) address when the adapter has one, and its other IPv4 address otherwise. It tests the machines you name on the `$otherMachines = @()` line. It skips an entry for this machine, whether it's this machine's name, FQDN, or IP address, or `localhost`. It skips this machine in the answer file and the cluster too, and it reads them only when the line is empty. If you leave that line empty, it takes the other machines from the newest deployment answer file in `C:\MASLogs`, or from the cluster if there is one. It only reads and pings, and changes nothing.
+   Use `ping` to verify that the Storage Adapters can reach each other. Run this block in the same PowerShell session as step 1, so that it reuses `$storageAdapters`. For each storage adapter, it reads this node's address and the address of the adapter with the same name on each other machine (over PowerShell remoting), and pings it from this node's address. Like the check, it uses an adapter's APIPA (169.254.x.x) address when the adapter has one, and its other IPv4 address otherwise. It tests the machines you name on the `$otherMachines = @()` line. It skips an entry for this machine, whether it's this machine's host name or its shorter NetBIOS name, its FQDN, or one of its IP addresses, or `localhost`. It skips this machine in the answer file and the cluster too, and it reads them only when the line is empty. If you leave that line empty, it takes the other machines from the newest deployment answer file in `C:\MASLogs`, or from the cluster if there is one. It only reads and pings, and changes nothing.
 
    ```powershell
    & {
        $adapterNames = @('ethernet 3', 'ethernet 4'); if ($storageAdapters) { $adapterNames = @($storageAdapters) }
        $sameAdapterOnly = $true   # $true: ping only the adapter with the same name on each other machine
        $otherMachines = @()   # names of all the other machines to test, each entry one quoted name, for example @('machine2', 'machine3'); leave empty to read them from the answer file or the cluster
-       $self = @($env:COMPUTERNAME, 'localhost') + @(Get-NetIPAddress -ErrorAction SilentlyContinue | ForEach-Object { "$($_.IPAddress)" })
+       $hostNames = @(try { (Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).DNSHostName } catch { }) + @(try { [System.Net.Dns]::GetHostName() } catch { })   # the full host name, which can be longer than the 15-character COMPUTERNAME
+       $self = @($env:COMPUTERNAME, 'localhost') + @($hostNames | Where-Object { $_ }) + @(Get-NetIPAddress -ErrorAction SilentlyContinue | ForEach-Object { "$($_.IPAddress)" })
        $notSelf = { param($Names) @($Names | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and ($_ -split '\.')[0] -notin $self -and $_ -notin $self }) }
        $given = @($otherMachines | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
        $otherMachines = @(& $notSelf $given)
@@ -991,14 +993,15 @@ In converged deployments, the Storage Connections validator will create a tempor
 
 In switchless deployments, you can use ping to verify connectivity between the storage adapters. Reference the [Requirements](#requirements) section for the expected cabling. Depending on which Switchless topology you have deployed, which adapter connects to which other adapter will vary.
 
-Put your storage adapter names on the `$adapterNames` line and run this block on each node. Because the cabling decides which adapter connects to which, it pings every storage adapter on each other machine from each adapter here, using an adapter's APIPA (169.254.x.x) address when it has one, as the check does; the lines it prints show which pairs reply. It tests the machines you name on the `$otherMachines = @()` line. It skips an entry for this machine, whether it's this machine's name, FQDN, or IP address, or `localhost`. It skips this machine in the answer file and the cluster too, and it reads them only when the line is empty. If you leave the line empty, it takes the other machines from the newest deployment answer file in `C:\MASLogs`, or from the cluster if there is one. It changes nothing.
+Put your storage adapter names on the `$adapterNames` line and run this block on each node. Because the cabling decides which adapter connects to which, it pings every storage adapter on each other machine from each adapter here, using an adapter's APIPA (169.254.x.x) address when it has one, as the check does; the lines it prints show which pairs reply. It tests the machines you name on the `$otherMachines = @()` line. It skips an entry for this machine, whether it's this machine's host name or its shorter NetBIOS name, its FQDN, or one of its IP addresses, or `localhost`. It skips this machine in the answer file and the cluster too, and it reads them only when the line is empty. If you leave the line empty, it takes the other machines from the newest deployment answer file in `C:\MASLogs`, or from the cluster if there is one. It changes nothing.
 
    ```powershell
    & {
        $adapterNames = @('ethernet 3', 'ethernet 4') # your storage adapter names
        $sameAdapterOnly = $false   # $true: ping only the adapter with the same name on each other machine
        $otherMachines = @()   # names of all the other machines to test, each entry one quoted name, for example @('machine2', 'machine3'); leave empty to read them from the answer file or the cluster
-       $self = @($env:COMPUTERNAME, 'localhost') + @(Get-NetIPAddress -ErrorAction SilentlyContinue | ForEach-Object { "$($_.IPAddress)" })
+       $hostNames = @(try { (Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).DNSHostName } catch { }) + @(try { [System.Net.Dns]::GetHostName() } catch { })   # the full host name, which can be longer than the 15-character COMPUTERNAME
+       $self = @($env:COMPUTERNAME, 'localhost') + @($hostNames | Where-Object { $_ }) + @(Get-NetIPAddress -ErrorAction SilentlyContinue | ForEach-Object { "$($_.IPAddress)" })
        $notSelf = { param($Names) @($Names | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and ($_ -split '\.')[0] -notin $self -and $_ -notin $self }) }
        $given = @($otherMachines | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
        $otherMachines = @(& $notSelf $given)
