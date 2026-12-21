@@ -162,11 +162,13 @@ Extension guidance under **Related** for the per-solution steps.
 ### 3. Re-run the pre-update check
 
 Re-run the same pre-update / system health check that surfaced this notice so it re-evaluates the SBE
-version. First, on the node, record when you start the re-run, so step 4 reads only the results of this
-run. Run this right before you start the re-run, whether you start it here or from the portal.
+version. First, record when you start the re-run, so step 4 reads only the results of this run. The
+results are written on the node that runs the health check, which may not be the node you're signed in
+to, so run this block on every node of the cluster, right before you start the re-run, whether you start
+it here or from the portal. It replaces any start time an earlier attempt left on the node.
 
 **Changes:** creates the folder `AzureLocal-SBEVersionSupportsCheck` under `$env:ProgramData` with one
-file, `rerun-start.txt`, that holds the current time. Nothing else changes. Step 4 says when to remove it.
+file, `rerun-start.txt`, that holds the current time. Nothing else changes. Step 5 removes it.
 
 ```powershell
 & {
@@ -182,9 +184,9 @@ file, `rerun-start.txt`, that holds the current time. Nothing else changes. Step
 }
 ```
 
-It prints `SBE_RERUN_START_RECORDED` only after the time is saved. If it prints an error instead, don't start the re-run: fix the error (for example, run PowerShell as an administrator) and run the block again.
+It prints `SBE_RERUN_START_RECORDED` only after the time is saved. If it prints an error on any node instead, don't start the re-run: fix the error (for example, run PowerShell as an administrator) and run the block again on that node.
 
-Then start the re-run. On the node, trigger a fresh system health check with `Invoke-SolutionUpdatePrecheck
+When every node has printed `SBE_RERUN_START_RECORDED`, start the re-run. On one node, trigger a fresh system health check with `Invoke-SolutionUpdatePrecheck
 -SystemHealth`. (Running update readiness again from the cluster's **Updates** page in the Azure portal starts the same check.)
 
 **Changes:** starts a system health check. It changes no configuration.
@@ -203,8 +205,10 @@ The `-SystemHealth` switch is what actually re-runs the health checks (a bare
 ### 4. Verify the fix
 
 The health check takes a while to finish. Wait until it finishes, then run this check on the node where
-you ran step 3. It reads only the SBE health results written since the time step 3 recorded, so an older
-skip notice doesn't count. It changes nothing:
+you started the re-run. It reads only the SBE health results written since the time step 3 recorded, so an
+older skip notice doesn't count. The health check writes its built-in SBE results first, then runs the
+hardware partner's health tests, which can take 30 minutes or more, and writes their results at the end.
+So the check also reads whether the health check has finished since step 3. It changes nothing:
 
 ```powershell
 & {
@@ -226,10 +230,12 @@ skip notice doesn't count. It changes nothing:
         if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw }
         $events = @()
     }
-    $results = @($events | ForEach-Object { $_.Message | ConvertFrom-Json } | Where-Object { "$($_.Name)" -like '*SBEHealth*' })
+    # Every SBE health result has the result type SBEHealth, whatever its name.
+    $results = @($events | ForEach-Object { $_.Message | ConvertFrom-Json } |
+        Where-Object { "$($_.TargetResourceType)" -eq 'SBEHealth' -or "$($_.Name)" -like '*SBEHealth*' })
     $notices = @($results | Where-Object { "$($_.Name)" -like '*Test-Version-Supports*' })
-    # The partner's own health tests write results named SBEHealth_<test>; the built-in checks that run first are named AzStackHci_SBEHealth_*.
-    $partner = @($results | Where-Object { "$($_.Name)" -like 'SBEHealth_*' })
+    # The built-in checks are named AzStackHci_SBEHealth_*; the partner names its own results.
+    $partner = @($results | Where-Object { "$($_.Name)" -notlike 'AzStackHci_SBEHealth_*' })
     $show = @()
     if ($notices.Count -gt 0) {
         Write-Output 'SKIP_NOTICE_STILL_PRESENT'
@@ -237,7 +243,23 @@ skip notice doesn't count. It changes nothing:
     } elseif ($partner.Count -gt 0) {
         Write-Output "SBE_HEALTH_TESTS_RAN: $($partner.Count) partner health results since $since, no skip notice"
     } elseif ($results.Count -gt 0) {
-        Write-Output "SBE_PARTNER_TESTS_NOT_RUN: $since"
+        # Finished means a health check completed after step 3: the system health check, or an update's readiness check.
+        $finished = @(@((Get-SolutionUpdateEnvironment -ErrorAction Stop).HealthCheckDate) |
+            Where-Object { $_ -and ([datetime]$_).ToUniversalTime() -ge $start }).Count -gt 0
+        if (-not $finished) {
+            try {
+                $finished = @(Get-SolutionUpdate -ErrorAction Stop | ForEach-Object { $_.HealthCheckDate } |
+                    Where-Object { $_ -and ([datetime]$_).ToUniversalTime() -ge $start }).Count -gt 0
+            } catch {
+                # The update list isn't available right now; treat the run as not finished.
+                $finished = $false
+            }
+        }
+        if ($finished) {
+            Write-Output "SBE_PARTNER_TESTS_NOT_RUN: $since"
+        } else {
+            Write-Output "SBE_PARTNER_TESTS_PENDING: $since"
+        }
         $show = $results
     } else {
         Write-Output "SBE_NO_RESULTS_SINCE_RERUN: $since"
@@ -251,23 +273,39 @@ skip notice doesn't count. It changes nothing:
 
 | Result | What to do |
 |---|---|
-| `SBE_HEALTH_TESTS_RAN` | Fixed. The partner's own SBE health tests ran and no skip notice was written. Confirm the installed SBE version from step 1 shows `4.1` or later, then remove the folder with the block below. |
-| `SBE_RERUN_IN_PROGRESS` or `SBE_NO_RESULTS_SINCE_RERUN` | The health check hasn't finished or hasn't written SBE results on this node yet. Run the check again every 10 minutes, up to 6 times. The results are on the node that ran the health check, so also run it on the other nodes (step 3's file must be on that node too; if it isn't, the check prints `SBE_RERUN_START_MISSING`). If no node prints another result after the last time, contact Microsoft Support. |
-| `SBE_PARTNER_TESTS_NOT_RUN` | Only the built-in SBE checks that run before the partner's tests wrote results, so the partner's health tests didn't run and the fix isn't shown. The lines after it list those results. If one is a `FAILURE`, follow its troubleshooting guide under **Related**. If they all report `SUCCESS`, for example a skip because the SBE doesn't provide health tests, contact your hardware partner (OEM). Don't treat this as fixed. |
+| `SBE_HEALTH_TESTS_RAN` | Fixed. The partner's own SBE health tests ran and no skip notice was written. Confirm the installed SBE version from step 1 shows `4.1` or later, then go to step 5. |
+| `SBE_RERUN_IN_PROGRESS` or `SBE_NO_RESULTS_SINCE_RERUN` | The health check hasn't finished or hasn't written SBE results on this node yet. Run the check again every 10 minutes, up to 6 times. The results are on the node that ran the health check, so also run it on the other nodes. If no node prints another result after the last time, contact Microsoft Support. |
+| `SBE_PARTNER_TESTS_PENDING` | Only the built-in SBE checks have written results so far, and no health check has finished since step 3, so the partner's health tests may still be running. This isn't a final result. Run the check again every 10 minutes, up to 12 times. If it still prints `SBE_PARTNER_TESTS_PENDING` after the last time, contact Microsoft Support. |
+| `SBE_PARTNER_TESTS_NOT_RUN` | A health check finished after step 3, and only the built-in SBE checks that run before the partner's tests wrote results, so the partner's health tests didn't run and the fix isn't shown. The lines after it list those results. If one is a `FAILURE`, follow its troubleshooting guide under **Related**. If they all report `SUCCESS`, for example a skip because the SBE doesn't provide health tests, contact your hardware partner (OEM). Don't treat this as fixed. |
 | `SKIP_NOTICE_STILL_PRESENT` | The re-run wrote the skip notice again. If step 1 still shows a version older than `4.1`, finish step 2. If it shows `4.1` or later, see **When to escalate**. |
-| `SBE_RERUN_START_MISSING` | Step 3's start time isn't recorded on this node. Run the step 3 record block, re-run the health check, then run this check again. |
+| `SBE_RERUN_START_MISSING` | Step 3's start time isn't recorded on this node. Run the step 3 record block on every node, re-run the health check, then run this check again. |
 
 If you re-ran with `-SystemHealth`, also confirm the overall result with `Get-SolutionUpdateEnvironment |
 Format-List HealthState, HealthCheckDate`.
 
+### 5. Clean up
+
+When you're done with this article, whatever the result (fixed, escalated, or stopped), run this on
+every node. A start time left on a node would let a later use of this article count results from before
+that later fix.
+
 **Changes:** removes the `AzureLocal-SBEVersionSupportsCheck` folder that step 3 created under
-`$env:ProgramData`. Nothing else changes.
+`$env:ProgramData`, if it's there. Nothing else changes.
 
 ```powershell
-Remove-Item -LiteralPath (Join-Path $env:ProgramData 'AzureLocal-SBEVersionSupportsCheck') -Recurse -Force
+& {
+    $folder = Join-Path $env:ProgramData 'AzureLocal-SBEVersionSupportsCheck'
+    if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction Stop }
+    if (Test-Path -LiteralPath $folder) { throw "The folder $folder is still there." }
+    Write-Output 'SBE_CHECK_FOLDER_REMOVED'
+}
 ```
 
+It prints `SBE_CHECK_FOLDER_REMOVED` when the folder is gone from that node.
+
 ## When to escalate
+
+When you escalate, also run step 5 on every node once you're done with this article.
 
 - The installed SBE is already reported as 4.1.x.x or later, but step 4 prints `SKIP_NOTICE_STILL_PRESENT`. That is a
   version-detection inconsistency; escalate with the Event ID 17205 detail and the installed SBE version

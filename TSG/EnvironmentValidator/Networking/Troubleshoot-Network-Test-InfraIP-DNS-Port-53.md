@@ -209,7 +209,7 @@ It prints one or two result lines, then one line for each rule to review.
 |---|---|
 | `DNS_BLOCK_RULE_CANDIDATE: <count> rule(s)` | Enabled outbound Block rules on a profile in use name TCP or UDP port 53 (or any port). Each is only a candidate. It blocks this DNS traffic only if its remote address includes the DNS server (`Any`, the server's address, or a range or subnet that contains it), its program and service are `Any` or the ones that send the request, and its interface is `Any` or the adapter the traffic leaves on (step 1). Review each listed line against the DNS servers from step 1. |
 | `FIREWALL_DEFAULT_OUTBOUND_BLOCK: <profiles>` | A profile in use blocks outbound traffic by default, so DNS works only where an outbound Allow rule permits it. The listed Allow rules are the ones that name port 53. DNS to these servers works only if they allow both TCP and UDP port 53 to the DNS servers, for the program or service that sends the request, on the adapter it leaves on. |
-| `NO_LOCAL_DNS_BLOCK_FOUND` | No outbound Block rule on a profile in use names port 53, and no profile in use blocks outbound traffic by default. The node's firewall isn't blocking DNS. If step 5 still fails, the block is on the network path. If step 1 shows a wrong DNS server address, fix the address instead; see [DNS client server address readiness](./Troubleshoot-Network-Test-InfraIP-DNS-Client-Readiness.md). |
+| `NO_LOCAL_DNS_BLOCK_FOUND` | No outbound Block rule on a profile in use names port 53, and no profile in use blocks outbound traffic by default. The node's firewall isn't blocking DNS. If the validator still fails this test (step 9), the cause is on the DNS server or on the network path: the DNS server doesn't accept TCP port 53 from the infrastructure IP subnet (it answers only UDP, its own firewall drops the traffic, or it allows only the management IPs), or a firewall on the network path drops it. If step 1 shows a wrong DNS server address, fix the address instead; see [DNS client server address readiness](./Troubleshoot-Network-Test-InfraIP-DNS-Client-Readiness.md). |
 | `FIREWALL_READ_FAILED: <error>` | The firewall state couldn't be read, so nothing is ruled out. Run the check again in an administrator session. If it fails again, contact Microsoft Support with the error. |
 
 Also check that the DNS Client service is running:
@@ -218,23 +218,22 @@ Also check that the DNS Client service is running:
 Get-Service Dnscache | Select-Object Name, Status, StartType
 ```
 
-**Changes:** changing a rule on the node changes only that rule on this node; other rules and other nodes are not changed. A change on a network firewall changes only the rules on that firewall.
+**Changes:** changing a local rule on the node changes only that rule on this node; other rules and other nodes are not changed. A change in a Group Policy Object applies to every computer in that policy's scope, including the other nodes. A change on the DNS server or on a network firewall changes only the settings of that server or firewall.
 
-**Operator action.** The owner of this node's firewall policy reviews what the check listed; a rule may have been added on purpose. For `DNS_BLOCK_RULE_CANDIDATE`, they change only a rule that the review shows matches this DNS traffic (remote address, program, service, interface, and profile): a local rule on this node with `Disable-NetFirewallRule -Name` and the rule's `Name` (`Enable-NetFirewallRule` with the same name undoes it), a rule whose source is `GroupPolicy` in that Group Policy. A rule that doesn't match is left alone. For `FIREWALL_DEFAULT_OUTBOUND_BLOCK`, they add or correct an outbound Allow rule for TCP and UDP port 53 to the DNS servers, locally or in the Group Policy that sets the profile. For `NO_LOCAL_DNS_BLOCK_FOUND` when step 5 still fails, the network team allows TCP and UDP port 53 from the infrastructure IP subnet and the management IPs to the DNS servers on each network firewall on the path (step 6 shows the path). Done when step 5 shows the port open and DNS resolution working for every DNS server.
+**Operator action.** The owner of this node's firewall policy reviews what the check listed; a rule may have been added on purpose. For `DNS_BLOCK_RULE_CANDIDATE`, they change only a rule that the review shows matches this DNS traffic (remote address, program, service, interface, and profile): a local rule on this node with `Disable-NetFirewallRule -Name` and the rule's `Name` (`Enable-NetFirewallRule` with the same name undoes it), a rule whose source is `GroupPolicy` in that Group Policy. A rule that doesn't match is left alone. For `FIREWALL_DEFAULT_OUTBOUND_BLOCK`, they add or correct an outbound Allow rule for TCP and UDP port 53 to the DNS servers, locally or in the Group Policy that sets the profile. For `NO_LOCAL_DNS_BLOCK_FOUND` when the validator still fails this test, the DNS server owner and the network team check both ends: each DNS server accepts TCP and UDP port 53 from the infrastructure IP subnet and the management IPs, in its DNS service and in its own firewall, and each network firewall on the path (step 6 shows the path) allows that traffic to the DNS servers. Done when the Environment Validator (step 9) reports this test as passed on this node: every `AzureLocal_NetworkInfraConnection_Test_Infra_IP_Connection_DNS_Server_Port_53` result whose `AdditionalData.Source` is this node has `Status` 0 (`AdditionalData.Status` `SUCCESS`).
 
 ##### 5. Verify DNS Servers Are Operational
 
-Check DNS server status:
+Check DNS server status. This check runs from the management IP. The validator connects to TCP port 53 from the infrastructure IPs and doesn't ping the DNS servers, so a failed ping here doesn't mean the validator fails, and a pass here doesn't mean it passes. If DNS resolution works but TCP port 53 doesn't, the server answers only UDP or drops TCP; the validator needs TCP port 53.
 
 ```powershell
 foreach ($dnsServer in $dnsServers) {
     Write-Host "`nDNS Server: $dnsServer" -ForegroundColor Cyan
 
-    # Test basic connectivity
+    # Test basic connectivity (ICMP can be filtered, so the port test runs either way)
     $reachable = Test-Connection -ComputerName $dnsServer -Count 1 -Quiet
     if (-not $reachable) {
-        Write-Host "  ✗ DNS server is not reachable" -ForegroundColor Red
-        continue
+        Write-Host "  ✗ DNS server doesn't answer ping (ICMP may be filtered)" -ForegroundColor Yellow
     }
 
     # Test DNS service is listening
@@ -242,8 +241,8 @@ foreach ($dnsServer in $dnsServers) {
     if ($portOpen.TcpTestSucceeded) {
         Write-Host "  ✓ DNS service is listening on port 53" -ForegroundColor Green
     } else {
-        Write-Host "  ✗ DNS service is NOT listening on port 53" -ForegroundColor Red
-        Write-Host "    Check DNS server configuration and service status" -ForegroundColor Yellow
+        Write-Host "  ✗ TCP port 53 isn't reachable" -ForegroundColor Red
+        Write-Host "    Check that the DNS server accepts TCP port 53 (DNS service and its own firewall), then the network path" -ForegroundColor Yellow
     }
 
     # Test actual DNS resolution

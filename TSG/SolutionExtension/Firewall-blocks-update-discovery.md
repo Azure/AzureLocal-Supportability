@@ -108,9 +108,9 @@ After you change the firewall rules, read the manifest result again on a node. T
 }
 ```
 
-Update discovery results are cached and refreshed periodically, so the result can keep showing `ConnectionFailure` for some time after the firewall is fixed. Don't take a result read right after the change as proof that the fix failed.
+Update discovery runs on its own about once an hour. Each run uses the manifest result fetched before it and refreshes that result in the background, so a fix shows only at the second run after it. The result this check reads is then kept for up to 30 minutes. So after a correct fix, the result can keep showing `ConnectionFailure` for up to about two and a half hours. Don't take a result read before then as proof that the fix failed.
 
 | Result | What to do |
 |---|---|
 | `SBE_MANIFEST_OK` | The manifest is reachable. Check that `Get-SolutionUpdate` lists the expected updates. |
-| `SBE_MANIFEST_NOT_OK: <status>` or `SBE_MANIFEST_READ_FAILED: <error>` | Run the check again every 15 minutes, up to 6 times (about 90 minutes). If it still doesn't print `SBE_MANIFEST_OK` after the last time, check the firewall rules again for all 3 endpoints above, including the redirection target, and then contact Microsoft Support with the output. |
+| `SBE_MANIFEST_NOT_OK: <status>` or `SBE_MANIFEST_READ_FAILED: <error>` | Run the check again every 30 minutes, up to 6 times (about three hours). If it still doesn't print `SBE_MANIFEST_OK` after the last time, check the firewall rules again for all 3 endpoints above, including the redirection target, and then contact Microsoft Support with the output. |

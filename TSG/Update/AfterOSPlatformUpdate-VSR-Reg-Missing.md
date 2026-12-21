@@ -35,7 +35,7 @@ Then run this read-only check in PowerShell on each node of your cluster. It pri
 |---|---|---|
 | `VSR_KEY_MISSING` | This node has the issue in this article. | Go to [Step 1](#step-1-find-the-solution-version-for-the-fix) on this node. |
 | `VSR_VALUE_MISSING` | The key exists, but its `VSRInfo` value is missing or has no valid solution version. | Go to [Step 1](#step-1-find-the-solution-version-for-the-fix) on this node. |
-| `VSR_KEY_PRESENT` on every node | The registry key and its value are in place on every node, so this article does not apply. | Do not change the registry. |
+| `VSR_KEY_PRESENT` on every node | The registry key and its value are in place on every node. The update raises the error above only while the key is missing, and shows it until the update runs again. So if the update still shows it, the key was probably created after the failure (for example by Step 2 of this article) and nobody has retried the update since. | Do not change the registry. If nobody has retried the update since every node printed `VSR_KEY_PRESENT`, or you don't know, go to [Step 4](#step-4-retry-the-update) and retry it once. If a retry made after every node printed `VSR_KEY_PRESENT` already failed with the error above, stop and contact Microsoft Support. If the update doesn't show the error above, this article does not apply. |
 
 # Mitigation Details
 Run Step 1 to Step 3 on each node. Step 2 changes only a node whose key or `VSRInfo` value is missing: on a node that printed `VSR_KEY_PRESENT` it makes no change.
@@ -169,6 +169,6 @@ if ($States -contains 'Installing') { 'UPDATE_RETRY_RUNNING' } else { "UPDATE_RE
 | Result | What it means | What to do |
 |---|---|---|
 | `UPDATE_RETRY_RUNNING` | The update runs again. | The mitigation is complete. Follow the update progress in the Azure portal. |
-| `UPDATE_RETRY_NOT_RUNNING` | The update does not run now. It did not start yet, it failed again, or it finished. | Wait 5 minutes and run the check again, up to 3 times. If it still prints `UPDATE_RETRY_NOT_RUNNING`, look at the update status in the Azure portal. If the update failed with the error in this article, go back to [Issue Validation](#issue-validation). If it failed with a different error, follow the guidance for that error. |
+| `UPDATE_RETRY_NOT_RUNNING` | The update does not run now. It did not start yet, it failed again, or it finished. | Wait 5 minutes and run the check again, up to 3 times. If it still prints `UPDATE_RETRY_NOT_RUNNING`, look at the update status in the Azure portal. If the update failed again with the error in this article, stop and contact Microsoft Support: the key was in place on every node before this retry, so this article can't fix it. Do not retry the update again. If it failed with a different error, follow the guidance for that error. |
 
 ---

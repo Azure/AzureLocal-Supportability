@@ -215,8 +215,9 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
                }
                try {
                    $null = Get-NetAdapter -Name $alias -ErrorAction Stop
+                   # Count only static (Manual) addresses, as the validator does.
                    $ips = @(Get-NetIPAddress -InterfaceAlias $alias -AddressFamily IPv4 -ErrorAction Stop |
-                       Where-Object { $_.IPAddress -notlike '169.254.*' })
+                       Where-Object { "$($_.PrefixOrigin)" -eq 'Manual' })
                } catch {
                    if ("$($_.CategoryInfo.Category)" -eq 'ObjectNotFound' -and $_.Exception.Message -like '*MSFT_NetIPAddress*') {
                        $ips = @()
@@ -247,9 +248,9 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
 
    | Result | What it means |
    |---|---|
-   | `STORAGE_ADAPTER_SUBNET_OK` | Every storage adapter of the storage intent exists, has at least one `Preferred` IPv4 address that isn't `169.254.x.x`, and has all its addresses in one subnet. |
+   | `STORAGE_ADAPTER_SUBNET_OK` | Every storage adapter of the storage intent exists, has at least one `Preferred` static IPv4 address, and has all its static addresses in one subnet. |
    | `STORAGE_SUBNET_MISMATCH_REMAINS` | At least one storage adapter has addresses in more than one subnet. |
-   | `STORAGE_ADAPTER_NO_VALID_IP` | At least one storage adapter has no `Preferred` IPv4 address other than `169.254.x.x`; the lines show each address and its state. `Duplicate` means another device on the network uses the address, so change one of them. `Tentative` means Windows is still checking the address; run the check again in a minute. With no address or only `169.254.x.x`, see [If you are using AutoIP for your storage adapters](#if-you-are-using-autoip-for-your-storage-adapters). |
+   | `STORAGE_ADAPTER_NO_VALID_IP` | At least one storage adapter has no `Preferred` static IPv4 address; the lines show each static address and its state. `Duplicate` means another device on the network uses the address, so change one of them. `Tentative` means Windows is still checking the address; run the check again in a minute. With no static address (for example only a `169.254.x.x` or a DHCP address), see [If you are using AutoIP for your storage adapters](#if-you-are-using-autoip-for-your-storage-adapters). |
    | `STORAGE_ADAPTER_CHECK_FAILED` | A required storage adapter is missing or couldn't be read (on a converged intent, the `vSMB(<intent name>#<adapter name>)` adapter), or the intent lists no adapters, so nothing is proven. The lines after it say which. |
    | `NO_STORAGE_INTENT` | No network intent on this node carries storage. Check the intents with `Get-NetIntent`. |
 
