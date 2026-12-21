@@ -256,7 +256,7 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
 
 3. **Stop here and confirm.** Before you remove any address, the administrator who manages the deployment finds, for each storage adapter on each node, the storage IP address and prefix length that the deployment configured. Look in the storage network settings used to deploy the instance (for example the storage adapter IP entries of the deployment template). If storage IPs were assigned automatically, the intended address is the one in the storage subnet of that adapter's storage VLAN. Do not choose an address only because step 2 lists it. Done when the intended address of every storage adapter is written down. If you can't confirm it, stop: don't remove any address and don't retry the intent. Contact Microsoft Support with the step 2 output.
 
-   Fill in `$Confirmed` with each storage adapter of this node and its confirmed address and prefix length, then run this read-only check on the node. It prints `STORAGE_ADAPTER_CONFIRMED_OK` only when every adapter has its confirmed address in the `Preferred` state and no static address outside the confirmed subnet. Otherwise it prints `STORAGE_ADAPTER_NOT_CONFIRMED` and lists each static address outside the confirmed subnet, which is the address to remove:
+   Fill in `$Confirmed` with every storage adapter of this node and its confirmed address and prefix length, then run this read-only check on the node. It finds the node's storage adapters from the storage intent, as step 2 does, so an adapter left out of `$Confirmed` is reported. It prints `STORAGE_ADAPTER_CONFIRMED_OK` only when every storage adapter is listed and has its confirmed address, with the confirmed prefix length, in the `Preferred` state, and no static address outside the confirmed subnet. Otherwise it prints `STORAGE_ADAPTER_NOT_CONFIRMED` and a line that says why. When the confirmed address is in place, it lists each static address outside the confirmed subnet as the one to remove; it never lists the confirmed address:
 
    ```powershell
    $Confirmed = @{
@@ -265,12 +265,41 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
    & {
        $lines = @()
        $ok = $true
-       if ($Confirmed.Count -eq 0) {
+       function Get-Bits([string]$Address) {
+           -join (([Net.IPAddress]::Parse($Address)).GetAddressBytes() | ForEach-Object { [Convert]::ToString($_, 2).PadLeft(8, '0') })
+       }
+       # Find this node's storage adapters from the storage intent, as step 2 does, so none can be left out.
+       try {
+           $intents = @(Get-NetIntent -ErrorAction Stop | Where-Object { $_.IsStorageIntentSet })
+       } catch {
            Write-Output 'STORAGE_ADAPTER_NOT_CONFIRMED'
-           Write-Output '  no confirmed address was entered'
+           Write-Output "  the storage intent couldn't be read: $($_.Exception.Message)"
            return
        }
-       foreach ($alias in @($Confirmed.Keys)) {
+       $aliases = @()
+       foreach ($intent in $intents) {
+           $nics = @(@($intent.NetAdapterNamesAsList) | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+           foreach ($nic in $nics) {
+               if ($intent.IsManagementIntentSet -or $intent.IsComputeIntentSet) { $aliases += "vSMB($($intent.IntentName)#$nic)" } else { $aliases += $nic }
+           }
+       }
+       if ($aliases.Count -eq 0) {
+           Write-Output 'STORAGE_ADAPTER_NOT_CONFIRMED'
+           Write-Output '  no storage adapter was found in the storage intent'
+           return
+       }
+       foreach ($key in @($Confirmed.Keys)) {
+           if (@($aliases | Where-Object { $_ -eq "$key" }).Count -eq 0) {
+               $ok = $false
+               $lines += "  ${key}: not a storage adapter of the storage intent on this node"
+           }
+       }
+       foreach ($alias in $aliases) {
+           if (-not $Confirmed.ContainsKey($alias)) {
+               $ok = $false
+               $lines += "  ${alias}: no confirmed address was entered for this storage adapter"
+               continue
+           }
            $want = "$($Confirmed[$alias])"
            $parts = @($want -split '/')
            $wantIp = $null
@@ -292,15 +321,27 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
                    continue
                }
            }
-           $wantBits = (-join ($wantIp.GetAddressBytes() | ForEach-Object { [Convert]::ToString($_, 2).PadLeft(8, '0') })).Substring(0, $prefix)
-           $match = @($ips | Where-Object { "$($_.IPAddress)" -eq $parts[0] -and [int]$_.PrefixLength -eq $prefix -and "$($_.AddressState)" -eq 'Preferred' })
-           $outside = @($ips | Where-Object {
-               $bits = -join (([Net.IPAddress]::Parse($_.IPAddress)).GetAddressBytes() | ForEach-Object { [Convert]::ToString($_, 2).PadLeft(8, '0') })
-               [int]$_.PrefixLength -ne $prefix -or $bits.Substring(0, $prefix) -ne $wantBits
-           })
-           if ($match.Count -ne 1 -or $outside.Count -gt 0) { $ok = $false }
+           $wantBits = (Get-Bits $parts[0]).Substring(0, $prefix)
            $lines += "  ${alias}: confirmed $want; static: $(@($ips | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength) ($($_.AddressState))" }) -join ', ')"
-           $outside | ForEach-Object { $lines += "    outside the confirmed subnet, remove: $($_.IPAddress)" }
+           $self = @($ips | Where-Object { "$($_.IPAddress)" -eq $parts[0] })
+           if ($self.Count -eq 0) {
+               $ok = $false
+               $lines += "    the confirmed address is not on this adapter"
+           } elseif ([int]$self[0].PrefixLength -ne $prefix) {
+               $ok = $false
+               $lines += "    the confirmed address has prefix length $($self[0].PrefixLength), not $prefix"
+           } elseif ("$($self[0].AddressState)" -ne 'Preferred') {
+               $ok = $false
+               $lines += "    the confirmed address is $($self[0].AddressState), not Preferred"
+           }
+           # List removals only when the confirmed address is in place, and never the confirmed address itself.
+           if ($self.Count -eq 0 -or [int]$self[0].PrefixLength -ne $prefix) { continue }
+           $ips | Where-Object { "$($_.IPAddress)" -ne $parts[0] } | ForEach-Object {
+               if ([int]$_.PrefixLength -ne $prefix -or (Get-Bits $_.IPAddress).Substring(0, $prefix) -ne $wantBits) {
+                   $ok = $false
+                   $lines += "    outside the confirmed subnet, remove: $($_.IPAddress)"
+               }
+           }
        }
        if ($ok) { Write-Output 'STORAGE_ADAPTER_CONFIRMED_OK' } else { Write-Output 'STORAGE_ADAPTER_NOT_CONFIRMED' }
        $lines | ForEach-Object { Write-Output $_ }
@@ -310,8 +351,9 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
    | Result | What to do |
    |---|---|
    | `STORAGE_ADAPTER_CONFIRMED_OK` on every node | Go to step 4. |
-   | `STORAGE_ADAPTER_NOT_CONFIRMED` with addresses to remove | Remove each listed address with the command below, then run this check once more. |
-   | `STORAGE_ADAPTER_NOT_CONFIRMED` with no address to remove, or again after the removal | The confirmed address is missing, not `Preferred`, or was entered wrong. Don't remove anything else and don't run step 4; contact Microsoft Support with the output. |
+   | `STORAGE_ADAPTER_NOT_CONFIRMED`, and every line under the adapter summaries is a `remove:` line | Remove each listed address with the command below, then run this check once more. |
+   | `STORAGE_ADAPTER_NOT_CONFIRMED` with any other line under the adapter summaries | An adapter is missing from `$Confirmed` or isn't a storage adapter, or the confirmed address is missing, has a different prefix length, or isn't `Preferred`. If an adapter was left out or mistyped, add or correct it in `$Confirmed` and run the check again, once. Otherwise, or if it still prints this line, don't remove anything and don't run step 4; contact Microsoft Support with the output. |
+   | `STORAGE_ADAPTER_NOT_CONFIRMED` again after you removed the listed addresses | Don't remove anything else and don't run step 4; contact Microsoft Support with the output. |
 
    Remove only an address the check lists. Never remove the confirmed address.
 
