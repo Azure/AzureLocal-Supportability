@@ -153,17 +153,16 @@ Use curl.exe to test exactly as the validator does:
 ```powershell
 # Test from any IP on the system (management IP)
 $endpoint = "https://management.azure.com"
-$curlCommand = "curl.exe -sS --connect-timeout 15 --max-time 20 `"$endpoint`" 2>&1"
-
-Write-Host "Running: $curlCommand" -ForegroundColor Cyan
-$result = Invoke-Expression $curlCommand
+Write-Host "Running: curl.exe -sS --connect-timeout 15 --max-time 20 $endpoint" -ForegroundColor Cyan
+$result = & curl.exe -sS --connect-timeout 15 --max-time 20 $endpoint 2>&1
+$text = ($result | Out-String)
 
 if ($LASTEXITCODE -eq 0) {
     Write-Host "✓ curl.exe succeeded" -ForegroundColor Green
-    Write-Host "Response (first 200 chars): $($result[0..200] -join '')" -ForegroundColor White
+    Write-Host "Response (first 200 chars): $($text.Substring(0, [Math]::Min(200, $text.Length)))" -ForegroundColor White
 } else {
     Write-Host "✗ curl.exe failed with exit code: $LASTEXITCODE" -ForegroundColor Red
-    Write-Host "Error: $result" -ForegroundColor Yellow
+    Write-Host "Error: $text" -ForegroundColor Yellow
 }
 ```
 
