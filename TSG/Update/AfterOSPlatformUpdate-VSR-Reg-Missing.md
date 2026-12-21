@@ -65,7 +65,7 @@ if ($Found) { "VSR_VERSION_FOUND: $Found" } else { 'VSR_VERSION_UNKNOWN' }
 **Stop here and confirm.** A person who manages the Azure Local instance finds the solution version that the system runs now. In the Azure portal, open your Azure Local instance and go to **Updates**. Use the current version. Do not use the version of the update that you are installing, or a later version. Step 3 checks this. Before Step 3, run the next step with `$SolutionVersion` set to that version.
 
 ## Step 2: Create the registry key and value
-Run this on each node. Paste or run the whole block at once. It makes no change on a node whose key already has a valid `VSRInfo` value. Leave `$SolutionVersion` empty to use the version that Step 1 found. Set it only to the version that a person confirmed in [If Step 1 prints `VSR_VERSION_UNKNOWN`](#if-step-1-prints-vsr_version_unknown). Step 2 makes no change when the version is not valid or is later than the failed update.
+Run this on each node. Paste or run the whole block at once. It makes no change on a node whose key already has a valid `VSRInfo` value. Leave `$SolutionVersion` empty to use the version that Step 1 found. Set it only to the version that a person confirmed in [If Step 1 prints `VSR_VERSION_UNKNOWN`](#if-step-1-prints-vsr_version_unknown). Step 2 makes no change when the version is not valid, or is the same as or later than the version of the failed update. It reads that version from the update service; if the update service lists no failed update, it uses 11.2510.1002.87, the update this article covers.
 
 **Changes:** Creates the folder `C:\Windows\System32\AzureLocalImage` if it does not exist. Creates the registry key `HKLM:\SYSTEM\CurrentControlSet\Services\VSR` if it does not exist, and adds its `VSRInfo` value only if that value does not exist. It never replaces an existing `VSRInfo` value, and it does not change other nodes.
 
@@ -78,7 +78,11 @@ $SolutionVersion = ''
     $Parsed = $null
     $TargetParsed = $null
     $Target = $null
-    try { $Target = @(@(Get-SolutionUpdate -ErrorAction SilentlyContinue) | Where-Object { "$($_.State)" -eq 'InstallationFailed' })[0].Version } catch { }
+    # The lowest version of any failed update. The version written must be earlier than it.
+    try { $Target = @(@(Get-SolutionUpdate -ErrorAction SilentlyContinue) | Where-Object { "$($_.State)" -eq 'InstallationFailed' -and [version]::TryParse("$($_.Version)", [ref]$TargetParsed) } | Sort-Object { [version]"$($_.Version)" })[0].Version } catch { }
+    # If the update service lists no failed update, use the update this article covers.
+    if (-not $Target) { $Target = '11.2510.1002.87' }
+    $TargetParsed = $null
     if (-not $SolutionVersion) {
         $FromUpdateService = $null
         try { $FromUpdateService = @(Get-SolutionUpdateEnvironment -ErrorAction SilentlyContinue)[0].CurrentVersion } catch { }
@@ -105,8 +109,8 @@ $SolutionVersion = ''
         "VSR_VERSION_UNKNOWN: $env:COMPUTERNAME no change made"
         return
     }
-    if ($Target -and [version]::TryParse("$Target", [ref]$TargetParsed) -and $TargetParsed -lt $Parsed) {
-        "VSR_VERSION_INVALID: $env:COMPUTERNAME $SolutionVersion is later than the failed update $Target, no change made"
+    if (-not [version]::TryParse("$Target", [ref]$TargetParsed) -or $Parsed -ge $TargetParsed) {
+        "VSR_VERSION_INVALID: $env:COMPUTERNAME $SolutionVersion is the version of the failed update $Target or later, no change made"
         return
     }
     if (-not (Test-Path -Path $ImageFolder)) { New-Item -Path $ImageFolder -ItemType Directory | Out-Null }
@@ -124,7 +128,7 @@ $SolutionVersion = ''
 | `VSR_KEY_CREATED` | Step 2 created the key and value. | Go to [Step 3](#step-3-confirm-the-registry-key). |
 | `VSR_KEY_PRESENT` | The key already exists. Step 2 made no change. | Go to [Step 3](#step-3-confirm-the-registry-key). |
 | `VSR_VERSION_UNKNOWN` | No valid version was found or set. Step 2 made no change. | Go to [If Step 1 prints `VSR_VERSION_UNKNOWN`](#if-step-1-prints-vsr_version_unknown). |
-| `VSR_VERSION_INVALID` | The version is later than the failed update. Step 2 made no change. | Go to [If Step 1 prints `VSR_VERSION_UNKNOWN`](#if-step-1-prints-vsr_version_unknown) and confirm the version again, once. If Step 2 prints `VSR_VERSION_INVALID` again, stop and contact Microsoft Support. |
+| `VSR_VERSION_INVALID` | The version is the version of the failed update, or later. Step 2 made no change. | Go to [If Step 1 prints `VSR_VERSION_UNKNOWN`](#if-step-1-prints-vsr_version_unknown) and confirm the version again, once. If Step 2 prints `VSR_VERSION_INVALID` again, stop and contact Microsoft Support. |
 | `VSR_VALUE_INVALID` | The key has a `VSRInfo` value that is not a valid solution version. Step 2 made no change. | Stop and contact Microsoft Support with the output. Do not retry the update. |
 | An error and no result line | The folder, key or value could not be created, or the value read back differs. | Do not retry the update. Contact Microsoft Support with the error. |
 
