@@ -90,6 +90,59 @@ stack-hci-vm   : 1.12.0
 
 Compare this against the expected list from Step 1. Any extension present here that is **not** in the ValidatedRecipe (e.g., `connectedmachine`, `azurestackhci` in the example above) is an **unmanaged extension** and should be removed before updating. These can be added back once the Solution Update completes.
 
+To make the comparison on a node without reading the two lists by eye, run this read-only check in Windows PowerShell on **every node**. It reads the extensions from the folder that the update uses, the one the machine environment variable `AZURE_EXTENSION_DIR` names, even when this session uses another folder. It prints one result line:
+
+```powershell
+& {
+    $vcNugetPath = Get-ASArtifactPath -NugetName 'Microsoft.AzureStack.VersionControl.Operations'
+    Import-Module "$vcNugetPath\content\Scripts\VersionControlHelpers.psm1" -Force -DisableNameChecking
+    $recipePath = Get-ValidatedRecipeJsonFilePath -TagsToInclude @('Azure')
+    # Keep ConvertFrom-Json in parentheses: Windows PowerShell 5.1 passes a JSON array down a pipeline as one object.
+    $recipe = (Get-Content $recipePath -Raw | ConvertFrom-Json)
+    $expected = @($recipe | Where-Object { $_.Type -eq 'AzCliExtension' } | ForEach-Object { $_.Name.Split('.')[-1] })
+    # Read the extensions from the folder the update uses (the machine AZURE_EXTENSION_DIR), not this session's folder.
+    $extensionDir = [string][Environment]::GetEnvironmentVariable('AZURE_EXTENSION_DIR', 'Machine')
+    if (-not $extensionDir -or -not (Test-Path -LiteralPath $extensionDir -PathType Container)) {
+        Write-Output "INCOMPATIBLE_EXTENSION_CHECK_UNAVAILABLE: the machine environment variable AZURE_EXTENSION_DIR ('$extensionDir') does not name an existing folder"
+        return
+    }
+    $previousDir = [Environment]::GetEnvironmentVariable('AZURE_EXTENSION_DIR', 'Process')
+    $previousAutoUpgrade = [Environment]::GetEnvironmentVariable('AZURE_AUTO-UPGRADE_ENABLE', 'Process')
+    $installed = $null
+    try {
+        [Environment]::SetEnvironmentVariable('AZURE_EXTENSION_DIR', $extensionDir, 'Process')
+        # So that az version can't start an automatic Az CLI upgrade.
+        [Environment]::SetEnvironmentVariable('AZURE_AUTO-UPGRADE_ENABLE', 'no', 'Process')
+        $installed = (az version --output json --only-show-errors | ConvertFrom-Json).extensions
+    } finally {
+        # Put back the session values; remove a variable that was not set before.
+        foreach ($v in @(@('AZURE_EXTENSION_DIR', $previousDir), @('AZURE_AUTO-UPGRADE_ENABLE', $previousAutoUpgrade))) {
+            if ($null -eq $v[1]) { Remove-Item -LiteralPath "Env:$($v[0])" -ErrorAction SilentlyContinue }
+            else { [Environment]::SetEnvironmentVariable($v[0], $v[1], 'Process') }
+        }
+    }
+    if ($expected.Count -eq 0 -or $null -eq $installed) {
+        Write-Output "INCOMPATIBLE_EXTENSION_CHECK_UNAVAILABLE"
+        return
+    }
+    $unmanaged = @($installed.PSObject.Properties | ForEach-Object { $_.Name } | Where-Object { $_ -notin $expected })
+    if ($unmanaged.Count -gt 0) {
+        Write-Output ("INCOMPATIBLE_EXTENSIONS_FOUND: " + ($unmanaged -join ', '))
+    } else {
+        Write-Output "INCOMPATIBLE_EXTENSIONS_NONE"
+    }
+}
+```
+
+| Result | Meaning | What to do |
+|---|---|---|
+| `INCOMPATIBLE_EXTENSIONS_FOUND: <names>` | These extensions on this node are not in the ValidatedRecipe | Remove only the listed extensions, as described in [Mitigation](#mitigation) |
+| `INCOMPATIBLE_EXTENSIONS_NONE` | Every installed extension on this node is a managed one | Nothing to remove on this node |
+| `INCOMPATIBLE_EXTENSION_CHECK_UNAVAILABLE` | The recipe, the update's extension folder or the installed list could not be read | Run Step 1 and the `az version` command above on this node and compare by hand |
+
+> [!WARNING]
+> Never remove an extension that the ValidatedRecipe lists (for example `arcappliance`, `customlocation`, `k8s-extension` or `stack-hci-vm`). Azure Local needs them.
+
 ## Mitigation
 
 Remove any **unmanaged extension** (not listed in the ValidatedRecipe) from **every node** in the cluster. You can run the following script from any node to remove the extension from all nodes at once:
