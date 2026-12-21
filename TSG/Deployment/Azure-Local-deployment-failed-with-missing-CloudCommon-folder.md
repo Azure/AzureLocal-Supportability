@@ -56,13 +56,13 @@ _**Note:** While the AzureEdgeLifecyleManager Extension Version 30.2503.0.881 ha
 
 # Mitigation Details
 
-The fix has three parts: copy the CloudCommon folder from the seed node to the machines that don't have it, unblock the copied files, and then resume the deployment. Run the PowerShell blocks in an elevated Windows PowerShell session. When this step fails, the machines aren't in a domain yet: the deployment joins them in a later step (joining machines to a domain before deployment is supported only from version 2604). So sign in with the deployment's local administrator account, which has the same name and password on every machine.
+The fix has four parts: copy the CloudCommon folder from the seed node to the machines that don't have it, confirm that every machine has it, unblock the copied files, and then resume the deployment. Run the PowerShell blocks in an elevated Windows PowerShell session. When this step fails, the machines aren't in a domain yet: the deployment joins them in a later step (joining machines to a domain before deployment is supported only from version 2604). So sign in with the deployment's local administrator account, which has the same name and password on every machine.
 
 ## Step 1: Fix the other machines by copying the CloudCommon folder from the seed node
 
 The copy works the same way as in the solution upgrade article, with one difference: this step runs in the deployment's first action, before the machines are joined to the domain and before the cluster is created. So the block can't read the other machines from the cluster or reach them with a domain account. You list the other machines by the management IP addresses the deployment uses, and the block asks once for the local administrator account and opens each session with it.
 
-**Operator action.** A person who can sign in to the seed node (or another machine where [Issue Validation](#issue-validation) printed `CLOUDCOMMON_PRESENT`), at its console or with Remote Desktop, with the deployment's local administrator account, opens Windows PowerShell as an administrator on it. In the block, they replace the `<management IP address>` entries with the management IP addresses of the other machines in the deployment, adding or removing entries so there's one for each, and run the block once. When the block asks for a credential, they enter the local administrator account and its password. Step 3 checks this. Done when Step 3 prints `CLOUDCOMMON_PRESENT` on every machine.
+**Operator action.** A person who can sign in to the seed node (or another machine where [Issue Validation](#issue-validation) printed `CLOUDCOMMON_PRESENT`), at its console or with Remote Desktop, with the deployment's local administrator account, opens Windows PowerShell as an administrator on it. In the block, they replace the `<management IP address>` entries with the management IP addresses of the other machines in the deployment, adding or removing entries so there's one for each, and run the block once. When the block asks for a credential, they enter the local administrator account and its password. Step 2 checks this. Done when Step 2 prints `CLOUDCOMMON_PRESENT` on every machine.
 
 The block opens a PowerShell remoting session to each address you list, with the credential you enter. On each machine whose CloudCommon folder is missing or has no module file, it copies `C:\Program Files\WindowsPowerShell\Modules\CloudCommon` to a temporary folder in `C:\Program Files\WindowsPowerShell` first, where only administrators can change files, so the module keeps those permissions when it's moved into place. It checks that every file arrived with the same size, and only then moves it into place, so a copy that fails partway never looks like a module. A folder that exists without a module file is renamed aside, not deleted. It doesn't change a machine whose folder already has a module file, and it removes the sessions when it's done.
 
@@ -145,40 +145,11 @@ The block opens a PowerShell remoting session to each address you list, with the
 
 | Result | What to do |
 | --- | --- |
-| `CLOUDCOMMON_COPY_DONE` | Go to Step 2. |
+| `CLOUDCOMMON_COPY_DONE` | Go to [Step 2](#step-2-confirm-every-machine-has-the-module). |
 | `CLOUDCOMMON_COPY_INCOMPLETE` | Fix the cause each `CLOUDCOMMON_COPY_FAILED` line names, and run the block again. It skips machines that already have the module. An address that's wrong, or a machine that isn't running, can't be reached. `Access is denied` or a logon failure means the account or password is wrong: enter the deployment's local administrator account. A message about `TrustedHosts` means this machine doesn't trust that address for remoting: check the list with `(Get-Item WSMan:\localhost\Client\TrustedHosts).Value`, and contact Microsoft Support rather than adding addresses to it. If it fails again, contact Microsoft Support. |
 | `CLOUDCOMMON_COPY_NOT_RUN` | Run the block on the machine the line describes, or fix the cause it names. |
 
-## Step 2: Unblock the CloudCommon files
-
-Run this block on each machine in the deployment. It removes the mark that Windows puts on files that came from another computer, which can stop PowerShell from loading the module.
-
-**Changes:** removes that mark from the files in `C:\Program Files\WindowsPowerShell\Modules\CloudCommon` on this machine. It doesn't change the files' content, and it changes nothing on a machine without the folder.
-
-```powershell
-& {
-    $path = Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules\CloudCommon'
-    if (-not (Test-Path -LiteralPath $path -PathType Container)) {
-        Write-Output "CLOUDCOMMON_MISSING: $path doesn't exist on $env:COMPUTERNAME. Nothing was changed."
-        return
-    }
-    try {
-        Get-ChildItem -LiteralPath $path -Recurse -File -Force -ErrorAction Stop | Unblock-File -ErrorAction Stop
-        Write-Output "CLOUDCOMMON_UNBLOCKED: $path on $env:COMPUTERNAME."
-    }
-    catch {
-        Write-Output "CLOUDCOMMON_UNBLOCK_FAILED: ${env:COMPUTERNAME}: $($_.Exception.Message)"
-    }
-}
-```
-
-| Result | What to do |
-| --- | --- |
-| `CLOUDCOMMON_UNBLOCKED` | When every machine prints it, go to [Step 3](#step-3-confirm-every-machine-has-the-module). |
-| `CLOUDCOMMON_MISSING` | This machine didn't get the folder. Go back to [Step 1](#step-1-fix-the-other-machines-by-copying-the-cloudcommon-folder-from-the-seed-node) once, then run this block again. If it still prints this result, contact Microsoft Support. |
-| `CLOUDCOMMON_UNBLOCK_FAILED` | Run the block again in an elevated session on that machine. If it fails again, contact Microsoft Support. |
-
-## Step 3: Confirm every machine has the module
+## Step 2: Confirm every machine has the module
 
 Run this read-only check on each machine in the deployment. It's the same check as in [Issue Validation](#issue-validation) and changes nothing.
 
@@ -207,9 +178,38 @@ Run this read-only check on each machine in the deployment. It's the same check 
 
 | Result | What to do |
 | --- | --- |
-| `CLOUDCOMMON_PRESENT` on every machine | Go to [Step 4](#step-4-retry-the-deployment). |
+| `CLOUDCOMMON_PRESENT` on every machine | Go to [Step 3](#step-3-unblock-the-cloudcommon-files). |
 | `CLOUDCOMMON_MISSING` on a machine | Go back to [Step 1](#step-1-fix-the-other-machines-by-copying-the-cloudcommon-folder-from-the-seed-node) once. If a machine still prints it after that, contact Microsoft Support. |
 | `CLOUDCOMMON_CHECK_UNAVAILABLE` | Run the check again in an elevated session on that machine. If it still prints this, contact Microsoft Support. |
+
+## Step 3: Unblock the CloudCommon files
+
+Run this block on each machine in the deployment. It removes the mark that Windows puts on files that came from another computer, which can stop PowerShell from loading the module.
+
+**Changes:** removes that mark from the files in `C:\Program Files\WindowsPowerShell\Modules\CloudCommon` on this machine. It doesn't change the files' content, and it changes nothing on a machine without the folder.
+
+```powershell
+& {
+    $path = Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules\CloudCommon'
+    if (-not (Test-Path -LiteralPath $path -PathType Container)) {
+        Write-Output "CLOUDCOMMON_MISSING: $path doesn't exist on $env:COMPUTERNAME. Nothing was changed."
+        return
+    }
+    try {
+        Get-ChildItem -LiteralPath $path -Recurse -File -Force -ErrorAction Stop | Unblock-File -ErrorAction Stop
+        Write-Output "CLOUDCOMMON_UNBLOCKED: $path on $env:COMPUTERNAME."
+    }
+    catch {
+        Write-Output "CLOUDCOMMON_UNBLOCK_FAILED: ${env:COMPUTERNAME}: $($_.Exception.Message)"
+    }
+}
+```
+
+| Result | What to do |
+| --- | --- |
+| `CLOUDCOMMON_UNBLOCKED` | When every machine prints it, go to [Step 4](#step-4-retry-the-deployment). |
+| `CLOUDCOMMON_MISSING` | The folder is gone from this machine, although Step 2 found it there. Don't retry the deployment. Contact Microsoft Support with the output of Step 2 and of this block. |
+| `CLOUDCOMMON_UNBLOCK_FAILED` | Run the block again in an elevated session on that machine. If it fails again, contact Microsoft Support. |
 
 ## Step 4: Retry the deployment
 

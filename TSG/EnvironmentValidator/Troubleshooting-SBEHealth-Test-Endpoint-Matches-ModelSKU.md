@@ -214,17 +214,18 @@ run. Run this right before you start the re-run, whether you start it here or fr
 
 It prints `SBE_RERUN_START_RECORDED` only after the time is saved. If it prints an error instead, don't start the re-run: fix the error (for example, run PowerShell as an administrator) and run the block again.
 
-Then start the re-run. In the Azure portal, open the cluster's **Updates** page and run update readiness again;
-or on a node, an administrator can trigger a fresh system health check with
-`Invoke-SolutionUpdatePrecheck -SystemHealth`:
+Then start the re-run. On the node, trigger a fresh system health check with `Invoke-SolutionUpdatePrecheck
+-SystemHealth`. (Running update readiness again from the cluster's **Updates** page in the Azure portal starts the same check.)
+
+**Changes:** starts a system health check. It changes no configuration.
 
 ```powershell
 # Trigger a fresh system health check (this re-runs the SBE health checks)
 Invoke-SolutionUpdatePrecheck -SystemHealth
-
-# Wait a few minutes, then check the health state
-Get-SolutionUpdateEnvironment | Format-List HealthState, HealthCheckDate
 ```
+
+The command returns as soon as the health check starts. The health check takes a while to finish; step 5 checks when it
+has finished.
 
 The `-SystemHealth` switch is what actually re-runs the health checks (a bare
 `Invoke-SolutionUpdatePrecheck` does not re-run them).

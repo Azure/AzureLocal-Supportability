@@ -38,7 +38,7 @@ Then run this read-only check in PowerShell on each node of your cluster. It pri
 | `VSR_KEY_PRESENT` on every node | The registry key and its value are in place on every node, so this article does not apply. | Do not change the registry. |
 
 # Mitigation Details
-Do Step 1 to Step 3 only on a node that printed `VSR_KEY_MISSING` or `VSR_VALUE_MISSING`. Do not change a node that printed `VSR_KEY_PRESENT`.
+Run Step 1 to Step 3 on each node. Step 2 changes only a node whose key or `VSRInfo` value is missing: on a node that printed `VSR_KEY_PRESENT` it makes no change.
 
 ## Step 1: Find the solution version for the fix
 This read-only check prints the solution version that each source on the node reports. The update service (`Get-SolutionUpdateEnvironment`) reports the solution version that the system runs now. `C:\ImageComposition\VSRInfo.json` is the solution version file that the product keeps on the node. The check prints `VSR_VERSION_FOUND` with the version to use, or `VSR_VERSION_UNKNOWN` when no source gives a valid version.
@@ -65,7 +65,7 @@ if ($Found) { "VSR_VERSION_FOUND: $Found" } else { 'VSR_VERSION_UNKNOWN' }
 **Stop here and confirm.** A person who manages the Azure Local instance finds the solution version that the system runs now. In the Azure portal, open your Azure Local instance and go to **Updates**. Use the current version. Do not use the version of the update that you are installing, or a later version. Step 3 checks this. Before Step 3, run the next step with `$SolutionVersion` set to that version.
 
 ## Step 2: Create the registry key and value
-Run this on the node that printed `VSR_KEY_MISSING` or `VSR_VALUE_MISSING`. Paste or run the whole block at once. Leave `$SolutionVersion` empty to use the version that Step 1 found. Set it only to the version that a person confirmed in [If Step 1 prints `VSR_VERSION_UNKNOWN`](#if-step-1-prints-vsr_version_unknown). Step 2 makes no change when the version is not valid or is later than the failed update.
+Run this on each node. Paste or run the whole block at once. It makes no change on a node whose key already has a valid `VSRInfo` value. Leave `$SolutionVersion` empty to use the version that Step 1 found. Set it only to the version that a person confirmed in [If Step 1 prints `VSR_VERSION_UNKNOWN`](#if-step-1-prints-vsr_version_unknown). Step 2 makes no change when the version is not valid or is later than the failed update.
 
 **Changes:** Creates the folder `C:\Windows\System32\AzureLocalImage` if it does not exist. Creates the registry key `HKLM:\SYSTEM\CurrentControlSet\Services\VSR` if it does not exist, and adds its `VSRInfo` value only if that value does not exist. It never replaces an existing `VSRInfo` value, and it does not change other nodes.
 
@@ -129,7 +129,7 @@ $SolutionVersion = ''
 | An error and no result line | The folder, key or value could not be created, or the value read back differs. | Do not retry the update. Contact Microsoft Support with the error. |
 
 ## Step 3: Confirm the registry key
-Run this read-only check on each node that you changed. It prints `VSR_KEY_PRESENT` when the key has a `VSRInfo` value with a valid solution version, `VSR_VALUE_MISSING` when the key has no such value, and `VSR_KEY_MISSING` when the key does not exist.
+Run this read-only check on each node. It prints `VSR_KEY_PRESENT` when the key has a `VSRInfo` value with a valid solution version, `VSR_VALUE_MISSING` when the key has no such value, and `VSR_KEY_MISSING` when the key does not exist.
 
 ```powershell
 & {
@@ -152,7 +152,7 @@ Run this read-only check on each node that you changed. It prints `VSR_KEY_PRESE
 
 | Result | What it means | What to do |
 |---|---|---|
-| `VSR_KEY_PRESENT` | The registry key and its value are in place on this node. | When every node that you changed prints this, go to [Step 4](#step-4-retry-the-update). |
+| `VSR_KEY_PRESENT` | The registry key and its value are in place on this node. | When every node prints this, go to [Step 4](#step-4-retry-the-update). |
 | `VSR_VALUE_MISSING` | The key exists, but `VSRInfo` has no valid solution version. | Run [Step 2](#step-2-create-the-registry-key-and-value) on this node once more, then this check. If it prints `VSR_VALUE_MISSING` again, stop and contact Microsoft Support. Do not retry the update. |
 | `VSR_KEY_MISSING` | Step 2 did not create the key on this node. | Stop here and contact Microsoft Support. Do not retry the update. |
 

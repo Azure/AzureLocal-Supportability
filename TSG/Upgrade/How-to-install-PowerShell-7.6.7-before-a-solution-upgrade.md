@@ -156,32 +156,54 @@ Then run the version check in [1. Check the installed version](#1-check-the-inst
 
 **[MEDIUM RISK]** This changes the machine-wide PowerShell installation and can interrupt management sessions or automation. Proceed only on nodes where step 1 found an older version, or a missing version with `PWSH7_NOT_REGISTERED` or `PWSH7_OLDER_REGISTERED`, the upgrade has not started, and the maintenance window is approved. Stop if any of these conditions is not met.
 
-Copy and paste the commands into an administrator PowerShell session on each node that needs the installation. **Expect that the session may terminate or disconnect during MSI installation.** Afterward, reopen or reconnect and verify the installed version as described below. The expected result is a fresh executable reporting **7.6.7**, not an uninterrupted installer session.
+Paste or run the whole block at once in an administrator PowerShell session on each node that needs the installation. It checks the installed version first and changes nothing on a node that already runs 7.6.7 or later. **Expect that the session may terminate or disconnect during MSI installation.** Afterward, reopen or reconnect and verify the installed version as described below. The expected result is a fresh executable reporting **7.6.7**, not an uninterrupted installer session.
 
 The block verifies that the MSI has a valid Microsoft signature before installation. If signature validation fails, **stop** and contact Microsoft support; do not skip the check or run the MSI manually.
 
 ```powershell
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
+& {
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
 
-$version = '7.6.7'
-$msi = Join-Path $env:TEMP "PowerShell-$version-win-x64.msi"
-$log = Join-Path $env:TEMP "PowerShell-$version-install.log"
+    $version = '7.6.7'
+    $pwsh = 'C:\Program Files\PowerShell\7\pwsh.exe'
+    if (Test-Path -LiteralPath $pwsh) {
+        $text = & $pwsh -NoLogo -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()'
+        if ([version](("$text".Trim()) -replace '-.*$', '') -ge [version]$version) {
+            "PWSH7_INSTALL_NOT_NEEDED: $text"
+            return
+        }
+    }
+    $msi = Join-Path $env:TEMP "PowerShell-$version-win-x64.msi"
+    $log = Join-Path $env:TEMP "PowerShell-$version-install.log"
 
-Invoke-WebRequest -UseBasicParsing `
-    -Uri "https://github.com/PowerShell/PowerShell/releases/download/v$version/PowerShell-$version-win-x64.msi" `
-    -OutFile $msi
+    Invoke-WebRequest -UseBasicParsing `
+        -Uri "https://github.com/PowerShell/PowerShell/releases/download/v$version/PowerShell-$version-win-x64.msi" `
+        -OutFile $msi
 
-$signature = Get-AuthenticodeSignature -LiteralPath $msi
-if ($signature.Status -ne 'Valid' -or
-    $signature.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') {
-    throw "MSI signature validation failed; a valid Microsoft signature is required. Status: $($signature.Status). File: $msi"
+    $signature = Get-AuthenticodeSignature -LiteralPath $msi
+    if ($signature.Status -ne 'Valid' -or
+        $signature.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') {
+        throw "MSI signature validation failed; a valid Microsoft signature is required. Status: $($signature.Status). File: $msi"
+    }
+
+    $arguments = "/i `"$msi`" /qn /norestart ALLUSERS=1 REGISTER_MANIFEST=1 ADD_PATH=1 /L*v `"$log`""
+    $process = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" `
+        -ArgumentList $arguments -Wait -PassThru
+    if ($process.ExitCode -in @(0, 3010)) {
+        "PWSH7_INSTALL_RAN: exit code $($process.ExitCode) (log: $log)"
+    } else {
+        "PWSH7_INSTALL_FAILED: exit code $($process.ExitCode) (log: $log)"
+    }
 }
-
-$arguments = "/i `"$msi`" /qn /norestart ALLUSERS=1 REGISTER_MANIFEST=1 ADD_PATH=1 /L*v `"$log`""
-Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" `
-    -ArgumentList $arguments -Wait
 ```
+
+| The block prints | What to do |
+| --- | --- |
+| `PWSH7_INSTALL_NOT_NEEDED` | This node already runs 7.6.7 or later. Nothing changed. Go to [3. Verify before starting the upgrade](#3-verify-before-starting-the-upgrade). |
+| `PWSH7_INSTALL_RAN` | The installer finished. Exit code 3010 means the installer asks for a restart: follow the cluster maintenance procedure before starting the upgrade. Go to [3. Verify before starting the upgrade](#3-verify-before-starting-the-upgrade). |
+| `PWSH7_INSTALL_FAILED` | The installer failed. Inspect the log the line names and contact Microsoft support. Don't run the block again. |
+| No result line, or the session ended | The installation may have ended the session. This is expected. Go to [3. Verify before starting the upgrade](#3-verify-before-starting-the-upgrade). |
 
 If the download fails, stop and resolve access to the official download before retrying. For installation errors or an unresolved result, use the verification and escalation guidance below rather than immediately rerunning or uninstalling PowerShell.
 
@@ -193,14 +215,9 @@ If the download fails, stop and resolve access to the official download before r
 
 The MSI may terminate the current PowerShell session or interrupt the remoting connection. For example, `Enter-PSSession` may return to the local prompt and display **The I/O operation has been aborted because of either a thread exit or an application request**. This may happen during installation and is **not, by itself, an installation failure**.
 
-Reopen PowerShell on the node, or reconnect if installing remotely, then check the installed executable.
+Reopen PowerShell on the node, or reconnect if installing remotely, then run the check in [1. Check the installed version](#1-check-the-installed-version) again.
 
-```powershell
-& 'C:\Program Files\PowerShell\7\pwsh.exe' -NoLogo -NoProfile -NonInteractive `
-    -Command '$PSVersionTable.PSVersion.ToString()'
-```
-
-Run the version check on the **target node**, not the local client after a disconnect. If the fresh executable reports **7.6.7**, verification has passed. **Do not rerun the installer just because the session ended or the remote connection dropped.**
+Run the version check on the **target node**, not the local client after a disconnect. Verification has passed when it prints `PWSH7_CURRENT`. **Do not rerun the installer just because the session ended or the remote connection dropped.**
 
 If PowerShell cannot start or still reports an older version, allow any in-progress installation to finish and inspect `%TEMP%\PowerShell-7.6.7-install.log` on the node before retrying. Use the same account that started installation to locate the log. Stop and contact Microsoft support for an actual installation failure or unresolved outcome.
 
