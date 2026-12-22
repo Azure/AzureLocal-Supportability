@@ -429,4 +429,4 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
    Write-Host "### AutoIP? [ $($storageIntent.IPOverride.EnableAutomaticIPGeneration) ] ###"
    ```
 
-   With AutoIP on, it prints `### AutoIP? [] ###` or `### AutoIP? [ true ] ###`. With AutoIP on, Network ATC assigns the storage addresses itself, so a mismatch that returns after the retry needs support to find why it assigns an address outside the confirmed subnet.
+   With AutoIP on, it prints `### AutoIP? [  ] ###` (the setting is empty, which means the default, on) or `### AutoIP? [ true ] ###`. With AutoIP on, Network ATC assigns the storage addresses itself, so a mismatch that returns after the retry needs support to find why it assigns an address outside the confirmed subnet.
