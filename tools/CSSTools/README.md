@@ -156,6 +156,7 @@ documented in this folder is not necessarily the newest version available for in
 
 | Release train | Documented module versions | Release notes |
 | --- | --- | --- |
+| 2612 | 1.2612.22.1 | [Release notes](./2612/README.md) |
 | 2609 | 1.2609.30.2, 1.2609.30.1 | [Release notes](./2609/README.md) |
 | 2608 | 1.2608.31.1 | [Release notes](./2608/README.md) |
 | 2607 | 1.2607.16.2249 | [Release notes](./2607/README.md) |
@@ -163,12 +164,12 @@ documented in this folder is not necessarily the newest version available for in
 | 2602 | 1.2602.24.1845 | [Release notes](./2602/README.md) |
 | 2512 | 1.2512.1.2240 | [Release notes](./2512/README.md) |
 
-Reference documentation for the **2609 release train**, through revision **1.2609.30.2**:
+Reference documentation for the **2612 release train**, through revision **1.2612.22.1**:
 
-- [Functions](./2609/functions/README.md): public commands, parameters, and examples.
-- [Insights](./2609/insights/README.md): diagnostic components, analyzers, and rules.
-- [Remediations](./2609/remediations/README.md): signed remediation scripts and prerequisites.
-- [Scripts](./2609/scripts/README.md): support scripts for CSS or Engineering-led scenarios.
+- [Functions](./2612/functions/README.md): public commands, parameters, and examples.
+- [Insights](./2612/insights/README.md): diagnostic components, analyzers, and rules.
+- [Remediations](./2612/remediations/README.md): signed remediation scripts and prerequisites.
+- [Scripts](./2612/scripts/README.md): support scripts for CSS or Engineering-led scenarios.
 
 Do not run remediation or support scripts as part of the basic diagnostic workflow.
 Review each script's applicability, prerequisites, workload impact, risk, and rollback
