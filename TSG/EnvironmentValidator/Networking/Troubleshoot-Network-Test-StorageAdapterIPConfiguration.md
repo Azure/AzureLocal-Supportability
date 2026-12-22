@@ -357,10 +357,50 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
 
    Remove only an address the check lists. Never remove the confirmed address.
 
+   > [!WARNING]
+   > Storage traffic (SMB to the other nodes) that uses the address you remove stops. The confirmed address stays in place, so storage traffic normally continues over it, but a connection that used only the removed address can drop.
+
+   **Plan for:** a time of low storage load, and one removal at a time, on one node at a time.
+
+   Before you remove anything, record the static IPv4 settings of every adapter on this node, so you can restore them. Run this read-only command and keep its output:
+
+   ```powershell
+   Get-NetIPAddress -AddressFamily IPv4 -PrefixOrigin Manual | Format-Table InterfaceAlias, IPAddress, PrefixLength, AddressState -AutoSize
+   ```
+
    **Changes:** Removes the one IPv4 address you name from the one storage adapter you name, on this node only.
 
    ```powershell
    Remove-NetIPAddress -InterfaceAlias "<storage adapter name>" -AddressFamily IPv4 -IPAddress "<IP address to remove>" -Confirm:$false
+   ```
+
+   After each removal, run this read-only check on the node. It prints `STORAGE_CONNECTIVITY_OK` when every cluster node is `Up` and every Cluster Shared Volume is `Online`. Otherwise it prints `STORAGE_CONNECTIVITY_DEGRADED` and the node or volume that isn't:
+
+   ```powershell
+   & {
+       $notUp = @(Get-ClusterNode -ErrorAction Stop | Where-Object { "$($_.State)" -ne 'Up' })
+       $notOnline = @(Get-ClusterSharedVolume -ErrorAction Stop | Where-Object { "$($_.State)" -ne 'Online' })
+       if ($notUp.Count -eq 0 -and $notOnline.Count -eq 0) {
+           Write-Output 'STORAGE_CONNECTIVITY_OK'
+       } else {
+           Write-Output 'STORAGE_CONNECTIVITY_DEGRADED'
+           foreach ($n in $notUp) { Write-Output ("node: {0} is {1}" -f $n.Name, $n.State) }
+           foreach ($v in $notOnline) { Write-Output ("volume: {0} is {1}" -f $v.Name, $v.State) }
+       }
+   }
+   ```
+
+   | Result | What to do |
+   |---|---|
+   | `STORAGE_CONNECTIVITY_OK` | Remove the next listed address, if any, then run the step 3 check once more. |
+   | `STORAGE_CONNECTIVITY_DEGRADED` | Stop: don't remove any other address and don't run step 4. Restore the address you removed with the command below, using the prefix length you recorded, then run this check again. If it still prints `STORAGE_CONNECTIVITY_DEGRADED`, contact Microsoft Support with both outputs and the settings you recorded. |
+
+   To restore a removed address (rollback):
+
+   **Changes:** Adds back the one IPv4 address you removed, with its recorded prefix length, to the one storage adapter you name, on this node only.
+
+   ```powershell
+   New-NetIPAddress -InterfaceAlias "<storage adapter name>" -IPAddress "<IP address you removed>" -PrefixLength "<recorded prefix length>"
    ```
 
 4. Run below script to make sure the storage intent is back to healthy state. This needs to be run only once on __one node of the cluster__:
@@ -374,11 +414,19 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
     }
     ```
 
-5. Now run the check in step 2 again on each node. If it prints `STORAGE_SUBNET_MISMATCH_REMAINS` again, then most likely you are using AutoIP
-   * Verify the storage intent automatic IP generation setting on __one node of the cluster__:
-     ```powershell
-     $storageIntent = Get-NetIntent | Where-Object {$_.IsStorageIntentSet -eq $true}
-     Write-Host "### AutoIP? [ $($storageIntent.IPOverride.EnableAutomaticIPGeneration) ] ###"
-     ```
-    The output of above call should be "### AutoIP? [] ###" or "### AutoIP? [ true ] ###"
-    Don't remove a different address to try again. Confirm the intended address with the deployment configuration as step 3 describes, and run the step 3 check. If it prints `STORAGE_ADAPTER_CONFIRMED_OK` and step 2 still prints `STORAGE_SUBNET_MISMATCH_REMAINS`, contact Microsoft Support with both outputs.
+5. Now run the check in step 2 again on each node.
+
+   | Result | What to do |
+   |---|---|
+   | `STORAGE_ADAPTER_SUBNET_OK` on every node | The storage adapters are fixed. |
+   | `STORAGE_SUBNET_MISMATCH_REMAINS` on any node | The intent retry added an address outside the confirmed subnet again. Don't remove any address again and don't retry the intent again. Run the AutoIP check below, then contact Microsoft Support with the step 2 output, the step 3 output and the AutoIP line. |
+   | Any other result | Follow its row in the step 2 table. |
+
+   This read-only check shows whether the storage intent generates storage IP addresses automatically (AutoIP). Run it on __one node of the cluster__:
+
+   ```powershell
+   $storageIntent = Get-NetIntent | Where-Object {$_.IsStorageIntentSet -eq $true}
+   Write-Host "### AutoIP? [ $($storageIntent.IPOverride.EnableAutomaticIPGeneration) ] ###"
+   ```
+
+   With AutoIP on, it prints `### AutoIP? [] ###` or `### AutoIP? [ true ] ###`. With AutoIP on, Network ATC assigns the storage addresses itself, so a mismatch that returns after the retry needs support to find why it assigns an address outside the confirmed subnet.
