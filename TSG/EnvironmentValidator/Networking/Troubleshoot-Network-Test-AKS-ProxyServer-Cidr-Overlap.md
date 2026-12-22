@@ -258,24 +258,37 @@ On a release before 2508, Learn describes no way to undo a machine's registratio
 
 ##### Verify Changes
 
-After making changes, verify the new configuration:
+After making changes, run this check on each machine. It reads the proxy that the machine now uses (WinHTTP and the `HTTP_PROXY` and `HTTPS_PROXY` machine variables) and sends one request to `https://www.microsoft.com` through the `HTTPS_PROXY` proxy. It changes nothing:
 
 ```powershell
-# Check WinHTTP proxy
-netsh winhttp show proxy
-
-# Check environment variables
-[Environment]::GetEnvironmentVariable("HTTP_PROXY", "Machine")
-[Environment]::GetEnvironmentVariable("HTTPS_PROXY", "Machine")
-
-# Test connectivity through new proxy
-$proxyUri = "http://newproxy.contoso.com:8080"
-$webRequest = [System.Net.WebRequest]::Create("https://www.microsoft.com")
-$webRequest.Proxy = New-Object System.Net.WebProxy($proxyUri)
-$response = $webRequest.GetResponse()
-$response.StatusCode
-$response.Close()
+& {
+    Write-Output "WinHTTP: $((netsh winhttp show proxy | Where-Object { $_ -match 'Proxy Server|Direct access' }) -join ' ')"
+    $httpProxy = [Environment]::GetEnvironmentVariable('HTTP_PROXY', 'Machine')
+    $httpsProxy = [Environment]::GetEnvironmentVariable('HTTPS_PROXY', 'Machine')
+    Write-Output "HTTP_PROXY: $httpProxy"
+    Write-Output "HTTPS_PROXY: $httpsProxy"
+    if (-not $httpsProxy) {
+        Write-Output 'PROXY_NOT_SET'
+        return
+    }
+    # Invoke-WebRequest needs a URI; a value such as proxy.contoso.com:8080 has no scheme.
+    $proxyUri = $httpsProxy
+    if ($proxyUri -notmatch '://') { $proxyUri = "http://$proxyUri" }
+    Write-Output "Proxy used for the test: $proxyUri"
+    try {
+        $response = Invoke-WebRequest -Uri 'https://www.microsoft.com' -Proxy $proxyUri -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
+        Write-Output "PROXY_CONNECT_OK: $($response.StatusCode) through $proxyUri"
+    } catch {
+        Write-Output "PROXY_CONNECT_FAILED: $proxyUri $($_.Exception.Message)"
+    }
+}
 ```
+
+| Result | What to do |
+|---|---|
+| `PROXY_CONNECT_OK` | This machine reaches the internet through its proxy. Check that the lines above it show the new proxy server, then run the check on the next machine. |
+| `PROXY_CONNECT_FAILED` | The request through the proxy failed. The line names the proxy and the error. Keep the old proxy working, and check the proxy server and its bypass list. If you changed the proxy with the update, undo it as described there. |
+| `PROXY_NOT_SET` | The machine has no `HTTPS_PROXY` value. If you removed the proxy with Option 3, this is expected. Otherwise the change didn't reach this machine: run the check in [Fix the proxy through Arc registration](#fix-the-proxy-through-arc-registration) on it and contact Microsoft Support with both outputs. |
 
 ##### Understanding the Impact
 

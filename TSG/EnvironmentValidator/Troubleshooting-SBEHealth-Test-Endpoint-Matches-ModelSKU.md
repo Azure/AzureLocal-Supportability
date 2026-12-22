@@ -110,19 +110,18 @@ Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath '*[System[(Event
     ForEach-Object { $_.Message | ConvertFrom-Json } |
     Where-Object { $_.Name -like '*Test-Endpoint-Matches-ModelSKU*' } |
     Select-Object -First 1 Name,
-        @{n='Status';e={$_.AdditionalData.Status}},
-        @{n='Detail';e={$_.AdditionalData.Detail}}
+        @{n='Status';e={switch ("$($_.Status)") {'0' {'SUCCESS'} '1' {'FAILURE'} '2' {'ERROR'} default {"$($_.Status)"}}}},
+        Description
 ```
 
 The `Name` on the node carries a domain prefix (`AzStackHci_SBEHealth_`) and can carry a node
 suffix, so the query uses `-like '*Test-Endpoint-Matches-ModelSKU*'` (leading and trailing wildcard)
-to match it. In this JSON the human-readable status and message live under `AdditionalData` (the
-top-level `Status` and `Severity` are numeric enums, and the top-level `Description` is a generic
-check description), which is why the query projects `AdditionalData.Status` and
-`AdditionalData.Detail`. When the model/SKU is not supported, `AdditionalData.Status` is `FAILURE`
-and `AdditionalData.Detail` reads *"System model '...' is not supported by SBE. Supported models:
-..."*, listing the models the manifest does support (so you can see whether this server's model is
-simply absent).
+to match it. In this JSON the top-level `Status` is a numeric enum (0 SUCCESS, 1 FAILURE, 2 ERROR),
+which the query decodes. This check writes its message in the top-level `Description`, not in
+`AdditionalData.Detail`, and it updates only the top-level `Status`, so `AdditionalData.Status` can
+read `SUCCESS` on a failure. When the model/SKU is not supported, `Status` is `FAILURE` and
+`Description` reads *"System model '...' is not supported by SBE. Supported models: ..."*, listing
+the models the manifest does support (so you can see whether this server's model is simply absent).
 
 ## Troubleshooting Steps
 
@@ -144,7 +143,7 @@ values so you know what the manifest must list:
 }
 ```
 
-Note the exact model and SKU strings. The failure detail (`AdditionalData.Detail`, from the step in
+Note the exact model and SKU strings. The failure message (`Description`, from the step in
 **Where this failure appears**) also lists the models the manifest currently supports, so compare
 that list against this model.
 
@@ -192,39 +191,142 @@ Do not edit the check. Resolve the model/SKU mismatch one of two ways:
 ### 4. Re-run the pre-update check
 
 Re-run the same pre-update / system health check that surfaced this warning so it re-evaluates the
-manifest. In the Azure portal, open the cluster's **Updates** page and run update readiness again;
-or on a node, an administrator can trigger a fresh system health check with
-`Invoke-SolutionUpdatePrecheck -SystemHealth`:
+manifest. First, record when you start the re-run, so step 5 reads only the results of this run. The
+results are written on the node that runs the health check, which may not be the node you're signed in
+to, so run this block on every node of the cluster, right before you start the re-run, whether you start
+it here or from the portal. It replaces any start time an earlier attempt left on the node.
+
+**Changes:** creates the folder `AzureLocal-SBEModelSKUCheck` under `$env:ProgramData` with one file,
+`rerun-start.txt`, that holds the current time. Nothing else changes. Step 6 removes it.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $folder = Join-Path $env:ProgramData 'AzureLocal-SBEModelSKUCheck'
+    $file = Join-Path $folder 'rerun-start.txt'
+    New-Item -ItemType Directory -Path $folder -Force | Out-Null
+    $start = (Get-Date).ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+    Set-Content -LiteralPath $file -Value $start -Encoding ASCII
+    # Read it back, so an old time that couldn't be replaced is never taken for this run's start.
+    if ((Get-Content -LiteralPath $file -Raw).Trim() -ne $start) { throw "The start time wasn't saved to $file." }
+    Write-Output "SBE_RERUN_START_RECORDED: $start"
+}
+```
+
+It prints `SBE_RERUN_START_RECORDED` only after the time is saved. If it prints an error on any node instead, don't start the re-run: fix the error (for example, run PowerShell as an administrator) and run the block again on that node.
+
+When every node has printed `SBE_RERUN_START_RECORDED`, start the re-run. On one node, trigger a fresh system health check with `Invoke-SolutionUpdatePrecheck
+-SystemHealth`. (Running update readiness again from the cluster's **Updates** page in the Azure portal starts the same check.)
+
+**Changes:** starts a system health check. It changes no configuration.
 
 ```powershell
 # Trigger a fresh system health check (this re-runs the SBE health checks)
 Invoke-SolutionUpdatePrecheck -SystemHealth
-
-# Wait a few minutes, then check the health state
-Get-SolutionUpdateEnvironment | Format-List HealthState, HealthCheckDate
 ```
+
+The command returns as soon as the health check starts. The health check takes a while to finish; step 5 checks when it
+has finished.
 
 The `-SystemHealth` switch is what actually re-runs the health checks (a bare
 `Invoke-SolutionUpdatePrecheck` does not re-run them).
 
 ### 5. Verify the fix
 
-Re-read the Event ID 17205 result (see **Where this failure appears**). A fixed check reports
-`Test-Endpoint-Matches-ModelSKU` with `AdditionalData.Status = SUCCESS` and an `AdditionalData.Detail`
-that the manifest *"has matching entries for the server model ... and SKU ..."* (or a benign skip, if
-you reset to the default endpoint). If you re-ran with `-SystemHealth`, confirm the overall result with
-`Get-SolutionUpdateEnvironment | Format-List HealthState, HealthCheckDate` and check that
-`HealthState` is `Success` (not `Failure`). In the portal, the SBE health check clears on the next
-validation pass.
+The health check takes a while to finish. Wait until it finishes, then run this check on the node where
+you started the re-run. It reads only the results written since the time step 4 recorded, so the failure from
+before the fix doesn't count. It changes nothing:
+
+```powershell
+& {
+    $file = Join-Path $env:ProgramData 'AzureLocal-SBEModelSKUCheck\rerun-start.txt'
+    if (-not (Test-Path -LiteralPath $file)) {
+        Write-Output 'SBE_RERUN_START_MISSING'
+        return
+    }
+    $start = [datetime]::Parse((Get-Content -LiteralPath $file -Raw).Trim(), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+    $since = $start.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture)
+    if ("$((Get-SolutionUpdateEnvironment -ErrorAction Stop).HealthState)" -eq 'InProgress') {
+        Write-Output 'SBE_RERUN_IN_PROGRESS'
+        return
+    }
+    try {
+        $events = @(Get-WinEvent -LogName AzStackHciEnvironmentChecker -FilterXPath "*[System[(EventID=17205) and TimeCreated[@SystemTime>='$since']]]" -ErrorAction Stop)
+    } catch {
+        if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw }
+        $events = @()
+    }
+    # Newest first
+    $results = @($events | ForEach-Object { $_.Message | ConvertFrom-Json } | Where-Object { "$($_.Name)" -like '*SBEHealth*' })
+    $modelSku = @($results | Where-Object { "$($_.Name)" -like '*Test-Endpoint-Matches-ModelSKU*' })
+    # The newest result for each node that was checked.
+    $latest = @($modelSku | Group-Object { "$($_.Name)|$($_.TargetName)|$($_.TargetResourceName)|$($_.TargetResourceID)" } |
+        ForEach-Object { $_.Group[0] })
+    $failing = @($latest | Where-Object { "$($_.Status)" -notin @('0', 'SUCCESS') })
+    # The check reports SUCCESS without comparing anything when it can't locate the validation module.
+    $notCompared = @($latest | Where-Object { "$($_.Status)" -in @('0', 'SUCCESS') -and "$($_.Description)" -like '*UpdateService.Validation*' })
+    $show = $latest
+    if ($failing.Count -gt 0) {
+        Write-Output "MODELSKU_STILL_FAILING: $($failing.Count) of $($latest.Count) result(s)"
+    } elseif ($notCompared.Count -gt 0) {
+        Write-Output "MODELSKU_VALIDATION_MODULE_MISSING: $($notCompared.Count) of $($latest.Count) result(s)"
+    } elseif ($latest.Count -gt 0) {
+        Write-Output "MODELSKU_SUCCESS: $($latest.Count) result(s)"
+    } else {
+        Write-Output "MODELSKU_NO_RESULT_SINCE_RERUN: $since"
+        # The check runs only after the node downloads the manifest, so show the newest connectivity result.
+        $show = @($results | Where-Object { "$($_.Name)" -like '*Test-Endpoint-Connectivity*' } | Select-Object -First 1)
+    }
+    foreach ($r in $show) {
+        $status = switch ("$($r.Status)") { '0' { 'SUCCESS' } '1' { 'FAILURE' } '2' { 'ERROR' } default { "$($r.Status)" } }
+        Write-Output "  $($r.Name): $status. $($r.Description)"
+    }
+}
+```
+
+| Result | What to do |
+|---|---|
+| `MODELSKU_SUCCESS` | Fixed. The newest result for every node the re-run checked passed. The lines after it show each node's message: the manifest has matching entries for the server's model and SKU, or the endpoint matches the default endpoint, so no model/SKU check is needed. Go to step 6. |
+| `MODELSKU_STILL_FAILING` | The re-run failed the check again for at least one node. The lines after it show the newest result for each node. If a failing line reads *"System model '...' is not supported by SBE"*, compare the supported models it lists with that node's model and SKU from step 1. If it shows another message, such as an error loading the validation module or reading the manifest, it isn't a model/SKU mismatch. Either way, see **When to escalate**. |
+| `MODELSKU_VALIDATION_MODULE_MISSING` | The check couldn't locate the `Microsoft.AzureStack.UpdateService.Validation` module for at least one node, so it compared nothing there, although that result reports `SUCCESS`. This isn't fixed. The lines after it show each node's message. See **When to escalate**. |
+| `SBE_RERUN_IN_PROGRESS` or `MODELSKU_NO_RESULT_SINCE_RERUN` | The health check hasn't finished or hasn't written results on this node yet. The check runs only after the node downloads the SBE manifest, so if the line after `MODELSKU_NO_RESULT_SINCE_RERUN` shows `Test-Endpoint-Connectivity` with `FAILURE`, see [Firewall blocks update discovery](../SolutionExtension/Firewall-blocks-update-discovery.md). Run the check again every 10 minutes, up to 6 times. The results are on the node that ran the health check, so also run it on the other nodes. If no node prints another result after the last time, contact Microsoft Support. |
+| `SBE_RERUN_START_MISSING` | Step 4's start time isn't recorded on this node. Run the step 4 record block on every node, re-run the health check, then run this check again. |
+
+If you re-ran with `-SystemHealth`, also confirm the overall result with `Get-SolutionUpdateEnvironment |
+Format-List HealthState, HealthCheckDate` and check that `HealthState` is `Success` (not `Failure`). In
+the portal, the SBE health check clears on the next validation pass.
+
+### 6. Clean up
+
+When you're done with this article, whatever the result (fixed, escalated, or stopped), run this on
+every node. A start time left on a node would let a later use of this article count results from before
+that later fix.
+
+**Changes:** removes the `AzureLocal-SBEModelSKUCheck` folder that step 4 created under
+`$env:ProgramData`, if it's there. Nothing else changes.
+
+```powershell
+& {
+    $folder = Join-Path $env:ProgramData 'AzureLocal-SBEModelSKUCheck'
+    if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction Stop }
+    if (Test-Path -LiteralPath $folder) { throw "The folder $folder is still there." }
+    Write-Output 'SBE_CHECK_FOLDER_REMOVED'
+}
+```
+
+It prints `SBE_CHECK_FOLDER_REMOVED` when the folder is gone from that node.
 
 ## When to escalate
 
+When you escalate, also run step 6 on every node once you're done with this article.
+
 - The override endpoint is correct for this hardware, but the OEM's manifest there still does not
   list this server's model or SKU. Escalate to the hardware partner (OEM) with this server's model
-  and SKU (step 1) and the "Supported models" list from the failure detail, so they can publish an
+  and SKU (step 1) and the "Supported models" list from the failure message, so they can publish an
   updated manifest.
-- The check reports it could not locate the `Microsoft.AzureStack.UpdateService.Validation` module,
-  or could not determine the default endpoint. That is not a model/SKU problem: confirm the LCM
+- Step 5 prints `MODELSKU_VALIDATION_MODULE_MISSING`, or a failing line reports an error loading the
+  `Microsoft.AzureStack.UpdateService.Validation` module, determining the default endpoint, or reading
+  the manifest. That is not a model/SKU problem: confirm the LCM
   extension is installed and the `Microsoft.AzureStack.UpdateService.Validation` nuget is present,
   and escalate with that detail.
 - The sibling SBE health checks also fail (see **Related**), which can indicate a broader SBE

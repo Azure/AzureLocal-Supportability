@@ -90,3 +90,27 @@ Adjust your firewall rules to allow outbound https (port 443) access to the foll
 **TIP:** To determine the redirection target, you can browse to the ManifestSource uri (on another system) and note the URL that it redirects to in your browser address bar.
 
 If in doubt, please review the documentation provided by your hardware vendor as part of the Solution Builder Extension (SBE) for guidance on firewall rules required to support their extension.
+
+# Verify the fix
+
+After you change the firewall rules, read the manifest result again on a node. This check changes nothing:
+
+```powershell
+& {
+    try {
+        $result = (Get-SolutionDiscoveryDiagnosticInfo -ErrorAction Stop).SbeManifestResult
+    } catch {
+        Write-Output "SBE_MANIFEST_READ_FAILED: $($_.Exception.Message)"
+        return
+    }
+    if ("$($result.Status)" -eq 'Ok') { Write-Output 'SBE_MANIFEST_OK' } else { Write-Output "SBE_MANIFEST_NOT_OK: $($result.Status)" }
+    $result | Format-List ManifestSource, Status, Description | Out-String | Write-Output
+}
+```
+
+Update discovery runs on its own about once an hour. Each run uses the manifest result fetched before it and refreshes that result in the background, so a fix shows only at the second run after it. The result this check reads is then kept for up to 30 minutes. So after a correct fix, the result can keep showing `ConnectionFailure` for up to about two and a half hours. Don't take a result read before then as proof that the fix failed.
+
+| Result | What to do |
+|---|---|
+| `SBE_MANIFEST_OK` | The manifest is reachable. Check that `Get-SolutionUpdate` lists the expected updates. |
+| `SBE_MANIFEST_NOT_OK: <status>` or `SBE_MANIFEST_READ_FAILED: <error>` | Run the check again every 30 minutes, up to 6 times (about three hours). If it still doesn't print `SBE_MANIFEST_OK` after the last time, check the firewall rules again for all 3 endpoints above, including the redirection target, and then contact Microsoft Support with the output. |

@@ -162,12 +162,49 @@ If you've resolved the underlying issue, you can retry the intent provisioning:
    Add-NetIntent -Name "<intent name>" ... # make sure include other parameters
    ```
 
-3. Monitor the intent status:
+3. Monitor the intent status. After a retry, Network ATC provisions every intent again about once a minute for about 5 minutes, so an intent can show a transient state (for example `Validating` or `Provisioning`) during that time even when the fix worked. Wait 6 minutes after the retry, then run this check. It changes nothing:
 
    ```powershell
-   # Monitor intent provisioning
-   Get-NetIntentStatus
+   & {
+       try {
+           $intentNames = @(Get-NetIntent -ErrorAction Stop | ForEach-Object { "$($_.IntentName)" })
+           $machines = @(Get-ClusterNode -ErrorAction Stop | ForEach-Object { "$($_.Name)" })
+           $status = @(Get-NetIntentStatus -ErrorAction Stop)
+       } catch {
+           Write-Output "INTENT_STATUS_NOT_FOUND: $($_.Exception.Message)"
+           return
+       }
+       if ($intentNames.Count -eq 0 -or $machines.Count -eq 0) {
+           Write-Output ('INTENT_STATUS_NOT_FOUND: found {0} intent(s) and {1} cluster machine(s)' -f $intentNames.Count, $machines.Count)
+           return
+       }
+       # Every intent must report Success and Completed on every cluster machine; a missing row isn't ready.
+       $problems = @()
+       foreach ($machine in $machines) {
+           foreach ($intentName in $intentNames) {
+               $rows = @($status | Where-Object { "$($_.Host)" -eq $machine -and "$($_.IntentName)" -eq $intentName })
+               $bad = @($rows | Where-Object { "$($_.ConfigurationStatus)" -ne 'Success' -or "$($_.ProvisioningStatus)" -ne 'Completed' })
+               if ($rows.Count -eq 0) {
+                   $problems += "  Intent $intentName on ${machine}: no status reported"
+               } elseif ($bad.Count -gt 0) {
+                   $problems += "  Intent $intentName on ${machine}: ConfigurationStatus $($bad[0].ConfigurationStatus), ProvisioningStatus $($bad[0].ProvisioningStatus)"
+               }
+           }
+       }
+       if ($problems.Count -eq 0) {
+           Write-Output ('INTENTS_SUCCESS: {0} intent(s) on {1} cluster machine(s)' -f $intentNames.Count, $machines.Count)
+       } else {
+           Write-Output 'INTENTS_NOT_SUCCESS'
+           $problems | ForEach-Object { Write-Output $_ }
+       }
+   }
    ```
+
+   | Result | What to do |
+   |---|---|
+   | `INTENTS_SUCCESS` | Every intent reports `Success` and `Completed` on every cluster machine. Re-run the Environment Validator. |
+   | `INTENTS_NOT_SUCCESS` | Run the check again once a minute, up to 5 more times. If it still prints `INTENTS_NOT_SUCCESS` after the last time, go back to [Step 1](#step-1-check-intent-status-details) for each intent and machine it lists. If you already did and the intent still doesn't reach `Success`, contact Microsoft Support with the output. |
+   | `INTENT_STATUS_NOT_FOUND` | The intents, cluster machines, or intent status couldn't be read, or none were found, so nothing is proven. Run `Get-NetIntent` and `Get-NetIntentStatus`, and contact Microsoft Support with the outputs. |
 
 ---
 

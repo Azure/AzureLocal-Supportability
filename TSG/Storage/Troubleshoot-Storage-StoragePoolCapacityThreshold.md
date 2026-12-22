@@ -1507,6 +1507,12 @@ Get-StorageJob
 Get-HealthFault
 ```
 
+The Health Service updates storage faults a few minutes after the change that clears them, so a
+capacity fault can still be listed for a few minutes after a correct fix. If `Get-HealthFault` still
+lists a storage pool capacity fault, run it again once a minute for up to 5 minutes. If the fault is
+still listed after that and the pool fill level above is below the threshold, see
+[When to escalate](#when-to-escalate).
+
 For an upgrade, re-run the solution update readiness check and confirm the
 capacity finding is resolved or accepted. When you are clearing the same warning
 across many sites, treat this readiness re-run as the per-site validation loop:

@@ -65,6 +65,44 @@ Note that this validator may report multiple failures in the `Detail` field. Eac
 }
 ```
 
+### Check the management adapters on this machine
+
+Run this read-only check in Windows PowerShell on the machine that the validator named. It finds the adapters of the management intent, and the `vManagement(<intent name>)` adapter when one exists. It then checks that at least one of them has an IPv4 address, an IPv4 default gateway and an IPv4 DNS server. It counts IPv4 DNS servers only, because Windows lists three IPv6 site-local default DNS servers (they start with `fec0`) on an adapter that has no DNS server set. It does not check the DHCP or VM switch requirements. Paste or run the whole block at once.
+
+```powershell
+& {
+    $intent = @(Get-NetIntent -ErrorAction Stop | Where-Object { $_.IsManagementIntentSet }) | Select-Object -First 1
+    if (-not $intent) {
+        Write-Output 'NO_MANAGEMENT_INTENT'
+        Write-Output 'This machine has no management intent. Check the adapters named in your deployment configuration with Get-NetIPConfiguration.'
+        return
+    }
+    $names = @(@($intent.NetAdapterNamesAsList | Where-Object { $_ }) + ('vManagement({0})' -f $intent.IntentName))
+    $configurations = @(Get-NetIPConfiguration -ErrorAction Stop | Where-Object { $names -contains $_.InterfaceAlias })
+    $details = New-Object System.Collections.Generic.List[string]
+    $ready = $false
+    foreach ($configuration in $configurations) {
+        $ipv4 = @($configuration.IPv4Address | Where-Object { $_.IPAddress })
+        $gateway = @($configuration.IPv4DefaultGateway | Where-Object { $_.NextHop })
+        $dnsServers = @($configuration.DNSServer |
+            Where-Object { $_.AddressFamily -eq 2 } |
+            ForEach-Object { $_.ServerAddresses } |
+            Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+        $details.Add(('{0}: IPv4 addresses {1}, IPv4 gateways {2}, IPv4 DNS servers {3}' -f $configuration.InterfaceAlias, $ipv4.Count, $gateway.Count, $dnsServers.Count))
+        if ($ipv4.Count -gt 0 -and $gateway.Count -gt 0 -and $dnsServers.Count -gt 0) { $ready = $true }
+    }
+    if ($ready) { Write-Output 'MANAGEMENT_ADAPTER_READINESS_NONE' } else { Write-Output 'MANAGEMENT_ADAPTER_READINESS_FOUND' }
+    if ($configurations.Count -eq 0) { Write-Output ('No management adapter has an IP interface. Adapters checked: ' + ($names -join ', ')) }
+    $details | ForEach-Object { Write-Output $_ }
+}
+```
+
+| The check prints | What it means | What to do |
+| --- | --- | --- |
+| `MANAGEMENT_ADAPTER_READINESS_FOUND` | No management adapter has an IPv4 address, an IPv4 default gateway and an IPv4 DNS server together. The lines after it show what each adapter has. | Go to the failure below that matches the validator's message. |
+| `MANAGEMENT_ADAPTER_READINESS_NONE` | At least one management adapter has an IPv4 address, a gateway and a DNS server. | Run the validation again. If it still fails, read its message; the DHCP and VM switch requirements are not part of this check. |
+| `NO_MANAGEMENT_INTENT` | This machine has no management intent yet, which is normal before deployment. | Check the adapters named in your deployment configuration with `Get-NetIPConfiguration`. |
+
 ---
 
 ### Failure: `[FAIL] Adapter [AdapterName] has invalid IP(s): [ip 1] with PrefixOrigin [Dhcp], Adapter [AdapterName 2] has valid IP(s): [ip 2] with PrefixOrigin [Manual].`
@@ -145,6 +183,10 @@ Note that this validator may report multiple failures in the `Detail` field. Eac
   ```powershell
   Set-DnsClientServerAddress -InterfaceAlias "AdapterName" -ServerAddresses @("DNS_Server1")
   ```
+
+### Verify the fix
+
+Run the check in [Check the management adapters on this machine](#check-the-management-adapters-on-this-machine) again. It prints `MANAGEMENT_ADAPTER_READINESS_NONE` when at least one management adapter has an IPv4 address, a gateway and a DNS server. Then run the validation again.
 
 ---
 

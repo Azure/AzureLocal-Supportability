@@ -162,19 +162,116 @@ foreach ($dnsServer in $dnsConfig.ServerAddresses) {
 
 ##### 5. Check Firewall Rules
 
-Ensure firewall is not blocking DNS:
+Two things on the node can block DNS: an outbound Block rule, or a firewall profile in use whose default outbound action is Block. This check reads the effective firewall state (local rules and Group Policy) for the profiles of the node's connected networks and lists what could block TCP or UDP port 53. It changes nothing:
 
 ```powershell
-# Check DNS Client firewall rule
-Get-NetFirewallRule -DisplayName "*DNS*" | Where-Object { $_.Enabled -eq $true } |
-    Select-Object DisplayName, Direction, Action, Enabled |
-    Format-Table -AutoSize
-
-# Ensure DNS Client rule is enabled
-Enable-NetFirewallRule -DisplayGroup "Network Discovery"
+& {
+    try {
+        $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop)
+    } catch {
+        Write-Output "FIREWALL_READ_FAILED: $($_.Exception.Message)"
+        return
+    }
+    try {
+        $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Direction Outbound -Enabled True -ErrorAction Stop)
+    } catch {
+        if ("$($_.CategoryInfo.Category)" -ne 'ObjectNotFound') {
+            Write-Output "FIREWALL_READ_FAILED: $($_.Exception.Message)"
+            return
+        }
+        $rules = @()
+    }
+    # Profiles in use: the categories of this node's connected networks (all three if they can't be read)
+    $inUse = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue | ForEach-Object {
+        switch ("$($_.NetworkCategory)") { 'DomainAuthenticated' { 'Domain' } 'Private' { 'Private' } 'Public' { 'Public' } }
+    } | Sort-Object -Unique)
+    if ($inUse.Count -eq 0) { $inUse = @('Domain', 'Private', 'Public') }
+    $defaultBlock = @($profiles | Where-Object { "$($_.Enabled)" -eq 'True' -and "$($_.DefaultOutboundAction)" -eq 'Block' -and "$($_.Name)" -in $inUse })
+    # Enabled outbound rules on a profile in use whose protocol and remote port can carry DNS (TCP or UDP port 53)
+    $unreadable = @()
+    $dnsRules = @($rules | Where-Object {
+        $ruleProfile = "$($_.Profile)"
+        try {
+            $pf = $_ | Get-NetFirewallPortFilter -ErrorAction Stop
+        } catch {
+            $unreadable += "$($_.Exception.Message)"
+            return $false
+        }
+        $port53 = @(@($pf.RemotePort) | Where-Object {
+            "$_" -eq 'Any' -or "$_" -eq '53' -or
+            ("$_" -match '^(\d+)-(\d+)$' -and [int]$Matches[1] -le 53 -and [int]$Matches[2] -ge 53) })
+        ($ruleProfile -eq 'Any' -or @($inUse | Where-Object { $ruleProfile -match $_ }).Count -gt 0) -and
+            "$($pf.Protocol)" -in @('TCP', 'UDP', 'Any') -and $port53.Count -gt 0
+    })
+    if ($unreadable.Count -gt 0) {
+        Write-Output "FIREWALL_READ_FAILED: the ports of $($unreadable.Count) rule(s) couldn't be read: $($unreadable[0])"
+        return
+    }
+    $blockRules = @($dnsRules | Where-Object { "$($_.Action)" -eq 'Block' })
+    $allowRules = @($dnsRules | Where-Object { "$($_.Action)" -eq 'Allow' })
+    if ($blockRules.Count -gt 0) { Write-Output "DNS_BLOCK_RULE_CANDIDATE: $($blockRules.Count) rule(s)" }
+    if ($defaultBlock.Count -gt 0) { Write-Output "FIREWALL_DEFAULT_OUTBOUND_BLOCK: $(@($defaultBlock.Name) -join ', ')" }
+    if ($blockRules.Count -eq 0 -and $defaultBlock.Count -eq 0) { Write-Output 'NO_LOCAL_DNS_BLOCK_FOUND' }
+    $show = @($blockRules)
+    if ($defaultBlock.Count -gt 0) { $show += $allowRules }
+    foreach ($r in $show) {
+        $pf = $r | Get-NetFirewallPortFilter
+        $af = $r | Get-NetFirewallAddressFilter
+        $app = $r | Get-NetFirewallApplicationFilter
+        $svc = $r | Get-NetFirewallServiceFilter
+        $iface = $r | Get-NetFirewallInterfaceFilter
+        Write-Output ("  {0} rule '{1}' ({2}): protocol {3}, remote port {4}, remote address {5}, program {6}, service {7}, interface {8}, profile {9}, source {10}" -f
+            $r.Action, $r.Name, $r.DisplayName, $pf.Protocol, (@($pf.RemotePort) -join ';'), (@($af.RemoteAddress) -join ';'),
+            $app.Program, $svc.Service, (@($iface.InterfaceAlias) -join ';'), $r.Profile, $r.PolicyStoreSourceType)
+    }
+}
 ```
 
-##### 6. Retry the Validation
+| Result | What to do |
+|---|---|
+| `NO_LOCAL_DNS_BLOCK_FOUND` | The node's firewall isn't blocking DNS. Go to step 6. |
+| `DNS_BLOCK_RULE_CANDIDATE` or `FIREWALL_DEFAULT_OUTBOUND_BLOCK` | Something on the node may block DNS. A listed rule is only a candidate until it is reviewed. Follow step 4 of [DNS server port 53](./Troubleshoot-Network-Test-InfraIP-DNS-Port-53.md#4-check-firewall-rules), which explains each result and who changes what. |
+| `FIREWALL_READ_FAILED: <error>` | The firewall state couldn't be read, so nothing is ruled out. Run the check again in an administrator session. If it fails again, contact Microsoft Support with the error. |
+
+##### 6. Check the Domain Secure Channel
+
+While a domain-joined node has no working DNS server, it can lose its secure channel to the domain controllers, and restoring the DNS servers doesn't always repair it. Name lookups and the validator can then pass while domain authentication from this node fails. After DNS works again (step 3), run this check on each node. It changes nothing:
+
+```powershell
+& {
+    $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+    if (-not $cs.PartOfDomain) {
+        Write-Output 'NOT_DOMAIN_JOINED'
+        return
+    }
+    try {
+        if (Test-ComputerSecureChannel -ErrorAction Stop) {
+            Write-Output "SECURE_CHANNEL_OK: $($cs.Domain)"
+        } else {
+            Write-Output "SECURE_CHANNEL_BROKEN: $($cs.Domain)"
+        }
+    } catch {
+        Write-Output "SECURE_CHANNEL_CHECK_FAILED: $($_.Exception.Message)"
+    }
+}
+```
+
+| Result | What to do |
+|---|---|
+| `SECURE_CHANNEL_OK: <domain>` or `NOT_DOMAIN_JOINED` | Nothing to repair. Go to step 7. |
+| `SECURE_CHANNEL_BROKEN: <domain>` | Reset the secure channel with the command below, then run this check again. If it still prints `SECURE_CHANNEL_BROKEN`, contact Microsoft Support with the output. |
+| `SECURE_CHANNEL_CHECK_FAILED: <error>` | The check couldn't run. Confirm step 3 resolves names, then run it again. If it fails again, contact Microsoft Support with the error. |
+
+**Changes:** resets this node's secure channel to a domain controller of the node's domain. The computer account, its password, and the DNS settings are not changed.
+
+```powershell
+& {
+    $domain = "$((Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).Domain)"
+    nltest "/sc_reset:$domain"
+}
+```
+
+##### 7. Retry the Validation
 
 After configuring DNS servers, re-run the Environment Validator.
 
