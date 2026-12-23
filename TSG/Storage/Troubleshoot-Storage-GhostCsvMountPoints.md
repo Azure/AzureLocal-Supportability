@@ -1981,6 +1981,8 @@ the lines after it give the details.
             $mount = $csv.SharedVolumeInfo.FriendlyVolumeName
             if ($mount -match $pattern) { $csvRoot += "$($csv.Name) is mounted at $mount" }
             if ("$($csv.State)" -ne 'Online') { $csvDown += "$($csv.Name) is $($csv.State)" }
+            # Get-ClusterResource doesn't return CSV disks, so a Failed CSV is counted here.
+            if ("$($csv.State)" -eq 'Failed') { $storageFailed += "$($csv.Name)" }
         }
     }
     catch { $notRead += "Get-ClusterSharedVolume failed: $($_.Exception.Message)" }
@@ -2035,7 +2037,7 @@ met:
 | Result | What it means | What to do |
 | --- | --- | --- |
 | `GHOST_CSV_VERIFY_CLEAN` | No numbered root and no reference to one on this node, every node is Up, every CSV is Online and none is mounted under a numbered root, and no cluster resource references a numbered path or has failed. | Run the check on the next node. When every node prints this result, the condition is resolved. |
-| `GHOST_CSV_VERIFY_STORAGE_FAILED` | A storage resource is in the Failed state: a Physical Disk resource (each CSV is one) or a Storage Pool. The `failed cluster resource` lines name it. | Do not clean up anything and do not continue on other nodes. Collect the evidence in [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support) and engage Microsoft Support. |
+| `GHOST_CSV_VERIFY_STORAGE_FAILED` | Storage is in the Failed state: a CSV, a Physical Disk resource, or a Storage Pool. The `cluster shared volume not Online` or `failed cluster resource` lines name it. | Do not clean up anything and do not continue on other nodes. Collect the evidence in [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support) and engage Microsoft Support. |
 | `GHOST_CSV_VERIFY_INCOMPLETE` | A query failed, or a disk in a VM's parent chain could not be found, checked or read (an unreachable share looks like a missing file), so the result is not known. The `not verified` lines say which. | Fix the cause that those lines name, then run the check again, once. If it prints this result again, collect the evidence in [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support) and engage Microsoft Support. |
 | `GHOST_CSV_VERIFY_NODE_NOT_UP` | A cluster node is Down or Paused, so it has not been checked. | When every node is Up again, run the check on every node. |
 | `GHOST_CSV_VERIFY_CSV_NOT_ONLINE` | A CSV is not Online, so references on it cannot be ruled out. | Wait until the CSV is Online, then run the check again, up to 3 times, a few minutes apart. If it is still not Online, collect the evidence in [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support) and engage Microsoft Support. |
