@@ -139,15 +139,15 @@ PSProvider                   : Microsoft.PowerShell.Core\Registry
 # Mitigation Details
 To resolve this issue, update the `ExcludeAdaptersByDescription` registry value to match the `InterfaceDescription` string in the output of `Get-NetAdapter`.  You can use the PowerShell block below to add the adapter's description to the list. It adds a description only when the list doesn't already contain it (an exact match that ignores case), so running it again changes nothing.  Note that this block needs to be run on each cluster node. The Cluster service reads the value only when it starts, so the new value takes effect on a node when its Cluster service restarts (restarting the node also works). The next section says how to do that one node at a time.
 
-**Changes:** On this node only, adds each matching adapter description to the end of the `ExcludeAdaptersByDescription` value under `HKLM:\SYSTEM\CurrentControlSet\Services\ClusSvc\Parameters`, keeping the value's registry type (if the value is missing, it is created as REG_SZ). Descriptions already in the list, the other entries, and their order stay the same. If no description is missing, nothing is written. The first run also saves the value as it was (whether it existed, its type, and its exact unexpanded text) to `C:\ProgramData\ExcludeAdaptersByDescription.before.xml`; a later run doesn't overwrite that file. [Undo the change](#undo-the-change) restores the value from it. The cluster uses the new value only after the Cluster service restarts on the node.
+**Changes:** On this node only, adds each matching adapter description to the end of the `ExcludeAdaptersByDescription` value under `HKLM:\SYSTEM\CurrentControlSet\Services\ClusSvc\Parameters`, keeping the value's registry type (if the value is missing, it is created as REG_SZ). Descriptions already in the list, the other entries, and their order stay the same. If no description is missing, nothing is written. The first run also saves the value as it was (whether it existed, its type, and its exact unexpanded text) in the registry key `HKLM:\SOFTWARE\AzureLocalSupportability\ClusSvcExclusionBaseline` (only administrators can write it); a later run doesn't overwrite it. [Undo the change](#undo-the-change) restores the value from it. The cluster uses the new value only after the Cluster service restarts on the node.
 
 ```PowerShell
 & {
     $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\ClusSvc\Parameters'
     $name = 'ExcludeAdaptersByDescription'
     $adapterMatch = 'NDIS'
-    # The value as it was before the first run. A later run doesn't overwrite it. The undo block restores it.
-    $baselineFile = Join-Path $env:ProgramData 'ExcludeAdaptersByDescription.before.xml'
+    # The value as it was before the first run, in a key only administrators can write. A later run doesn't overwrite it.
+    $baselineKey = 'HKLM:\SOFTWARE\AzureLocalSupportability\ClusSvcExclusionBaseline'
     try {
         $descriptions = @(Get-NetAdapter -ErrorAction Stop |
             Where-Object { "$($_.InterfaceDescription) $($_.Name)" -imatch $adapterMatch } |
@@ -169,8 +169,11 @@ To resolve this issue, update the `ExcludeAdaptersByDescription` registry value 
             }
             $current = [string]$item.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
         }
-        if (-not (Test-Path -LiteralPath $baselineFile)) {
-            [pscustomobject]@{ Exists = $exists; Kind = "$kind"; Value = $current } | Export-Clixml -LiteralPath $baselineFile -ErrorAction Stop
+        if (-not (Test-Path -LiteralPath $baselineKey)) {
+            $null = New-Item -Path $baselineKey -Force -ErrorAction Stop
+            $null = New-ItemProperty -LiteralPath $baselineKey -Name 'Exists' -Value ([int]$exists) -PropertyType DWord -ErrorAction Stop
+            $null = New-ItemProperty -LiteralPath $baselineKey -Name 'Kind' -Value "$kind" -PropertyType String -ErrorAction Stop
+            $null = New-ItemProperty -LiteralPath $baselineKey -Name 'Value' -Value $current -PropertyType String -ErrorAction Stop
         }
         $listed = @($current -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         $added = @()
@@ -467,7 +470,7 @@ This is the same read-only check as in [Check for this scenario](#check-for-this
 
 Use this only to take the fix back out, for example when support asks you to.
 
-**Changes:** On this node only, sets `ExcludeAdaptersByDescription` back to the value saved in `C:\ProgramData\ExcludeAdaptersByDescription.before.xml` before the fix: the same type and the exact unexpanded text, or no value if it didn't exist. The cluster uses the restored value only after the Cluster service restarts on the node.
+**Changes:** On this node only, sets `ExcludeAdaptersByDescription` back to the value saved in `HKLM:\SOFTWARE\AzureLocalSupportability\ClusSvcExclusionBaseline` before the fix: the same type and the exact unexpanded text, or no value if it didn't exist. The cluster uses the restored value only after the Cluster service restarts on the node.
 
 **Plan for:** The same rolling restart as for the fix. After it, the original issue is expected to return.
 
@@ -475,13 +478,23 @@ Use this only to take the fix back out, for example when support asks you to.
 & {
     $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\ClusSvc\Parameters'
     $name = 'ExcludeAdaptersByDescription'
-    $baselineFile = Join-Path $env:ProgramData 'ExcludeAdaptersByDescription.before.xml'
+    $baselineKey = 'HKLM:\SOFTWARE\AzureLocalSupportability\ClusSvcExclusionBaseline'
     try {
-        if (-not (Test-Path -LiteralPath $baselineFile)) {
-            Write-Output "EXCLUSION_UNDO_NO_BASELINE: $baselineFile doesn't exist. Nothing was changed."
+        if (-not (Test-Path -LiteralPath $baselineKey)) {
+            Write-Output "EXCLUSION_UNDO_NO_BASELINE: $baselineKey doesn't exist. Nothing was changed."
             return
         }
-        $before = Import-Clixml -LiteralPath $baselineFile -ErrorAction Stop
+        $saved = Get-Item -LiteralPath $baselineKey -ErrorAction Stop
+        $savedNames = @($saved.GetValueNames())
+        if (@('Exists', 'Kind', 'Value' | Where-Object { $savedNames -notcontains $_ }).Count -gt 0 -or @('String', 'ExpandString') -notcontains [string]$saved.GetValue('Kind')) {
+            Write-Output 'EXCLUSION_UNDO_FAILED: the saved value is incomplete or has an unexpected type. Nothing was changed.'
+            return
+        }
+        $before = [pscustomobject]@{
+            Exists = ([int]$saved.GetValue('Exists') -eq 1)
+            Kind   = [string]$saved.GetValue('Kind')
+            Value  = [string]$saved.GetValue('Value', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        }
         $existsNow = @((Get-Item -LiteralPath $key -ErrorAction Stop).GetValueNames()) -icontains $name
         if ($before.Exists) {
             Set-ItemProperty -LiteralPath $key -Name $name -Value ([string]$before.Value) -Type ([Microsoft.Win32.RegistryValueKind]$before.Kind) -ErrorAction Stop
@@ -511,7 +524,7 @@ Use this only to take the fix back out, for example when support asks you to.
 | --- | --- | --- |
 | `EXCLUSION_UNDO_RESTORED` | The value read back matches the saved one. | Run the block on the next node. When every node prints this, go to [Restart one node](#restart-one-node) and restart each node the same way as for the fix. |
 | `EXCLUSION_UNDO_NO_BASELINE` | This node has no saved value, so the block changed nothing. | Don't change the value by hand. Open a support request. |
-| `EXCLUSION_UNDO_FAILED` | The block couldn't restore the value, or the value read back doesn't match the saved one. | Don't restart this node. Run the block once more. If it prints `EXCLUSION_UNDO_FAILED` again, open a support request. |
+| `EXCLUSION_UNDO_FAILED` | The saved value is incomplete or has an unexpected type, the block couldn't restore the value, or the value read back doesn't match the saved one. | Don't restart this node. Run the block once more. If it prints `EXCLUSION_UNDO_FAILED` again, open a support request. |
 
 ### Finish the undo
 
