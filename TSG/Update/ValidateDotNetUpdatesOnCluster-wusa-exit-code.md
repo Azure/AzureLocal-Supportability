@@ -26,7 +26,7 @@ at ValidateDotNetUpdatesOnCluster, C:\NugetStore\Microsoft.AzureStack.Role.OsUpd
 # Issue Validation
 See example message above that you would see in Azure portal or action plan output. 
 
-To confirm the failure on the node named in the message, run this read-only check in an elevated Windows PowerShell session on that node. It reads the WUSA install results for .NET updates (`*NDP*.msu`) from the node's Setup log for the last 30 days. For each .msu file, only the newest result counts, so an older failure that a later install fixed doesn't show as a failure. It prints the times in UTC.
+To confirm the failure on the node named in the message, run this read-only check in an elevated Windows PowerShell session on that node. It reads the WUSA install results for .NET updates (`*NDP*.msu`) from the node's Setup log for the last 30 days. For each .msu file, only the newest result counts, so an older failure that a later install fixed doesn't show as a failure. A result with error 2359302 (the update is already installed) doesn't count as a failure. It prints the times in UTC.
 
 ```powershell
 & {
@@ -40,14 +40,17 @@ To confirm the failure on the node named in the message, run this read-only chec
     }
     $results = @(foreach ($e in $events) {
         if ("$($e.Message)" -match '[^\s"\\]*NDP[^\s"\\]*\.msu') {
-            [pscustomobject]@{ File = $Matches[0]; Id = $e.Id; Time = $e.TimeCreated; Text = ("$($e.Message)" -split "`r?`n")[0] }
+            [pscustomobject]@{ File = $Matches[0]; Id = $e.Id; Record = $e.RecordId; Time = $e.TimeCreated; Text = ("$($e.Message)" -split "`r?`n")[0] }
         }
     })
     # Only the newest result for each .msu file counts. An older failure that a later install fixed is ignored.
-    $latest = @($results | Group-Object File | ForEach-Object { $_.Group | Sort-Object Time -Descending | Select-Object -First 1 })
+    # The record ID orders the events; it always increases, so a daylight saving clock change can't reorder them.
+    $latest = @($results | Group-Object File | ForEach-Object { $_.Group | Sort-Object Record -Descending | Select-Object -First 1 })
+    # Error 2359302 (0x00240006) means the update is already installed, so it is not a failure.
+    $failed = @($latest | Where-Object { $_.Id -eq 3 -and $_.Text -notmatch '\b2359302\b' })
     if ($latest.Count -eq 0) { Write-Output 'WUSA_DOTNET_NO_RESULT' }
-    elseif (@($latest | Where-Object { $_.Id -eq 3 -and $_.Text -match '2147942405|0x80070005' }).Count -gt 0) { Write-Output 'WUSA_DOTNET_ACCESS_DENIED' }
-    elseif (@($latest | Where-Object { $_.Id -eq 3 }).Count -gt 0) { Write-Output 'WUSA_DOTNET_INSTALL_FAILED' }
+    elseif (@($failed | Where-Object { $_.Text -match '2147942405|0x80070005' }).Count -gt 0) { Write-Output 'WUSA_DOTNET_ACCESS_DENIED' }
+    elseif ($failed.Count -gt 0) { Write-Output 'WUSA_DOTNET_INSTALL_FAILED' }
     elseif (@($latest | Where-Object { $_.Id -eq 4 }).Count -gt 0) { Write-Output 'WUSA_DOTNET_RESTART_PENDING' }
     else { Write-Output 'WUSA_DOTNET_INSTALLED' }
     foreach ($r in $latest) {
@@ -62,7 +65,7 @@ To confirm the failure on the node named in the message, run this read-only chec
 | `WUSA_DOTNET_ACCESS_DENIED` | The newest install of a .NET update on this node failed with access denied (exit code 5). | Go to [Mitigation Details](#mitigation-details). |
 | `WUSA_DOTNET_INSTALL_FAILED` | The newest install of a .NET update on this node failed with another error. | Check the installed version as described in [Additional notes](#additional-notes), then go to [Mitigation Details](#mitigation-details). |
 | `WUSA_DOTNET_RESTART_PENDING` | The newest install of a .NET update on this node needed a restart to finish. The event stays in the log after the restart, so the check prints this result again after the node restarts. | If the node hasn't restarted since the time on the event ID 4 line, [restart the node](#restart-a-node-after-exit-code-3010). `(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime()` shows when the node last started, in UTC. After the restart, [check the .NET update on every node](#check-the-net-update-on-every-node) instead of running this check again. |
-| `WUSA_DOTNET_INSTALLED` | The newest install of each .NET update on this node succeeded. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
+| `WUSA_DOTNET_INSTALLED` | The newest install of each .NET update on this node succeeded, or reported that the update is already installed (error 2359302). | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
 | `WUSA_DOTNET_NO_RESULT` | No .NET update install was logged on this node in the last 30 days. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
 | `WUSA_LOG_READ_ERROR` | The Setup log couldn't be read, so the check tells you nothing about the installs. | Run the check once more in an elevated session on the node itself. If it prints `WUSA_LOG_READ_ERROR` again, [check the .NET update on every node](#check-the-net-update-on-every-node) instead. |
 
@@ -136,14 +139,17 @@ To confirm the result on this node, run the same read-only check as in [Issue Va
     }
     $results = @(foreach ($e in $events) {
         if ("$($e.Message)" -match '[^\s"\\]*NDP[^\s"\\]*\.msu') {
-            [pscustomobject]@{ File = $Matches[0]; Id = $e.Id; Time = $e.TimeCreated; Text = ("$($e.Message)" -split "`r?`n")[0] }
+            [pscustomobject]@{ File = $Matches[0]; Id = $e.Id; Record = $e.RecordId; Time = $e.TimeCreated; Text = ("$($e.Message)" -split "`r?`n")[0] }
         }
     })
     # Only the newest result for each .msu file counts. An older failure that a later install fixed is ignored.
-    $latest = @($results | Group-Object File | ForEach-Object { $_.Group | Sort-Object Time -Descending | Select-Object -First 1 })
+    # The record ID orders the events; it always increases, so a daylight saving clock change can't reorder them.
+    $latest = @($results | Group-Object File | ForEach-Object { $_.Group | Sort-Object Record -Descending | Select-Object -First 1 })
+    # Error 2359302 (0x00240006) means the update is already installed, so it is not a failure.
+    $failed = @($latest | Where-Object { $_.Id -eq 3 -and $_.Text -notmatch '\b2359302\b' })
     if ($latest.Count -eq 0) { Write-Output 'WUSA_DOTNET_NO_RESULT' }
-    elseif (@($latest | Where-Object { $_.Id -eq 3 -and $_.Text -match '2147942405|0x80070005' }).Count -gt 0) { Write-Output 'WUSA_DOTNET_ACCESS_DENIED' }
-    elseif (@($latest | Where-Object { $_.Id -eq 3 }).Count -gt 0) { Write-Output 'WUSA_DOTNET_INSTALL_FAILED' }
+    elseif (@($failed | Where-Object { $_.Text -match '2147942405|0x80070005' }).Count -gt 0) { Write-Output 'WUSA_DOTNET_ACCESS_DENIED' }
+    elseif ($failed.Count -gt 0) { Write-Output 'WUSA_DOTNET_INSTALL_FAILED' }
     elseif (@($latest | Where-Object { $_.Id -eq 4 }).Count -gt 0) { Write-Output 'WUSA_DOTNET_RESTART_PENDING' }
     else { Write-Output 'WUSA_DOTNET_INSTALLED' }
     foreach ($r in $latest) {
@@ -155,7 +161,7 @@ To confirm the result on this node, run the same read-only check as in [Issue Va
 
 | The check prints | What it means | What to do |
 | --- | --- | --- |
-| `WUSA_DOTNET_INSTALLED` | The newest install of each .NET update on this node succeeded. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
+| `WUSA_DOTNET_INSTALLED` | The newest install of each .NET update on this node succeeded, or reported that the update is already installed (error 2359302). | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
 | `WUSA_DOTNET_RESTART_PENDING` | The update is installed, and the node must restart to finish. The event stays in the log after the restart, so this check prints this result again after the node restarts. | [Restart the node](#restart-a-node-after-exit-code-3010) when it hasn't restarted since the time on the event ID 4 line. `(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime()` shows when the node last started, in UTC. Then [check the .NET update on every node](#check-the-net-update-on-every-node) instead of running this check again. |
 | `WUSA_DOTNET_ACCESS_DENIED` | The install ran from a remote session. | Run the install command on the node itself, for example over remote desktop, then run this check once more. If it prints `WUSA_DOTNET_ACCESS_DENIED` again, contact Microsoft Support. |
 | `WUSA_DOTNET_INSTALL_FAILED` | The install failed with another error. | Find the exit code in the table above. If the update still doesn't install, check the installed version as described in [Additional notes](#additional-notes), or contact Microsoft Support. |
