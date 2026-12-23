@@ -238,9 +238,9 @@ ExcludeAdaptersByDescription: Remote NDIS based Device,Remote NDIS Compatible De
 
 ### Restart one node
 
-Update the registry value above on every node first. The nodes then get their restart one at a time, starting with the node that owns the fewest roles. The readiness check in [Resume the node](#resume-the-node) lists how many roles each node owns. Run it and the placement check after it before the first node too, and follow their tables: a node restarts only after the readiness check prints `STORAGE_SETTLED` and the placement check prints `VM_PLACEMENT_OK` or `VM_PLACEMENT_NOT_USED`. For more information on each step, see [Suspend and resume Azure Local machines for planned maintenance operations](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance).
+Before the first node, every node must have its new value: the value from the registry block above for the fix, or the restored value from [Undo the change](#undo-the-change) for an undo. During an undo, don't run the registry block again. The nodes then get their restart one at a time, starting with the node that owns the fewest roles. The readiness check in [Resume the node](#resume-the-node) lists how many roles each node owns. Run it and the placement check after it before the first node too, and follow their tables: a node restarts only after the readiness check prints `STORAGE_SETTLED` and the placement check prints `VM_PLACEMENT_OK` or `VM_PLACEMENT_NOT_USED`. For more information on each step, see [Suspend and resume Azure Local machines for planned maintenance operations](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance).
 
-**Operator action.** Sign in to the node at its console or with Remote Desktop, and drain it with `Suspend-ClusterNode -Name <node name> -Drain -Wait`. On a cluster that runs Azure Local VMs, then sign in to another node that is Up, remove the drained node from the Azure Local VM configuration there with `Remove-MocPhysicalNode -NodeName <node name>` (the command refuses to remove the node it runs on), and confirm that `(Get-MocNode -Location (Get-MocConfig).cloudLocation).Name -contains '<node name>'` returns `False`. Done when the check below, run on the drained node, prints `NODE_DRAINED`.
+**Operator action.** Sign in to the node at its console or with Remote Desktop, and drain it with `Suspend-ClusterNode -Name <node name> -Drain -Wait`. On a cluster that runs Azure Local VMs, then sign in to another node that is Up, remove the drained node from the Azure Local VM configuration there with `Remove-MocPhysicalNode -NodeName <node name>` (the command refuses to remove the node it runs on), and confirm that `(Get-MocNode -Location (Get-MocConfig -ErrorAction Stop).cloudLocation -ErrorAction Stop).Name -contains '<node name>'` returns `False` with no error. If it shows an error, don't continue: resume the node as in [Resume the node](#resume-the-node), and open a support request. Done when the check below, run on the drained node, prints `NODE_DRAINED`.
 
 ```powershell
 & {
@@ -314,7 +314,7 @@ Run this block on the drained node.
 
 ### Resume the node
 
-**Operator action.** Sign in to the drained node at its console or with Remote Desktop, and resume it with `Resume-ClusterNode -Name <node name>`. If you removed it from the Azure Local VM configuration, sign in to another node that is Up, add it back there with `New-MocPhysicalNode -NodeName <node name>` (the command doesn't work on the node it adds, or while that node is Paused), and confirm that `(Get-MocNode -Location (Get-MocConfig).cloudLocation).Name -contains '<node name>'` returns `True`. Done when the readiness check below prints `STORAGE_SETTLED` and the placement check after it prints `VM_PLACEMENT_OK` or `VM_PLACEMENT_NOT_USED`.
+**Operator action.** Sign in to the drained node at its console or with Remote Desktop, and resume it with `Resume-ClusterNode -Name <node name>`. If you removed it from the Azure Local VM configuration, sign in to another node that is Up, add it back there with `New-MocPhysicalNode -NodeName <node name>` (the command doesn't work on the node it adds, or while that node is Paused), and confirm that `(Get-MocNode -Location (Get-MocConfig -ErrorAction Stop).cloudLocation -ErrorAction Stop).Name -contains '<node name>'` returns `True` with no error. Done when the readiness check below prints `STORAGE_SETTLED` and the placement check after it prints `VM_PLACEMENT_OK` or `VM_PLACEMENT_NOT_USED`.
 
 This read-only readiness check returns at once. It confirms that the cluster has another node to drain to, that its witness (if it has one) is Online, that every node is Up, that every virtual disk and storage pool is Healthy, and that no storage job is running. It also lists how many roles each node owns.
 
@@ -378,8 +378,15 @@ This read-only placement check confirms that, on a cluster that runs Azure Local
 ```powershell
 & {
     # On a cluster that runs Azure Local VMs, every node must be in the Azure Local VM configuration.
-    if (-not (Get-Command -Name Get-MocNode -ErrorAction SilentlyContinue)) {
-        Write-Output 'VM_PLACEMENT_NOT_USED: this node has no Azure Local VM configuration commands'
+    # A node that runs Azure Local VMs has the Azure Local VM agent service (wssdagent). Without the commands, that can't be checked.
+    $agent = Get-Service -Name wssdagent -ErrorAction SilentlyContinue
+    $command = Get-Command -Name Get-MocNode -ErrorAction SilentlyContinue
+    if (-not $agent -and -not $command) {
+        Write-Output 'VM_PLACEMENT_NOT_USED: this node has no Azure Local VM agent service and no Azure Local VM configuration commands'
+        return
+    }
+    if (-not $command) {
+        Write-Output 'VM_PLACEMENT_CHECK_FAILED: the Azure Local VM agent service is here, but the Azure Local VM configuration commands are not'
         return
     }
     try {
@@ -401,9 +408,9 @@ This read-only placement check confirms that, on a cluster that runs Azure Local
 | The check prints | What it means | What to do |
 | --- | --- | --- |
 | `VM_PLACEMENT_OK` | Every node is in the Azure Local VM configuration. | Go to the operator action in [Restart one node](#restart-one-node) for the next node that still needs a restart: a node that hasn't had one yet, or a node that [Verify the fix](#verify-the-fix) sent back for one more. When no node needs a restart, go to [Verify the fix](#verify-the-fix). After an undo, go to [Finish the undo](#finish-the-undo) instead. |
-| `VM_PLACEMENT_NOT_USED` | This cluster has no Azure Local VM configuration commands, so there is nothing to check. | The same as for `VM_PLACEMENT_OK`. |
+| `VM_PLACEMENT_NOT_USED` | This node has neither the Azure Local VM agent service nor the Azure Local VM configuration commands, so the cluster doesn't run Azure Local VMs from it. | The same as for `VM_PLACEMENT_OK`. |
 | `VM_PLACEMENT_MISSING` | A node isn't in the Azure Local VM configuration. The lines after the marker name it. | Go to the operator action in [Resume the node](#resume-the-node) and add the named node back, then run this check again. If it names the node again, open a support request. |
-| `VM_PLACEMENT_CHECK_FAILED` | The check couldn't read the Azure Local VM configuration. | Run the check once more. If it prints `VM_PLACEMENT_CHECK_FAILED` again, open a support request. |
+| `VM_PLACEMENT_CHECK_FAILED` | The check couldn't read the Azure Local VM configuration, or the node has the Azure Local VM agent service without the commands to read it. | Run the check once more. If it prints `VM_PLACEMENT_CHECK_FAILED` again, open a support request. |
 
 ### Verify the fix
 
