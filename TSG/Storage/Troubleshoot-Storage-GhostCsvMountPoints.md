@@ -1919,6 +1919,7 @@ the lines after it give the details.
     $csvDown  = @()
     $resRefs  = @()
     $failed   = @()
+    $storageFailed = @()
     $offline  = @()
 
     # Cluster membership. A node that is not Up cannot run this check, so it is not verified.
@@ -1946,8 +1947,10 @@ the lines after it give the details.
                 $depth = 0
                 while ($path -and $depth -lt 50) {
                     if ($path -match $pattern) { $refs += "$($vm.Name) disk -> $path" }
-                    # A disk file that does not exist ends the chain. One that exists but cannot be read is not verified.
-                    if (-not (Test-Path -LiteralPath $path)) { break }
+                    # A disk file that does not exist ends the chain. One that cannot be checked or read is not verified.
+                    try { $exists = Test-Path -LiteralPath $path -ErrorAction Stop }
+                    catch { $notRead += "$($vm.Name): cannot check $path"; break }
+                    if (-not $exists) { break }
                     try { $vhd = $path | Get-VHD -ErrorAction Stop }
                     catch { $notRead += "$($vm.Name): cannot read $path"; break }
                     $path = $vhd.ParentPath
@@ -1982,6 +1985,7 @@ the lines after it give the details.
     try {
         foreach ($res in @(Get-ClusterResource -ErrorAction Stop)) {
             if ("$($res.State)" -eq 'Failed') { $failed += "$($res.Name) in group $($res.OwnerGroup)" }
+            if (("$($res.State)" -eq 'Failed') -and ("$($res.ResourceType)" -in @('Physical Disk', 'Storage Pool'))) { $storageFailed += "$($res.Name)" }
             elseif ("$($res.State)" -ne 'Online') { $offline += "$($res.Name) is $($res.State)" }
             try {
                 foreach ($param in @($res | Get-ClusterParameter -ErrorAction Stop)) {
@@ -1998,6 +2002,7 @@ the lines after it give the details.
     # One result on the first line: the first condition in this order that is not met.
     $result = if ($notRead.Count) { 'GHOST_CSV_VERIFY_INCOMPLETE' }
               elseif ($notUp.Count) { 'GHOST_CSV_VERIFY_NODE_NOT_UP' }
+              elseif ($storageFailed.Count) { 'GHOST_CSV_VERIFY_STORAGE_FAILED' }
               elseif ($roots.Count) { 'GHOST_CSV_VERIFY_ROOTS_REMAIN' }
               elseif ($refs.Count) { 'GHOST_CSV_VERIFY_REFERENCE_FOUND' }
               elseif ($csvRoot.Count) { 'GHOST_CSV_VERIFY_CSV_UNDER_NUMBERED_ROOT' }
@@ -2028,6 +2033,7 @@ met:
 | `GHOST_CSV_VERIFY_CLEAN` | No numbered root and no reference to one on this node, every node is Up, every CSV is Online and none is mounted under a numbered root, and no cluster resource references a numbered path or has failed. | Run the check on the next node. When every node prints this result, the condition is resolved. |
 | `GHOST_CSV_VERIFY_INCOMPLETE` | A query failed, or a disk in a VM's parent chain exists but could not be read, so the result is not known. The `not verified` lines say which. | Fix the cause that those lines name, then run the check again, once. If it prints this result again, collect the evidence in [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support) and engage Microsoft Support. |
 | `GHOST_CSV_VERIFY_NODE_NOT_UP` | A cluster node is Down or Paused, so it has not been checked. | When every node is Up again, run the check on every node. |
+| `GHOST_CSV_VERIFY_STORAGE_FAILED` | A storage resource is in the Failed state: a Physical Disk resource (each CSV is one) or a Storage Pool. The `failed cluster resource` lines name it. | Do not clean up anything and do not continue on other nodes. Collect the evidence in [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support) and engage Microsoft Support. |
 | `GHOST_CSV_VERIFY_ROOTS_REMAIN` | A numbered root still exists on this node. | Run [Steps 1 to 3](#step-1-find-the-ghost-roots) again for this node, once, and follow the path they lead to. If the check prints this result again after that path, collect the evidence in [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support) and engage Microsoft Support. |
 | `GHOST_CSV_VERIFY_REFERENCE_FOUND` | A VM disk or one of its parent disks, a DVD drive, a VM folder, or an SMB open file on this node uses a numbered path. | Do not start the listed VM and do not delete anything. Return to [Step 3](#step-3-classify-what-you-found), once, and follow the path it gives for the reference. If the check prints this result again after that path, collect the evidence in [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support) and engage Microsoft Support. |
 | `GHOST_CSV_VERIFY_CSV_UNDER_NUMBERED_ROOT` | An active CSV is mounted under a numbered root. | Go to [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support). |
