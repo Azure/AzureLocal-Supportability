@@ -69,7 +69,8 @@ To confirm the failure on the node named in the message, run this read-only chec
     $missing = @($targets | Where-Object { @($latest | ForEach-Object { $_.File }) -notcontains $_ })
     # Error 2359302 (0x00240006) means the update is already installed, so it is not a failure.
     $failed = @($latest | Where-Object { $_.Id -eq 3 -and $_.Code -ne 2359302 })
-    $restart = @($latest | Where-Object { $_.Id -eq 4 -and $_.Utc -gt $lastBootUtc })
+    # WUSA can log "restart needed" (ID 4) and then "installed" (ID 2) for the same install, so check every result since the last start for ID 4.
+    $restart = @($results | Where-Object { $_.Id -eq 4 -and $_.Utc -gt $lastBootUtc })
     if (@($failed | Where-Object { $_.Code -eq 2147942405 }).Count -gt 0) { Write-Output 'WUSA_DOTNET_ACCESS_DENIED' }
     elseif ($failed.Count -gt 0) { Write-Output 'WUSA_DOTNET_INSTALL_FAILED' }
     elseif ($missing.Count -gt 0) { Write-Output 'WUSA_DOTNET_NO_RESULT' }
