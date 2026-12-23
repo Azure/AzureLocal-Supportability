@@ -256,7 +256,7 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
 
 3. **Stop here and confirm.** Before you remove any address, the administrator who manages the deployment finds, for each storage adapter on each node, the storage IP address and prefix length that the deployment configured. Look in the storage network settings used to deploy the instance (for example the storage adapter IP entries of the deployment template). If storage IPs were assigned automatically, the intended address is the one in the storage subnet of that adapter's storage VLAN. Do not choose an address only because step 2 lists it. Done when the intended address of every storage adapter is written down. If you can't confirm it, stop: don't remove any address and don't retry the intent. Contact Microsoft Support with the step 2 output.
 
-   Fill in `$Confirmed` with every storage adapter of this node and its confirmed address and prefix length, then run this read-only check on the node. It finds the node's storage adapters from the storage intent, as step 2 does, so an adapter left out of `$Confirmed` is reported. It prints `STORAGE_ADAPTER_CONFIRMED_OK` only when every storage adapter is listed and has its confirmed address, with the confirmed prefix length, in the `Preferred` state, and no static address outside the confirmed subnet. Otherwise it prints `STORAGE_ADAPTER_NOT_CONFIRMED` and a line that says why. When the confirmed address is in place, it lists each static address outside the confirmed subnet as the one to remove; it never lists the confirmed address:
+   Fill in `$Confirmed` with every storage adapter of this node and its confirmed address and prefix length, then run this read-only check on the node. It finds the node's storage adapters from the storage intent, as step 2 does, so an adapter left out of `$Confirmed` is reported. It prints `STORAGE_ADAPTER_CONFIRMED_OK` only when every storage adapter is listed and has its confirmed address, with the confirmed prefix length, in the `Preferred` state, and no other static address that is outside the confirmed subnet or has a different prefix length. Otherwise it prints `STORAGE_ADAPTER_NOT_CONFIRMED` and a line that says why. When the confirmed address is in place, it lists each other static address that is outside the confirmed subnet, or inside it with a different prefix length, as one to remove; it never lists the confirmed address:
 
    ```powershell
    $Confirmed = @{
@@ -337,9 +337,12 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
            # List removals only when the confirmed address is in place, and never the confirmed address itself.
            if ($self.Count -eq 0 -or [int]$self[0].PrefixLength -ne $prefix) { continue }
            $ips | Where-Object { "$($_.IPAddress)" -ne $parts[0] } | ForEach-Object {
-               if ([int]$_.PrefixLength -ne $prefix -or (Get-Bits $_.IPAddress).Substring(0, $prefix) -ne $wantBits) {
+               if ((Get-Bits $_.IPAddress).Substring(0, $prefix) -ne $wantBits) {
                    $ok = $false
                    $lines += "    outside the confirmed subnet, remove: $($_.IPAddress)"
+               } elseif ([int]$_.PrefixLength -ne $prefix) {
+                   $ok = $false
+                   $lines += "    prefix length $($_.PrefixLength), not $prefix, remove: $($_.IPAddress)"
                }
            }
        }
@@ -491,7 +494,7 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
    | Result | What to do |
    |---|---|
    | `STORAGE_ADAPTER_CONFIRMED_OK` on every node | The storage adapters are fixed. |
-   | `STORAGE_ADAPTER_NOT_CONFIRMED` with a `remove:` line on any node | An address outside the confirmed subnet is on a storage adapter after the intent retry. The check can't tell when or why it appeared. Don't remove any address again and don't retry the intent again. Run the AutoIP check below, then contact Microsoft Support with the step 2 output, the step 3 output and the AutoIP line. |
+   | `STORAGE_ADAPTER_NOT_CONFIRMED` with a `remove:` line on any node | After the intent retry, a storage adapter has a static address that is outside the confirmed subnet, or inside it with a different prefix length. The `remove:` line says which. The check can't tell when or why it appeared. Don't remove any address again and don't retry the intent again. Run the AutoIP check below, then contact Microsoft Support with the step 2 output, the step 3 output and the AutoIP line. |
    | `STORAGE_ADAPTER_NOT_CONFIRMED` with any other line on any node | After the retry, a confirmed address is missing, has a different prefix length, or isn't `Preferred`. Don't remove any address and don't retry the intent again. Contact Microsoft Support with the step 2 output and the step 3 output. |
 
    This read-only check shows whether the storage intent generates storage IP addresses automatically (AutoIP). Run it on __one node of the cluster__:
@@ -501,4 +504,4 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
    Write-Host "### AutoIP? [ $($storageIntent.IPOverride.EnableAutomaticIPGeneration) ] ###"
    ```
 
-   With AutoIP on, it prints `### AutoIP? [  ] ###` (the setting is empty, which means the default, on) or `### AutoIP? [ true ] ###`. With AutoIP on, Network ATC assigns the storage addresses itself, so support needs this line to find where an address outside the confirmed subnet comes from.
+   With AutoIP on, it prints `### AutoIP? [  ] ###` (the setting is empty, which means the default, on) or `### AutoIP? [ true ] ###`. With AutoIP on, Network ATC assigns the storage addresses itself, so support needs this line to find where an address outside the confirmed subnet, or with a different prefix length, comes from.
