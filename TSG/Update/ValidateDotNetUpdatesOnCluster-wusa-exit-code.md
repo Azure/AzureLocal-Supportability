@@ -26,7 +26,7 @@ at ValidateDotNetUpdatesOnCluster, C:\NugetStore\Microsoft.AzureStack.Role.OsUpd
 # Issue Validation
 See example message above that you would see in Azure portal or action plan output. 
 
-To confirm the failure on the node named in the message, run this read-only check in an elevated Windows PowerShell session on that node. It checks only the .NET update files (`*KB*NDP*.msu`) that the solution update staged, the same files that the failed step installs. For each of them, it reads the newest WUSA install result from the node's Setup log for the last 30 days, and takes the error code from the event's error code field. A restart-needed result counts as done when the node has restarted since. It prints the times in UTC.
+To confirm the failure on the node named in the message, run this read-only check in an elevated Windows PowerShell session on that node. It checks only the .NET update files (`*KB*NDP*.msu`) that the solution update staged, the same files that the failed step installs. For each of them, it reads the newest WUSA install result from the node's Setup log for the last 30 days, and takes the error code from the event's error code field. A restart-needed result counts as done when the node has restarted since, or when Windows no longer reports a pending servicing restart. It prints the times in UTC.
 
 ```powershell
 & {
@@ -70,7 +70,9 @@ To confirm the failure on the node named in the message, run this read-only chec
     # Error 2359302 (0x00240006) means the update is already installed, so it is not a failure.
     $failed = @($latest | Where-Object { $_.Id -eq 3 -and $_.Code -ne 2359302 })
     # WUSA can log "restart needed" (ID 4) and then "installed" (ID 2) for the same install, so check every result since the last start for ID 4.
-    $restart = @($results | Where-Object { $_.Id -eq 4 -and $_.Utc -gt $lastBootUtc })
+    # The last start is estimated from the clock, so also require the pending restart that Windows servicing records. A clock change alone can't ask for another restart.
+    $servicingRestart = Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'
+    $restart = @($results | Where-Object { $servicingRestart -and $_.Id -eq 4 -and $_.Utc -gt $lastBootUtc })
     if (@($failed | Where-Object { $_.Code -eq 2147942405 }).Count -gt 0) { Write-Output 'WUSA_DOTNET_ACCESS_DENIED' }
     elseif ($failed.Count -gt 0) { Write-Output 'WUSA_DOTNET_INSTALL_FAILED' }
     elseif ($missing.Count -gt 0) { Write-Output 'WUSA_DOTNET_NO_RESULT' }
@@ -91,8 +93,8 @@ To confirm the failure on the node named in the message, run this read-only chec
 | `WUSA_DOTNET_ACCESS_DENIED` | The newest install of a staged .NET update on this node failed with access denied (error 2147942405, 0x80070005). A common cause is an install that ran in a remote session. | Go to [Mitigation Details](#mitigation-details). |
 | `WUSA_DOTNET_INSTALL_FAILED` | The newest install of a staged .NET update on this node failed with another error. Its line shows the error code. | Check the installed version as described in [Additional notes](#additional-notes), then go to [Mitigation Details](#mitigation-details). |
 | `WUSA_DOTNET_NO_RESULT` | For at least one staged .NET update, no install result is logged on this node in the last 30 days. This doesn't prove that the installer didn't run: the result can be older, or the log can have been cleared. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
-| `WUSA_DOTNET_RESTART_PENDING` | The newest install of a staged .NET update on this node needs a restart to finish, and the node hasn't restarted since. | [Restart the node](#restart-a-node-after-exit-code-3010), then [check the .NET update on every node](#check-the-net-update-on-every-node). |
-| `WUSA_DOTNET_INSTALLED` | For each staged .NET update, the newest logged install on this node succeeded, reported that the update is already installed (error 2359302, 0x00240006), or needed a restart that the node has done since. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
+| `WUSA_DOTNET_RESTART_PENDING` | An install of a staged .NET update on this node needs a restart to finish: the node hasn't restarted since, and Windows reports a pending servicing restart. | [Restart the node](#restart-a-node-after-exit-code-3010), then [check the .NET update on every node](#check-the-net-update-on-every-node). |
+| `WUSA_DOTNET_INSTALLED` | For each staged .NET update, the newest logged install on this node succeeded, reported that the update is already installed (error 2359302, 0x00240006), or needed a restart that the node has done since or that Windows no longer reports as pending. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
 | `WUSA_DOTNET_NO_STAGED_FILE` | The check found no staged .NET update file, so it doesn't know which update to check. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
 | `WUSA_LOG_READ_ERROR` | The Setup log or the node's last start time couldn't be read, so the check tells you nothing about the installs. | Run the check once more in an elevated session on the node itself. If it prints `WUSA_LOG_READ_ERROR` again, [check the .NET update on every node](#check-the-net-update-on-every-node) instead. |
 
