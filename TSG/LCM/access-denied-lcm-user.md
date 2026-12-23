@@ -33,66 +33,128 @@ Connecting to remote server <ClusterName> failed with the following error messag
 
 ## Issue Validation
 
-Before running the following steps, please log into a node with the LCM user credential to ensure the credential works. If you do not know your LCM username, please view the [Retrieving your LCM (user deployment) username section](#retrieving-your-lcm-deployment-user-username). If you do not know your LCM user credentials, then you will need to recreate the LCM user and follow this document to ensure the LCM user is set up properly.
+Run these steps in an elevated PowerShell session on a cluster node. You don't need to sign in as the LCM user: Step 1 finds the LCM user by itself, and Step 2 checks that its credentials work. To look up the LCM username, see [Retrieving your LCM (deployment user) username](#retrieving-your-lcm-deployment-user-username). If you do not know your LCM user credentials, then you will need to recreate the LCM user and follow this document to ensure the LCM user is set up properly.
+
+### Retrieving your LCM (deployment user) username
+The LCM username is stored in the deployment configuration of the cluster. To read it, run the command below in an elevated PowerShell session on a cluster node. The command comes with the [Support Diagnostic Tool](https://learn.microsoft.com/en-us/azure/azure-local/manage/support-tools) (module `Microsoft.AzLocal.CSSTools`). It prints the username without the domain prefix, and it changes nothing.
+
+```powershell
+Get-AzsSupportLcmDeploymentUserName -ErrorAction Stop
+```
 
 ### Step 1: Check if LCM user is in the Local Administrators Group on all cluster nodes
-Run the script below on all cluster nodes. Replace the `$lcmUser` variable with your LCM (deployment) user, and fill in `$groupsContainingLCMUser` if not logged in as lcmUser. 
+Run the script below in an elevated PowerShell session on each cluster node. It reads the LCM username with `Get-AzsSupportLcmDeploymentUserName` and checks that account, not the account you signed in with. It finds the account and its groups by security identifier (SID), and checks whether the account is in the local Administrators group directly or through one of its groups. It changes nothing. It prints the account it checked and one result line that starts with one of the markers in the table after the script.
 
-```Powershell
+```powershell
 & {
-# Set your LCM user
-$lcmUser = 'DOMAIN\LCMUser'
-# If logged in as LCMUser, run script at this point. Otherwise go to next comment
-$groupsContainingLCMUser = (whoami /groups) |
-    Select-Object -Skip 6 |
-    ForEach-Object {
-        ($_ -split '\s{2,}')[0]
-    } |
-    Where-Object { $_ -and $_ -ne "===" }
-
-# If not logged in as lcmUser, manually populate groups lcmUser belongs to, and uncomment below
-<#$groupsContainingLCMUser = @(
-    'DOMAIN\Group1',
-    'DOMAIN\Group2',
-    'DOMAIN\Group3'
-)#>
-
-Write-Output "Checking if the LCM user or any of the specified groups are in the local Administrators group..."
-
-try {
-    $adminGroupMembers = Get-LocalGroupMember -Group 'Administrators' -ErrorAction Stop
-} catch {
-    Write-Error "Failed to retrieve Administrators group members. Error: $_"
-    return
-}
-
-$found = $false
-
-# Check if any of the groups are in the Administrators group
-foreach ($group in $groupsContainingLCMUser) {
-    if ($adminGroupMembers.Name -contains $group) {
-        Write-Output "Group '$group' is in the Administrators group."
-        $found = $true
+    if (-not (Get-Command -Name 'Get-AzsSupportLcmDeploymentUserName' -ErrorAction SilentlyContinue)) {
+        'LOCAL_ADMIN_MEMBERSHIP_USER_UNKNOWN: Get-AzsSupportLcmDeploymentUserName is not available. Install the Support Diagnostic Tool module (Microsoft.AzLocal.CSSTools).'
+        return
     }
-}
+    try {
+        $userName = "$(Get-AzsSupportLcmDeploymentUserName -ErrorAction Stop)".Trim()
+        $computer = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+    } catch {
+        "LOCAL_ADMIN_MEMBERSHIP_USER_UNKNOWN: Couldn't read the LCM username: $($_.Exception.Message)"
+        return
+    }
+    if (-not $userName -or $userName -match '\s') {
+        "LOCAL_ADMIN_MEMBERSHIP_USER_UNKNOWN: Get-AzsSupportLcmDeploymentUserName returned '$userName', not one username."
+        return
+    }
+    if (-not $computer.PartOfDomain) {
+        'LOCAL_ADMIN_MEMBERSHIP_USER_UNKNOWN: This machine is not joined to a domain, so the LCM user cannot be looked up here.'
+        return
+    }
 
-# Check if LCM user is directly in the Administrators group
-if ($adminGroupMembers.Name -contains $lcmUser) {
-    Write-Output "User '$lcmUser' is directly in the Administrators group."
-    $found = $true
-}
+    # The LCM username has no domain prefix. Look it up as <username>@<domain of this machine>.
+    $samName = $userName
+    if ($userName -match '^[^\\@]+\\([^\\@]+)$') { $samName = $Matches[1] }
+    if ($samName -match '@') { $logonName = $samName } else { $logonName = "$samName@$($computer.Domain)" }
 
-if ($found) {
-    Write-Output "$lcmUser has administrative rights either directly or via one of the specified groups."
-} else {
-    Write-Output "$lcmUser does NOT have administrative rights via the specified groups or directly."
-}
+    try {
+        $userSid = ([System.Security.Principal.NTAccount]$logonName).Translate([System.Security.Principal.SecurityIdentifier])
+        $account = $userSid.Translate([System.Security.Principal.NTAccount]).Value
+    } catch {
+        "LOCAL_ADMIN_MEMBERSHIP_USER_UNKNOWN: $logonName doesn't resolve to an account: $($_.Exception.Message)"
+        return
+    }
+    if ($userSid.Value -notlike 'S-1-5-21-*' -or $account.Split('\')[0] -eq $env:COMPUTERNAME) {
+        "LOCAL_ADMIN_MEMBERSHIP_USER_UNKNOWN: $logonName resolves to $account, which is not a domain account."
+        return
+    }
+    if ($userName -match '\\' -and $account -ne $userName) {
+        "LOCAL_ADMIN_MEMBERSHIP_USER_UNKNOWN: $logonName resolves to $account, not to $userName."
+        return
+    }
+    "LCM user: $account ($($userSid.Value))"
+
+    # SIDs of the local Administrators group members.
+    $memberSids = $null
+    $memberError = ''
+    try {
+        $memberSids = @(Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction Stop | ForEach-Object { "$($_.SID.Value)" })
+    } catch {
+        $memberError = $_.Exception.Message
+    }
+
+    # SIDs of the account's groups, as Windows builds them when the account signs in to this machine.
+    $tokenSids = $null
+    $tokenError = ''
+    try {
+        $identity = [System.Security.Principal.WindowsIdentity]::new($logonName)
+        try {
+            if ($identity.User.Value -eq $userSid.Value) {
+                $tokenSids = @($identity.Groups | ForEach-Object { "$($_.Value)" })
+            } else {
+                $tokenError = "the sign-in groups are for $($identity.User.Value), not $($userSid.Value)"
+            }
+        } finally {
+            $identity.Dispose()
+        }
+    } catch {
+        $tokenError = $_.Exception.Message
+    }
+
+    $direct = ($null -ne $memberSids) -and ($memberSids -contains $userSid.Value)
+    $viaGroups = @()
+    if (($null -ne $memberSids) -and ($null -ne $tokenSids)) {
+        $viaGroups = @($memberSids | Where-Object { $tokenSids -contains $_ })
+    }
+    $tokenAdmin = ($null -ne $tokenSids) -and ($tokenSids -contains 'S-1-5-32-544')
+
+    if ($direct) { 'The account is a direct member of the local Administrators group.' }
+    foreach ($groupSid in $viaGroups) {
+        $groupName = $groupSid
+        try { $groupName = ([System.Security.Principal.SecurityIdentifier]$groupSid).Translate([System.Security.Principal.NTAccount]).Value } catch { }
+        "The account is in the group $groupName ($groupSid), which is in the local Administrators group."
+    }
+    if ($tokenAdmin -and -not $direct -and $viaGroups.Count -eq 0) {
+        "The account's sign-in groups on this machine include the local Administrators group."
+    }
+
+    if ($direct -or $viaGroups.Count -gt 0 -or $tokenAdmin) {
+        "LOCAL_ADMIN_MEMBERSHIP_CONFIRMED: $account has administrative rights on $env:COMPUTERNAME."
+    } elseif ($null -eq $memberSids) {
+        "LOCAL_ADMIN_MEMBERSHIP_UNAVAILABLE: Couldn't read the members of the local Administrators group on ${env:COMPUTERNAME}: $memberError"
+    } elseif ($null -eq $tokenSids) {
+        "LOCAL_ADMIN_MEMBERSHIP_GROUPS_UNREADABLE: $account is not a direct member of the local Administrators group on $env:COMPUTERNAME, and its groups couldn't be read: $tokenError"
+    } else {
+        "LOCAL_ADMIN_MEMBERSHIP_MISSING: $account is not in the local Administrators group on $env:COMPUTERNAME, directly or through a group."
+    }
 }
 ```
 
-If the script prints `Failed to retrieve Administrators group members`, it stops there and checks nothing, so it isn't evidence that the LCM user is missing. Resolve that error first.
+| It prints | What it means | What to do |
+| --- | --- | --- |
+| `LOCAL_ADMIN_MEMBERSHIP_CONFIRMED` | The LCM user is in the local Administrators group on this machine, directly or through a group. | Run Step 1 on the next node. When every node prints this, go to [Step 2](#step-2-check-the-lcm-user-credentials-work-on-all-nodes). |
+| `LOCAL_ADMIN_MEMBERSHIP_MISSING` | The LCM user is not in the local Administrators group on this machine, directly or through a group. | Run the [mitigation](#add-the-lcm-user-to-the-local-administrators-group) on this machine. |
+| `LOCAL_ADMIN_MEMBERSHIP_GROUPS_UNREADABLE` | The LCM user is not a direct member, and this session couldn't read the account's groups. This can happen in a remote PowerShell session. | Run Step 1 once more on this machine, in a Remote Desktop or console session. If it prints this again, ask your Active Directory administrator for the account's groups, and compare them with the members of the local Administrators group. |
+| `LOCAL_ADMIN_MEMBERSHIP_USER_UNKNOWN` | The script couldn't identify the LCM user, so it checked nothing. The line says why: the Support Diagnostic Tool isn't installed, it returned no username, or the name doesn't resolve to a domain account. | Fix the reason it printed, see [Retrieving your LCM (deployment user) username](#retrieving-your-lcm-deployment-user-username), and run Step 1 once more. If it prints this again, contact Microsoft Support. |
+| `LOCAL_ADMIN_MEMBERSHIP_UNAVAILABLE` | The script couldn't read the members of the local Administrators group, and found no other proof of membership, so it can't decide. This isn't evidence that the LCM user is missing. `Get-LocalGroupMember` fails, for example, when the group holds an account that no longer exists. | Resolve the errors it printed, and run Step 1 once more. If it prints this again, contact Microsoft Support. |
 
-If the script shows that the `lcmUser` is not in the local Administrators group, then run the mitigation below:
+#### Add the LCM user to the local Administrators group
+Run this only on a machine where Step 1 printed `LOCAL_ADMIN_MEMBERSHIP_MISSING`. Replace `DOMAIN\LCMUser` with the account that Step 1 printed after `LCM user:`.
 
 **Changes:** adds the LCM user to the local Administrators group on this machine only. Run it on each machine where the check reported the user missing. To undo it, run `Remove-LocalGroupMember -Group 'Administrators' -Member <lcm_user>` on that machine.
 
@@ -108,6 +170,8 @@ try {
     Write-Error "Failed to add $lcmUser to the Administrators group. Error: $_"
 }
 ```
+
+Then run the Step 1 script on that machine once more. It prints `LOCAL_ADMIN_MEMBERSHIP_CONFIRMED` when the change worked. If it still prints `LOCAL_ADMIN_MEMBERSHIP_MISSING`, contact Microsoft Support.
 
 ### Step 2: Check the LCM user credentials work on all nodes
 Verify the LCM user credentials work with all iterations of Invoke-Command with and without CredSSP and using the hostname or the IP as the target:
