@@ -170,10 +170,23 @@ To resolve this issue, update the `ExcludeAdaptersByDescription` registry value 
             $current = [string]$item.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
         }
         if (-not (Test-Path -LiteralPath $baselineKey)) {
-            $null = New-Item -Path $baselineKey -Force -ErrorAction Stop
-            $null = New-ItemProperty -LiteralPath $baselineKey -Name 'Exists' -Value ([int]$exists) -PropertyType DWord -ErrorAction Stop
-            $null = New-ItemProperty -LiteralPath $baselineKey -Name 'Kind' -Value "$kind" -PropertyType String -ErrorAction Stop
-            $null = New-ItemProperty -LiteralPath $baselineKey -Name 'Value' -Value $current -PropertyType String -ErrorAction Stop
+            try {
+                $null = New-Item -Path $baselineKey -Force -ErrorAction Stop
+                $null = New-ItemProperty -LiteralPath $baselineKey -Name 'Exists' -Value ([int]$exists) -PropertyType DWord -ErrorAction Stop
+                $null = New-ItemProperty -LiteralPath $baselineKey -Name 'Kind' -Value "$kind" -PropertyType String -ErrorAction Stop
+                $null = New-ItemProperty -LiteralPath $baselineKey -Name 'Value' -Value $current -PropertyType String -ErrorAction Stop
+            }
+            catch {
+                Remove-Item -LiteralPath $baselineKey -Recurse -Force -ErrorAction SilentlyContinue
+                throw
+            }
+        }
+        # The undo needs a complete saved value, so don't change anything without one.
+        $saved = Get-Item -LiteralPath $baselineKey -ErrorAction Stop
+        $savedNames = @($saved.GetValueNames())
+        if (@('Exists', 'Kind', 'Value' | Where-Object { $savedNames -notcontains $_ }).Count -gt 0 -or @('String', 'ExpandString') -notcontains [string]$saved.GetValue('Kind')) {
+            Write-Output "EXCLUSION_UPDATE_FAILED: the value saved before the fix in $baselineKey is incomplete. Nothing was changed."
+            return
         }
         $listed = @($current -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         $added = @()
@@ -212,7 +225,7 @@ To resolve this issue, update the `ExcludeAdaptersByDescription` registry value 
 | `EXCLUSION_ALREADY_PRESENT` | The list on this node already contains the description, and the value read back lists it. Nothing was changed for it. | The same as for `EXCLUSION_ADDED`. |
 | `EXCLUSION_NO_MATCHING_ADAPTER` | No adapter on this node has a matching name or description. | Run `Get-NetAdapter` and check the `Name` and `InterfaceDescription` columns. If the BMC or IMDS adapter is listed under another name and description, open a support request. |
 | `EXCLUSION_UNEXPECTED_VALUE_TYPE` | The value exists but isn't a string value, so the block didn't change it. | Open a support request. |
-| `EXCLUSION_UPDATE_FAILED` | The block couldn't read the adapters, write the value, or confirm the value it read back. Don't restart this node. | Make sure the session is elevated, then run the block once more. If it prints `EXCLUSION_UPDATE_FAILED` again, open a support request. |
+| `EXCLUSION_UPDATE_FAILED` | The block couldn't read the adapters, save the value before the fix, write the value, or confirm the value it read back, or a value saved earlier is incomplete. Don't restart this node. | Make sure the session is elevated, then run the block once more. If it prints `EXCLUSION_UPDATE_FAILED` again, open a support request. |
 
 > :ledger: **NOTE**
 >
