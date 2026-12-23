@@ -133,26 +133,79 @@ PSProvider                   : Microsoft.PowerShell.Core\Registry
 ```
 
 # Mitigation Details
-To resolve this issue, update the `ExcludeAdaptersByDescription` registry value to match the `InterfaceDescription` string in the output of `Get-NetAdapter`.  You can use the PowerShell commands below to append the new name to the string.  Note that these commands will need to be run on each cluster node, and a reboot of the node is required for the new value to take effect.
+To resolve this issue, update the `ExcludeAdaptersByDescription` registry value to match the `InterfaceDescription` string in the output of `Get-NetAdapter`.  You can use the PowerShell block below to add the adapter's description to the list. It adds a description only when the list doesn't already contain it (an exact match that ignores case), so running it again changes nothing.  Note that this block needs to be run on each cluster node, and a reboot of the node is required for the new value to take effect.
+
+**Changes:** On this node only, adds each matching adapter description to the end of the `ExcludeAdaptersByDescription` value under `HKLM:\SYSTEM\CurrentControlSet\Services\ClusSvc\Parameters`, keeping the value's registry type (if the value is missing, it is created as REG_SZ). Descriptions already in the list, the other entries, and their order stay the same. If no description is missing, nothing is written. The cluster uses the new value only after the node restarts.
 
 ```PowerShell
-$REGDesc = (Get-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Services\Clussvc\Parameters -Name ExcludeAdaptersByDescription).ExcludeAdaptersByDescription
-$NDISDesc = (Get-NetAdapter | Where-Object{$_.InterfaceDescription -imatch "NDIS"}).InterfaceDescription
-New-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Services\Clussvc\Parameters -Name ExcludeAdaptersByDescription -Value $REGDesc","$NDISDesc -Force
+& {
+    $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\ClusSvc\Parameters'
+    $name = 'ExcludeAdaptersByDescription'
+    $adapterMatch = 'NDIS'
+    try {
+        $descriptions = @(Get-NetAdapter -ErrorAction Stop |
+            Where-Object { $_.InterfaceDescription -imatch $adapterMatch } |
+            ForEach-Object { ([string]$_.InterfaceDescription).Trim() } |
+            Where-Object { $_ } | Select-Object -Unique)
+        if ($descriptions.Count -eq 0) {
+            Write-Output "EXCLUSION_NO_MATCHING_ADAPTER: no adapter description matches '$adapterMatch'. Nothing was changed."
+            return
+        }
+        $item = Get-Item -LiteralPath $key -ErrorAction Stop
+        $kind = [Microsoft.Win32.RegistryValueKind]::String
+        $current = ''
+        if (@($item.GetValueNames()) -icontains $name) {
+            $kind = $item.GetValueKind($name)
+            if ($kind -ne [Microsoft.Win32.RegistryValueKind]::String -and $kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) {
+                Write-Output "EXCLUSION_UNEXPECTED_VALUE_TYPE: $name is $kind, not REG_SZ. Nothing was changed."
+                return
+            }
+            $current = [string]$item.GetValue($name, '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        }
+        $listed = @($current -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        $added = @()
+        $present = @()
+        foreach ($d in $descriptions) {
+            $known = @($listed + $added | Where-Object { [string]::Equals($_, $d, [StringComparison]::OrdinalIgnoreCase) })
+            if ($known.Count -gt 0) { $present += $d } else { $added += $d }
+        }
+        if ($added.Count -gt 0) {
+            $newValue = (@($current.TrimEnd(',')) + $added | Where-Object { $_ }) -join ','
+            Set-ItemProperty -LiteralPath $key -Name $name -Value $newValue -Type $kind -ErrorAction Stop
+        }
+        foreach ($d in $present) { Write-Output "EXCLUSION_ALREADY_PRESENT: $d" }
+        foreach ($d in $added) { Write-Output "EXCLUSION_ADDED: $d" }
+        $after = (Get-Item -LiteralPath $key -ErrorAction Stop).GetValue($name, '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        Write-Output ('{0}: {1}' -f $name, $after)
+    }
+    catch {
+        Write-Output "EXCLUSION_UPDATE_FAILED: $($_.Exception.Message)"
+    }
+}
 ```
+
+| The block prints | What it means | What to do |
+| --- | --- | --- |
+| `EXCLUSION_ADDED` | The description was added to the list on this node. | Run the block on the next node. When every node is done, go to [Restart each node to apply the fix](#restart-each-node-to-apply-the-fix). |
+| `EXCLUSION_ALREADY_PRESENT` | The list on this node already contains the description. Nothing was changed for it. | The same as for `EXCLUSION_ADDED`. |
+| `EXCLUSION_NO_MATCHING_ADAPTER` | No adapter on this node has a matching description. | Run `Get-NetAdapter` and check the `InterfaceDescription` column. If the BMC adapter is listed under another description, open a support request. |
+| `EXCLUSION_UNEXPECTED_VALUE_TYPE` | The value exists but isn't a string value, so the block didn't change it. | Open a support request. |
+| `EXCLUSION_UPDATE_FAILED` | The block couldn't read the adapters or write the value. | Make sure the session is elevated, then run the block once more. If it prints `EXCLUSION_UPDATE_FAILED` again, open a support request. |
+
 > :ledger: **NOTE**
 >
-> There is a second scenario where the legacy IMDS adapter "AZSHCI_HOST-IMDS_DO_NOT_MODIFY" may also cause a partitioned network to appear.  If this occurs, you can use the same script above to also add this adapter to the excluded list by modifying the `imatch` value from `"NDIS"` to `"AZSHCI_HOST-IMDS"` and running it again.  This script is written to append the additional values to the existing string, so if you are seeing both issues, you would run the script twice with the appropriate description to append both values.  You can run both scripts before performing the reboot to minimize downtime.
+> There is a second scenario where the legacy IMDS adapter "AZSHCI_HOST-IMDS_DO_NOT_MODIFY" may also cause a partitioned network to appear.  If this occurs, you can use the same block above to also add this adapter to the excluded list by changing `$adapterMatch` from `'NDIS'` to `'AZSHCI_HOST-IMDS'` and running it again.  The block adds each description only once, so if you are seeing both issues, run it once with each value.  You can run both before performing the reboot to minimize downtime.
 
 ```
-#The command above will automatically provide an output confirming the new registry value.
+#Example output when the description was missing:
 
-ExcludeAdaptersByDescription : Remote NDIS based Device,Remote NDIS Compatible Device,Remote NDIS Compatible Device #2
-PSPath                       : Microsoft.PowerShell.Core\Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\Clussvc\Parameters
-PSParentPath                 : Microsoft.PowerShell.Core\Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\Clussvc
-PSChildName                  : Parameters
-PSDrive                      : HKLM
-PSProvider                   : Microsoft.PowerShell.Core\Registry
+EXCLUSION_ADDED: Remote NDIS Compatible Device #2
+ExcludeAdaptersByDescription: Remote NDIS based Device,Remote NDIS Compatible Device,Remote NDIS Compatible Device #2
+
+#Example output when the block runs again:
+
+EXCLUSION_ALREADY_PRESENT: Remote NDIS Compatible Device #2
+ExcludeAdaptersByDescription: Remote NDIS based Device,Remote NDIS Compatible Device,Remote NDIS Compatible Device #2
 ```
 
 ## Restart each node to apply the fix
