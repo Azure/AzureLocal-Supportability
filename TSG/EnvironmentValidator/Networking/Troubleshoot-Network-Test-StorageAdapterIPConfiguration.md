@@ -362,7 +362,7 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
 
    **Plan for:** a time of low storage load, and one removal at a time, on one node at a time.
 
-   Before you remove anything, record the static IPv4 settings of every adapter on this node, so you can restore them the same way. This read-only check lists each static address with its prefix length, its state, the store that keeps it (`ActiveAndPersistent` survives a restart, `ActiveOnly` doesn't), and its `SkipAsSource` setting. Keep its output:
+   Before you remove anything, record the static IPv4 settings of every adapter on this node, so you can restore them the same way. This read-only check lists each static address with its prefix length, its state, the store that keeps it (`ActiveAndPersistent` survives a restart, `ActiveOnly` doesn't), and its `SkipAsSource` setting. For an address in both stores, it compares the two stores' settings and stops if they differ. Keep its output:
 
    ```powershell
    & {
@@ -382,18 +382,34 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
            Write-Output 'IP_RECORD_FAILED: no static IPv4 address was found on this node'
            return
        }
-       Write-Output 'IP_RECORD_OK'
+       $lines = @()
+       $differ = @()
        foreach ($a in $active) {
-           $kept = @($persistent | Where-Object { "$($_.InterfaceAlias)" -eq "$($a.InterfaceAlias)" -and "$($_.IPAddress)" -eq "$($a.IPAddress)" }).Count -gt 0
-           $store = if ($kept) { 'ActiveAndPersistent' } else { 'ActiveOnly' }
-           Write-Output ('{0}: {1}/{2} ({3}), store {4}, SkipAsSource {5}' -f $a.InterfaceAlias, $a.IPAddress, $a.PrefixLength, $a.AddressState, $store, $a.SkipAsSource)
+           $p = @($persistent | Where-Object { "$($_.InterfaceAlias)" -eq "$($a.InterfaceAlias)" -and "$($_.IPAddress)" -eq "$($a.IPAddress)" })
+           $store = 'ActiveOnly'
+           if ($p.Count -gt 0) {
+               $store = 'ActiveAndPersistent'
+               # A rollback restores one prefix length and one SkipAsSource value in both stores, so they must match.
+               if ([int]$p[0].PrefixLength -ne [int]$a.PrefixLength -or [bool]$p[0].SkipAsSource -ne [bool]$a.SkipAsSource) {
+                   $differ += ('{0}: {1} is /{2} SkipAsSource {3} in the active store, /{4} SkipAsSource {5} in the persistent store' -f $a.InterfaceAlias, $a.IPAddress, $a.PrefixLength, $a.SkipAsSource, $p[0].PrefixLength, $p[0].SkipAsSource)
+               }
+           }
+           $lines += ('{0}: {1}/{2} ({3}), store {4}, SkipAsSource {5}' -f $a.InterfaceAlias, $a.IPAddress, $a.PrefixLength, $a.AddressState, $store, $a.SkipAsSource)
        }
+       if ($differ.Count -gt 0) {
+           Write-Output 'IP_RECORD_STORES_DIFFER'
+           $differ | ForEach-Object { Write-Output $_ }
+           return
+       }
+       Write-Output 'IP_RECORD_OK'
+       $lines | ForEach-Object { Write-Output $_ }
    }
    ```
 
    | Result | What to do |
    |---|---|
    | `IP_RECORD_OK` | Keep the output, then remove the first listed address as below. |
+   | `IP_RECORD_STORES_DIFFER` | An address has a different prefix length or `SkipAsSource` setting in its active and persistent stores, so a rollback couldn't restore both exactly. Don't remove any address and don't run step 4. Contact Microsoft Support with the output. |
    | `IP_RECORD_FAILED` | Don't remove any address and don't run step 4. Run the check once more; if it prints `IP_RECORD_FAILED` again, contact Microsoft Support with the output. |
 
    **Changes:** Removes the one IPv4 address you name from the one storage adapter you name, on this node only.
@@ -475,7 +491,7 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
    | Result | What to do |
    |---|---|
    | `STORAGE_ADAPTER_CONFIRMED_OK` on every node | The storage adapters are fixed. |
-   | `STORAGE_ADAPTER_NOT_CONFIRMED` with a `remove:` line on any node | The intent retry added an address outside the confirmed subnet again. Don't remove any address again and don't retry the intent again. Run the AutoIP check below, then contact Microsoft Support with the step 2 output, the step 3 output and the AutoIP line. |
+   | `STORAGE_ADAPTER_NOT_CONFIRMED` with a `remove:` line on any node | An address outside the confirmed subnet is on a storage adapter after the intent retry. The check can't tell when or why it appeared. Don't remove any address again and don't retry the intent again. Run the AutoIP check below, then contact Microsoft Support with the step 2 output, the step 3 output and the AutoIP line. |
    | `STORAGE_ADAPTER_NOT_CONFIRMED` with any other line on any node | After the retry, a confirmed address is missing, has a different prefix length, or isn't `Preferred`. Don't remove any address and don't retry the intent again. Contact Microsoft Support with the step 2 output and the step 3 output. |
 
    This read-only check shows whether the storage intent generates storage IP addresses automatically (AutoIP). Run it on __one node of the cluster__:
@@ -485,4 +501,4 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
    Write-Host "### AutoIP? [ $($storageIntent.IPOverride.EnableAutomaticIPGeneration) ] ###"
    ```
 
-   With AutoIP on, it prints `### AutoIP? [  ] ###` (the setting is empty, which means the default, on) or `### AutoIP? [ true ] ###`. With AutoIP on, Network ATC assigns the storage addresses itself, so a mismatch that returns after the retry needs support to find why it assigns an address outside the confirmed subnet.
+   With AutoIP on, it prints `### AutoIP? [  ] ###` (the setting is empty, which means the default, on) or `### AutoIP? [ true ] ###`. With AutoIP on, Network ATC assigns the storage addresses itself, so support needs this line to find where an address outside the confirmed subnet comes from.
