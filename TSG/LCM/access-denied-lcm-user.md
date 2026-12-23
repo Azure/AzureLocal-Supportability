@@ -43,7 +43,7 @@ Get-AzsSupportLcmDeploymentUserName -ErrorAction Stop
 ```
 
 ### Step 1: Check if LCM user is in the Local Administrators Group on all cluster nodes
-Run the script below in an elevated PowerShell session on each cluster node. It reads the LCM username with `Get-AzsSupportLcmDeploymentUserName` and checks that account, not the account you signed in with. It finds the account and its groups by security identifier (SID), and checks whether the account is in the local Administrators group directly or through one of its groups. It changes nothing. It prints the account it checked and one result line that starts with one of the markers in the table after the script.
+Run the script below locally on each cluster node, in an elevated PowerShell session at the console or over Remote Desktop. Don't run it through a remote PowerShell session (`Invoke-Command` or `Enter-PSSession`): from a remote session it can't read the account's groups, and it prints `LOCAL_ADMIN_MEMBERSHIP_GROUPS_UNREADABLE`. It reads the LCM username with `Get-AzsSupportLcmDeploymentUserName` and checks that account, not the account you signed in with. It finds the account and its groups by security identifier (SID), and checks whether the account is in the local Administrators group directly or through one of its groups. It changes nothing. It prints the account it checked and one result line that starts with one of the markers in the table after the script.
 
 ```powershell
 & {
@@ -149,14 +149,14 @@ Run the script below in an elevated PowerShell session on each cluster node. It 
 | --- | --- | --- |
 | `LOCAL_ADMIN_MEMBERSHIP_CONFIRMED` | The LCM user is in the local Administrators group on this machine, directly or through a group. | Run Step 1 on the next node. When every node prints this, go to [Step 2](#step-2-check-the-lcm-user-credentials-work-on-all-nodes). |
 | `LOCAL_ADMIN_MEMBERSHIP_MISSING` | The LCM user is not in the local Administrators group on this machine, directly or through a group. | Run the [mitigation](#add-the-lcm-user-to-the-local-administrators-group) on this machine. |
-| `LOCAL_ADMIN_MEMBERSHIP_GROUPS_UNREADABLE` | The LCM user is not a direct member, and this session couldn't read the account's groups. This can happen in a remote PowerShell session. | Run Step 1 once more on this machine, in a Remote Desktop or console session. If it prints this again, ask your Active Directory administrator for the account's groups, and compare them with the members of the local Administrators group. |
+| `LOCAL_ADMIN_MEMBERSHIP_GROUPS_UNREADABLE` | The LCM user is not a direct member, and this session couldn't read the account's groups. A remote PowerShell session causes this: from a remote session, Windows can't look up the account's groups for this machine, and the error reads `A specified logon session does not exist`. | Run Step 1 once more on this machine, in a Remote Desktop or console session. If it prints this again, ask your Active Directory administrator for the account's groups, and compare them with the members of the local Administrators group. |
 | `LOCAL_ADMIN_MEMBERSHIP_USER_UNKNOWN` | The script couldn't identify the LCM user, so it checked nothing. The line says why: the Support Diagnostic Tool isn't installed, it returned no username, or the name doesn't resolve to a domain account. | Fix the reason it printed, see [Retrieving your LCM (deployment user) username](#retrieving-your-lcm-deployment-user-username), and run Step 1 once more. If it prints this again, contact Microsoft Support. |
 | `LOCAL_ADMIN_MEMBERSHIP_UNAVAILABLE` | The script couldn't read the members of the local Administrators group, and found no other proof of membership, so it can't decide. This isn't evidence that the LCM user is missing. `Get-LocalGroupMember` fails, for example, when the group holds an account that no longer exists. | Resolve the errors it printed, and run Step 1 once more. If it prints this again, contact Microsoft Support. |
 
 #### Add the LCM user to the local Administrators group
 Run this only on a machine where Step 1 printed `LOCAL_ADMIN_MEMBERSHIP_MISSING`. Replace `DOMAIN\LCMUser` with the account that Step 1 printed after `LCM user:`.
 
-**Changes:** adds the LCM user to the local Administrators group on this machine only. Run it on each machine where the check reported the user missing. To undo it, run `Remove-LocalGroupMember -Group 'Administrators' -Member <lcm_user>` on that machine.
+**Changes:** adds the LCM user to the local Administrators group on this machine only. The change applies at once to new connections as the LCM user: no restart or sign-out is needed, and the cluster isn't affected. Run it on each machine where the check reported the user missing. To undo it, run `Remove-LocalGroupMember -Group 'Administrators' -Member <lcm_user>` on that machine.
 
 ```Powershell
 # Replace 'DOMAIN\LCMUser' with your actual LCM username
