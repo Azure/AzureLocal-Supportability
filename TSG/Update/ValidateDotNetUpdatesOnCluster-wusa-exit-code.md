@@ -32,7 +32,7 @@ To confirm the failure on the node named in the message, run this read-only chec
 & {
     # The .NET update files that the solution update staged: the same files that the failed step installs.
     $cloudMedia = 'C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\CloudMedia'
-    $targets = @(Get-ChildItem -Path "$cloudMedia\Platform\MSU", "$cloudMedia\KBs\DotNet\CAUHotfix_All" -Filter '*.msu' -File -ErrorAction SilentlyContinue |
+    $targets = @(Get-ChildItem -Path "$cloudMedia\Platform\MSU\DotNet", "$cloudMedia\Platform\MSU", "$cloudMedia\KBs\DotNet\CAUHotfix_All" -Filter '*.msu' -File -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -match 'KB' -and $_.Name -match 'NDP' } | ForEach-Object { $_.Name } | Select-Object -Unique)
     if ($targets.Count -eq 0) { Write-Output "WUSA_DOTNET_NO_STAGED_FILE: no .NET update .msu file under $cloudMedia"; return }
     # WUSA install results from this node's Setup log, from the last 30 days (2592000000 milliseconds) and not later than now.
@@ -119,7 +119,7 @@ To install the updates, connect directly to the node (for example, over remote d
 
 **Changes:** Installs the .NET Framework cumulative update from the .msu files that the solution update staged. It changes nothing else, and it doesn't restart the node (`/norestart`).
 
-The command installs every .NET update (`*KB*NDP*.msu`) that the update staged in the infrastructure share, the same files the failed step installs. Later releases stage them in `CloudMedia\Platform\MSU`, and earlier releases in `CloudMedia\KBs\DotNet\CAUHotfix_All`. For each file, it prints one line that starts with the result of this install, taken from the exit code of wusa.exe.
+The command installs every .NET update (`*KB*NDP*.msu`) that the update staged in the infrastructure share, the same files the failed step installs. Current releases stage them in `CloudMedia\Platform\MSU\DotNet`, some releases in `CloudMedia\Platform\MSU`, and earlier releases in `CloudMedia\KBs\DotNet\CAUHotfix_All`. For each file, it prints one line that starts with the result of this install, taken from the exit code of wusa.exe.
 
 ```powershell
 #-------------------
@@ -128,8 +128,8 @@ The command installs every .NET update (`*KB*NDP*.msu`) that the update staged i
 #-------------------
 
 $cloudMedia = "C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\CloudMedia"
-$msuFiles = @(Get-ChildItem -Path "$cloudMedia\Platform\MSU", "$cloudMedia\KBs\DotNet\CAUHotfix_All" -Filter "*.msu" -File -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -match "KB" -and $_.Name -match "NDP" })
+$msuFiles = @(Get-ChildItem -Path "$cloudMedia\Platform\MSU\DotNet", "$cloudMedia\Platform\MSU", "$cloudMedia\KBs\DotNet\CAUHotfix_All" -Filter "*.msu" -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match "KB" -and $_.Name -match "NDP" } | Sort-Object -Property Name -Unique)
 if ($msuFiles.Count -eq 0)
 {
     Write-Output "WUSA_INSTALL_NO_FILE: No .NET update .msu file found under $cloudMedia."
