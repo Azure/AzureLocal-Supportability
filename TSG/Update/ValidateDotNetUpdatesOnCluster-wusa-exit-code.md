@@ -26,54 +26,71 @@ at ValidateDotNetUpdatesOnCluster, C:\NugetStore\Microsoft.AzureStack.Role.OsUpd
 # Issue Validation
 See example message above that you would see in Azure portal or action plan output. 
 
-To confirm the failure on the node named in the message, run this read-only check in an elevated Windows PowerShell session on that node. It reads the WUSA install results for .NET updates (`*NDP*.msu`) from the node's Setup log for the last 30 days. For each .msu file, only the newest result counts, so an older failure that a later install fixed doesn't show as a failure. A result with error 2359302 (the update is already installed) doesn't count as a failure. It prints the times in UTC.
+To confirm the failure on the node named in the message, run this read-only check in an elevated Windows PowerShell session on that node. It checks only the .NET update files (`*KB*NDP*.msu`) that the solution update staged, the same files that the failed step installs. For each of them, it reads the newest WUSA install result from the node's Setup log for the last 30 days, and takes the error code from the event's error code field. A restart-needed result counts as done when the node has restarted since. It prints the times in UTC.
 
 ```powershell
 & {
-    # Reads the WUSA install results of the last 30 days (2592000000 milliseconds) from this node's Setup log.
+    # The .NET update files that the solution update staged: the same files that the failed step installs.
+    $cloudMedia = 'C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\CloudMedia'
+    $targets = @(Get-ChildItem -Path "$cloudMedia\Platform\MSU", "$cloudMedia\KBs\DotNet\CAUHotfix_All" -Filter '*.msu' -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match 'KB' -and $_.Name -match 'NDP' } | ForEach-Object { $_.Name } | Select-Object -Unique)
+    if ($targets.Count -eq 0) { Write-Output "WUSA_DOTNET_NO_STAGED_FILE: no .NET update .msu file under $cloudMedia"; return }
+    # WUSA install results from this node's Setup log, from the last 30 days (2592000000 milliseconds) and not later than now.
     try {
-        $events = @(Get-WinEvent -LogName 'Setup' -FilterXPath '*[System[Provider[@Name="Microsoft-Windows-WUSA"] and (EventID=2 or EventID=3 or EventID=4) and TimeCreated[timediff(@SystemTime) <= 2592000000]]]' -ErrorAction Stop)
+        $events = @(Get-WinEvent -LogName 'Setup' -FilterXPath '*[System[Provider[@Name="Microsoft-Windows-WUSA"] and (EventID=2 or EventID=3 or EventID=4) and TimeCreated[timediff(@SystemTime) >= 0 and timediff(@SystemTime) <= 2592000000]]]' -ErrorAction Stop)
     }
     catch {
         if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $events = @() }
         else { Write-Output "WUSA_LOG_READ_ERROR: $($_.Exception.Message)"; return }
     }
+    try { $lastBoot = (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime }
+    catch { Write-Output "WUSA_LOG_READ_ERROR: can't read the node's last start time: $($_.Exception.Message)"; return }
     $results = @(foreach ($e in $events) {
-        if ("$($e.Message)" -match '[^\s"\\]*NDP[^\s"\\]*\.msu') {
-            [pscustomobject]@{ File = $Matches[0]; Id = $e.Id; Record = $e.RecordId; Time = $e.TimeCreated; Text = ("$($e.Message)" -split "`r?`n")[0] }
+        # The command line is the last field of event IDs 2, 3 and 4. The error code is the second field of event ID 3.
+        $commandLine = "$($e.Properties[$e.Properties.Count - 1].Value)"
+        $file = @($targets | Where-Object { $commandLine.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 }) | Select-Object -First 1
+        if ($file) {
+            $code = $null
+            if ($e.Id -eq 3) { $code = [uint32]$e.Properties[1].Value }
+            [pscustomobject]@{ File = $file; Id = $e.Id; Record = $e.RecordId; Time = $e.TimeCreated; Code = $code }
         }
     })
-    # Only the newest result for each .msu file counts. An older failure that a later install fixed is ignored.
-    # The record ID orders the events; it always increases, so a daylight saving clock change can't reorder them.
-    $latest = @($results | Group-Object File | ForEach-Object { $_.Group | Sort-Object Record -Descending | Select-Object -First 1 })
+    # Only the newest result for each file counts. The record ID orders the events; it always increases, so a clock change can't reorder them.
+    $latest = @(foreach ($t in $targets) { $results | Where-Object { $_.File -eq $t } | Sort-Object Record -Descending | Select-Object -First 1 })
+    $missing = @($targets | Where-Object { @($latest | ForEach-Object { $_.File }) -notcontains $_ })
     # Error 2359302 (0x00240006) means the update is already installed, so it is not a failure.
-    $failed = @($latest | Where-Object { $_.Id -eq 3 -and $_.Text -notmatch '\b2359302\b' })
-    if ($latest.Count -eq 0) { Write-Output 'WUSA_DOTNET_NO_RESULT' }
-    elseif (@($failed | Where-Object { $_.Text -match '2147942405|0x80070005' }).Count -gt 0) { Write-Output 'WUSA_DOTNET_ACCESS_DENIED' }
+    $failed = @($latest | Where-Object { $_.Id -eq 3 -and $_.Code -ne 2359302 })
+    $restart = @($latest | Where-Object { $_.Id -eq 4 -and $_.Time -gt $lastBoot })
+    if (@($failed | Where-Object { $_.Code -eq 2147942405 }).Count -gt 0) { Write-Output 'WUSA_DOTNET_ACCESS_DENIED' }
     elseif ($failed.Count -gt 0) { Write-Output 'WUSA_DOTNET_INSTALL_FAILED' }
-    elseif (@($latest | Where-Object { $_.Id -eq 4 }).Count -gt 0) { Write-Output 'WUSA_DOTNET_RESTART_PENDING' }
+    elseif ($missing.Count -gt 0) { Write-Output 'WUSA_DOTNET_NO_RESULT' }
+    elseif ($restart.Count -gt 0) { Write-Output 'WUSA_DOTNET_RESTART_PENDING' }
     else { Write-Output 'WUSA_DOTNET_INSTALLED' }
     foreach ($r in $latest) {
         $utc = $r.Time.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
-        Write-Output ('{0} UTC, event ID {1}, {2}: {3}' -f $utc, $r.Id, $r.File, $r.Text)
+        $what = switch ($r.Id) { 2 { 'installed' } 3 { 'error {0} (0x{0:X8})' -f $r.Code } 4 { 'installed, restart needed' } }
+        Write-Output ('{0} UTC, event ID {1}, {2}: {3}' -f $utc, $r.Id, $r.File, $what)
     }
+    foreach ($m in $missing) { Write-Output "No result logged in the last 30 days: $m" }
+    Write-Output ('Node last started: {0} UTC' -f $lastBoot.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture))
 }
 ```
 
 | The check prints | What it means | What to do |
 | --- | --- | --- |
-| `WUSA_DOTNET_ACCESS_DENIED` | The newest install of a .NET update on this node failed with access denied (exit code 5). | Go to [Mitigation Details](#mitigation-details). |
-| `WUSA_DOTNET_INSTALL_FAILED` | The newest install of a .NET update on this node failed with another error. | Check the installed version as described in [Additional notes](#additional-notes), then go to [Mitigation Details](#mitigation-details). |
-| `WUSA_DOTNET_RESTART_PENDING` | The newest install of a .NET update on this node needed a restart to finish. The event stays in the log after the restart, so the check prints this result again after the node restarts. | If the node hasn't restarted since the time on the event ID 4 line, [restart the node](#restart-a-node-after-exit-code-3010). `(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime()` shows when the node last started, in UTC. After the restart, [check the .NET update on every node](#check-the-net-update-on-every-node) instead of running this check again. |
-| `WUSA_DOTNET_INSTALLED` | The newest install of each .NET update on this node succeeded, or reported that the update is already installed (error 2359302). | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
-| `WUSA_DOTNET_NO_RESULT` | No .NET update install was logged on this node in the last 30 days. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
-| `WUSA_LOG_READ_ERROR` | The Setup log couldn't be read, so the check tells you nothing about the installs. | Run the check once more in an elevated session on the node itself. If it prints `WUSA_LOG_READ_ERROR` again, [check the .NET update on every node](#check-the-net-update-on-every-node) instead. |
+| `WUSA_DOTNET_ACCESS_DENIED` | The newest install of a staged .NET update on this node failed with access denied (error 2147942405, 0x80070005). A common cause is an install that ran in a remote session. | Go to [Mitigation Details](#mitigation-details). |
+| `WUSA_DOTNET_INSTALL_FAILED` | The newest install of a staged .NET update on this node failed with another error. Its line shows the error code. | Check the installed version as described in [Additional notes](#additional-notes), then go to [Mitigation Details](#mitigation-details). |
+| `WUSA_DOTNET_NO_RESULT` | For at least one staged .NET update, no install result is logged on this node in the last 30 days. This doesn't prove that the installer didn't run: the result can be older, or the log can have been cleared. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
+| `WUSA_DOTNET_RESTART_PENDING` | The newest install of a staged .NET update on this node needs a restart to finish, and the node hasn't restarted since. | [Restart the node](#restart-a-node-after-exit-code-3010), then [check the .NET update on every node](#check-the-net-update-on-every-node). |
+| `WUSA_DOTNET_INSTALLED` | For each staged .NET update, the newest logged install on this node succeeded, reported that the update is already installed (error 2359302, 0x00240006), or needed a restart that the node has done since. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
+| `WUSA_DOTNET_NO_STAGED_FILE` | The check found no staged .NET update file, so it doesn't know which update to check. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
+| `WUSA_LOG_READ_ERROR` | The Setup log or the node's last start time couldn't be read, so the check tells you nothing about the installs. | Run the check once more in an elevated session on the node itself. If it prints `WUSA_LOG_READ_ERROR` again, [check the .NET update on every node](#check-the-net-update-on-every-node) instead. |
 
 # Where this failure appears
 
 | Surface | Status | Evidence |
 | --- | --- | --- |
-| PowerShell on an Azure Local node | shown | The install command in [Mitigation Details](#mitigation-details) prints wusa.exe's exit code for each .msu file, and the check in [Check the .NET update on every node](#check-the-net-update-on-every-node) prints each node's highest installed .NET rollup version. |
+| PowerShell on an Azure Local node | shown | The install command in [Mitigation Details](#mitigation-details) prints one result line with wusa.exe's exit code for each .msu file, and the check in [Check the .NET update on every node](#check-the-net-update-on-every-node) prints each node's highest installed .NET rollup version. |
 | Azure portal | shown | The failed update run in your Azure Local instance > **Settings** > **Updates** shows the message in [Symptoms](#symptoms). |
 | Windows event logs | shown | Event Viewer > Windows Logs > **Setup**, source `WUSA` (`Microsoft-Windows-WUSA`), one event for each wusa.exe install, including the attempts the update made, with the full wusa.exe command line. Event ID **3** (Error): `Windows update could not be installed because of error <code>`; the error is a decimal number, for example access denied is 2147942405 (0x80070005). Event ID **2** (Information): the update was installed. Event ID **4** (Warning): the update needs a restart to finish. A node that is missing the update writes no event of its own until an install runs. |
 | Cluster logs (`Get-ClusterLog`) | not-evident | `Get-ClusterLog` from every node, for a period when a node is missing the .NET update, contains no entry for it. A .NET update is not a cluster resource. |
@@ -93,7 +110,7 @@ To install the updates, connect directly to the node (for example, over remote d
 
 **Changes:** Installs the .NET Framework cumulative update from the .msu files that the solution update staged. It changes nothing else, and it doesn't restart the node (`/norestart`).
 
-The command installs every .NET update (`*KB*NDP*.msu`) that the update staged in the infrastructure share, the same files the failed step installs. Later releases stage them in `CloudMedia\Platform\MSU`, and earlier releases in `CloudMedia\KBs\DotNet\CAUHotfix_All`. If it finds no file, search for the .msu file named in your error message with `Get-ChildItem C:\ClusterStorage -Recurse -Filter <file name>`, and run the `Start-Process` line with that path.
+The command installs every .NET update (`*KB*NDP*.msu`) that the update staged in the infrastructure share, the same files the failed step installs. Later releases stage them in `CloudMedia\Platform\MSU`, and earlier releases in `CloudMedia\KBs\DotNet\CAUHotfix_All`. For each file, it prints one line that starts with the result of this install, taken from the exit code of wusa.exe.
 
 ```powershell
 #-------------------
@@ -106,67 +123,40 @@ $msuFiles = @(Get-ChildItem -Path "$cloudMedia\Platform\MSU", "$cloudMedia\KBs\D
     Where-Object { $_.Name -match "KB" -and $_.Name -match "NDP" })
 if ($msuFiles.Count -eq 0)
 {
-    Write-Host "No .NET update .msu file found under $cloudMedia. Search for the file named in your error message."
+    Write-Output "WUSA_INSTALL_NO_FILE: No .NET update .msu file found under $cloudMedia."
 }
 foreach ($msu in $msuFiles)
 {
     $msuFilePath = $msu.FullName
     $process = Start-Process -FilePath "C:\WINDOWS\system32\wusa.exe" -ArgumentList "$msuFilePath /quiet /norestart" -Wait -NoNewWindow -PassThru
-    Write-Host ("{0}: exit code {1} (0x{1:X8})" -f $msu.Name, $process.ExitCode)
+    $code = $process.ExitCode
+    $result = switch ($code)
+    {
+        0 { 'WUSA_INSTALL_OK' }
+        3010 { 'WUSA_INSTALL_RESTART_NEEDED' }
+        2359302 { 'WUSA_INSTALL_ALREADY_INSTALLED' }
+        -2145124329 { 'WUSA_INSTALL_NOT_APPLICABLE' }
+        5 { 'WUSA_INSTALL_ACCESS_DENIED' }
+        2 { 'WUSA_INSTALL_FILE_NOT_FOUND' }
+        3 { 'WUSA_INSTALL_FILE_NOT_FOUND' }
+        default { 'WUSA_INSTALL_FAILED' }
+    }
+    Write-Output ("{0}: {1}, exit code {2} (0x{2:X8})" -f $result, $msu.Name, $code)
 }
 ```
 
-| Exit code | Meaning | What to do |
+Each line is the result of the install that you just ran, for one .msu file. Act on every line:
+
+| The command prints | What it means | What to do |
 | --- | --- | --- |
-| 0 | The update was installed. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
-| 3010 (0x00000BC2) | The update was installed, and the node must restart to finish. | [Restart the node](#restart-a-node-after-exit-code-3010), then check it again. |
-| 2359302 (0x00240006) | The update is already installed. | Nothing more on this node. |
-| -2145124329 (0x80240017) | The update doesn't apply to this node, usually because a newer .NET rollup is already installed. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
-| 2 (0x00000002) or 3 (0x00000003) | The file or its folder wasn't found. | Check the path and the file name, then run the command again. |
-| 5 (0x00000005) | Access is denied. wusa.exe returns this when it has to install the update from a remote session. | Run the command on the node itself, for example over remote desktop. |
-
-To confirm the result on this node, run the same read-only check as in [Issue Validation](#issue-validation) again. It counts only the newest result for each .msu file, so it reflects the install you just ran, and it prints the times in UTC. The event IDs are described in [Where this failure appears](#where-this-failure-appears).
-
-```powershell
-& {
-    # Reads the WUSA install results of the last 30 days (2592000000 milliseconds) from this node's Setup log.
-    try {
-        $events = @(Get-WinEvent -LogName 'Setup' -FilterXPath '*[System[Provider[@Name="Microsoft-Windows-WUSA"] and (EventID=2 or EventID=3 or EventID=4) and TimeCreated[timediff(@SystemTime) <= 2592000000]]]' -ErrorAction Stop)
-    }
-    catch {
-        if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $events = @() }
-        else { Write-Output "WUSA_LOG_READ_ERROR: $($_.Exception.Message)"; return }
-    }
-    $results = @(foreach ($e in $events) {
-        if ("$($e.Message)" -match '[^\s"\\]*NDP[^\s"\\]*\.msu') {
-            [pscustomobject]@{ File = $Matches[0]; Id = $e.Id; Record = $e.RecordId; Time = $e.TimeCreated; Text = ("$($e.Message)" -split "`r?`n")[0] }
-        }
-    })
-    # Only the newest result for each .msu file counts. An older failure that a later install fixed is ignored.
-    # The record ID orders the events; it always increases, so a daylight saving clock change can't reorder them.
-    $latest = @($results | Group-Object File | ForEach-Object { $_.Group | Sort-Object Record -Descending | Select-Object -First 1 })
-    # Error 2359302 (0x00240006) means the update is already installed, so it is not a failure.
-    $failed = @($latest | Where-Object { $_.Id -eq 3 -and $_.Text -notmatch '\b2359302\b' })
-    if ($latest.Count -eq 0) { Write-Output 'WUSA_DOTNET_NO_RESULT' }
-    elseif (@($failed | Where-Object { $_.Text -match '2147942405|0x80070005' }).Count -gt 0) { Write-Output 'WUSA_DOTNET_ACCESS_DENIED' }
-    elseif ($failed.Count -gt 0) { Write-Output 'WUSA_DOTNET_INSTALL_FAILED' }
-    elseif (@($latest | Where-Object { $_.Id -eq 4 }).Count -gt 0) { Write-Output 'WUSA_DOTNET_RESTART_PENDING' }
-    else { Write-Output 'WUSA_DOTNET_INSTALLED' }
-    foreach ($r in $latest) {
-        $utc = $r.Time.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
-        Write-Output ('{0} UTC, event ID {1}, {2}: {3}' -f $utc, $r.Id, $r.File, $r.Text)
-    }
-}
-```
-
-| The check prints | What it means | What to do |
-| --- | --- | --- |
-| `WUSA_DOTNET_INSTALLED` | The newest install of each .NET update on this node succeeded, or reported that the update is already installed (error 2359302). | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
-| `WUSA_DOTNET_RESTART_PENDING` | The update is installed, and the node must restart to finish. The event stays in the log after the restart, so this check prints this result again after the node restarts. | [Restart the node](#restart-a-node-after-exit-code-3010) when it hasn't restarted since the time on the event ID 4 line. `(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime()` shows when the node last started, in UTC. Then [check the .NET update on every node](#check-the-net-update-on-every-node) instead of running this check again. |
-| `WUSA_DOTNET_ACCESS_DENIED` | The install ran from a remote session. | Run the install command on the node itself, for example over remote desktop, then run this check once more. If it prints `WUSA_DOTNET_ACCESS_DENIED` again, contact Microsoft Support. |
-| `WUSA_DOTNET_INSTALL_FAILED` | The install failed with another error. | Find the exit code in the table above. If the update still doesn't install, check the installed version as described in [Additional notes](#additional-notes), or contact Microsoft Support. |
-| `WUSA_DOTNET_NO_RESULT` | No .NET update install was logged on this node in the last 30 days. | The install command didn't run wusa.exe for a .NET update. Check its output for "No .NET update .msu file found", fix the path, and run the install again. |
-| `WUSA_LOG_READ_ERROR` | The Setup log couldn't be read, so the check tells you nothing about the installs. | Run the check once more in an elevated session on the node itself. If it prints `WUSA_LOG_READ_ERROR` again, [check the .NET update on every node](#check-the-net-update-on-every-node) instead. |
+| `WUSA_INSTALL_OK` | Exit code 0: the update was installed. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
+| `WUSA_INSTALL_RESTART_NEEDED` | Exit code 3010 (0x00000BC2): the update was installed, and the node must restart to finish. | [Restart the node](#restart-a-node-after-exit-code-3010), then [check the .NET update on every node](#check-the-net-update-on-every-node). |
+| `WUSA_INSTALL_ALREADY_INSTALLED` | Exit code 2359302 (0x00240006): the update is already installed. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
+| `WUSA_INSTALL_NOT_APPLICABLE` | Exit code -2145124329 (0x80240017): the update doesn't apply to this node, usually because a newer .NET rollup is already installed. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
+| `WUSA_INSTALL_ACCESS_DENIED` | Exit code 5: wusa.exe was denied access. A common cause is a remote session. | If you ran the command in a remote session, run it on the node itself, for example over remote desktop. If you already ran it on the node itself in an elevated session, don't run it again: contact Microsoft Support. |
+| `WUSA_INSTALL_FILE_NOT_FOUND` | Exit code 2 or 3: the file or its folder wasn't found. | Check the path and the file name, then run the command again, once. If it prints `WUSA_INSTALL_FILE_NOT_FOUND` again, contact Microsoft Support. |
+| `WUSA_INSTALL_FAILED` | Another exit code, shown on the line. | Check the installed version as described in [Additional notes](#additional-notes), or contact Microsoft Support. |
+| `WUSA_INSTALL_NO_FILE` | The command found no staged .NET update file, so it installed nothing. | Search for the .msu file named in your error message with `Get-ChildItem C:\ClusterStorage -Recurse -Filter <file name>`, and run the `Start-Process` line with that path. |
 
 ## Restart a node after exit code 3010
 
