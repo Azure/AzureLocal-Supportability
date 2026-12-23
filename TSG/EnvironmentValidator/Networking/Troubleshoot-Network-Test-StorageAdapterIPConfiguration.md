@@ -410,15 +410,16 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
            $nodes = @(Get-ClusterNode -ErrorAction Stop)
            $volumes = @(Get-ClusterSharedVolume -ErrorAction Stop)
            $states = @(Get-ClusterSharedVolumeState -ErrorAction Stop)
-           $lost = @(Get-PhysicalDisk -ErrorAction Stop | Where-Object { @($_.OperationalStatus) -contains 'Lost Communication' })
+           $disks = @(Get-PhysicalDisk -ErrorAction Stop)
        } catch {
            Write-Output "STORAGE_CONNECTIVITY_UNKNOWN: $($_.Exception.Message)"
            return
        }
-       if ($nodes.Count -eq 0 -or $volumes.Count -eq 0 -or $states.Count -eq 0) {
+       if ($nodes.Count -eq 0 -or $volumes.Count -eq 0 -or $states.Count -eq 0 -or $disks.Count -eq 0) {
            Write-Output 'STORAGE_CONNECTIVITY_UNKNOWN: a query returned nothing, so storage connectivity is not proven'
            return
        }
+       $lost = @($disks | Where-Object { @($_.OperationalStatus) -contains 'Lost Communication' })
        $notUp = @($nodes | Where-Object { "$($_.State)" -ne 'Up' })
        $notOnline = @($volumes | Where-Object { "$($_.State)" -ne 'Online' })
        # A volume in block redirected mode, or unavailable, on a node has lost that node's direct path to its disks.
