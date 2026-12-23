@@ -115,7 +115,7 @@ Sometimes we see a different error code like -939523070 (0xC8000402).
 
 # Mitigation Details
 
-To install the updates, connect directly to the node (for example, over remote desktop) and run the following in an elevated Windows PowerShell session there. Don't run it in a remote PowerShell session (`Enter-PSSession` or `Invoke-Command`): wusa.exe then fails with exit code 5.
+To install the updates, connect directly to the node (for example, over remote desktop) and run the following in an elevated Windows PowerShell session there. Don't run it in a remote PowerShell session (`Enter-PSSession` or `Invoke-Command`): there, wusa.exe fails with exit code 5 for an update that still needs to be installed. (An update that is already installed returns 2359302 in any session.)
 
 **Changes:** Installs the .NET Framework cumulative update from the .msu files that the solution update staged. It changes nothing else, and it doesn't restart the node (`/norestart`).
 
@@ -124,7 +124,7 @@ The command installs every .NET update (`*KB*NDP*.msu`) that the update staged i
 ```powershell
 #-------------------
 # Manually install the .NET update .msu files
-# Note: Run this directly on the node. It fails with exit code 5 in a remote PowerShell session.
+# Note: Run this directly on the node. In a remote PowerShell session, an update that still needs to be installed fails with exit code 5.
 #-------------------
 
 $cloudMedia = "C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\CloudMedia"
