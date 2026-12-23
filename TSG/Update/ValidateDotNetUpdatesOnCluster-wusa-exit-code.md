@@ -44,7 +44,13 @@ To confirm the failure on the node named in the message, run this read-only chec
         else { Write-Output "WUSA_LOG_READ_ERROR: $($_.Exception.Message)"; return }
     }
     # The node's last start, in UTC: now minus the time it has been up. Local times can repeat when the clock goes back.
-    try { $lastBootUtc = [DateTime]::UtcNow.AddSeconds(-[double](Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_System -ErrorAction Stop).SystemUpTime) }
+    # A missing or zero up time is unknown, not a restart that just happened.
+    try {
+        $upText = "$((Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_System -ErrorAction Stop).SystemUpTime)"
+        $upSeconds = 0.0
+        if (-not [double]::TryParse($upText, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$upSeconds) -or $upSeconds -le 0) { throw "the up time reads '$upText'" }
+        $lastBootUtc = [DateTime]::UtcNow.AddSeconds(-$upSeconds)
+    }
     catch { Write-Output "WUSA_LOG_READ_ERROR: can't read the node's last start time: $($_.Exception.Message)"; return }
     $results = @(foreach ($e in $events) {
         # The command line is the last field of event IDs 2, 3 and 4. The error code is the second field of event ID 3.
