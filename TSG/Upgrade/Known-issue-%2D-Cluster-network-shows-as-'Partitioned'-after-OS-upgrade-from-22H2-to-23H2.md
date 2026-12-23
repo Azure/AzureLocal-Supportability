@@ -33,7 +33,7 @@ This read-only check lists every cluster network interface whose adapter is a BM
 & {
     try {
         $networks = @(Get-ClusterNetwork -ErrorAction Stop)
-        $bmcInterfaces = @(Get-ClusterNetworkInterface -ErrorAction Stop | Where-Object { "$($_.Adapter)" -imatch 'NDIS|AZSHCI_HOST-IMDS' })
+        $bmcInterfaces = @(Get-ClusterNetworkInterface -ErrorAction Stop | Where-Object { "$($_.Adapter) $($_.Name)" -imatch 'NDIS|AZSHCI_HOST-IMDS' })
     }
     catch {
         Write-Output "PARTITIONED_CHECK_FAILED: $($_.Exception.Message)"
@@ -154,11 +154,11 @@ To resolve this issue, update the `ExcludeAdaptersByDescription` registry value 
     $adapterMatch = 'NDIS'
     try {
         $descriptions = @(Get-NetAdapter -ErrorAction Stop |
-            Where-Object { $_.InterfaceDescription -imatch $adapterMatch } |
+            Where-Object { "$($_.InterfaceDescription) $($_.Name)" -imatch $adapterMatch } |
             ForEach-Object { ([string]$_.InterfaceDescription).Trim() } |
             Where-Object { $_ } | Select-Object -Unique)
         if ($descriptions.Count -eq 0) {
-            Write-Output "EXCLUSION_NO_MATCHING_ADAPTER: no adapter description matches '$adapterMatch'. Nothing was changed."
+            Write-Output "EXCLUSION_NO_MATCHING_ADAPTER: no adapter name or description matches '$adapterMatch'. Nothing was changed."
             return
         }
         $item = Get-Item -LiteralPath $key -ErrorAction Stop
@@ -198,13 +198,13 @@ To resolve this issue, update the `ExcludeAdaptersByDescription` registry value 
 | --- | --- | --- |
 | `EXCLUSION_ADDED` | The description was added to the list on this node. | Run the block on the next node. When every node is done, go to [Restart each node to apply the fix](#restart-each-node-to-apply-the-fix). |
 | `EXCLUSION_ALREADY_PRESENT` | The list on this node already contains the description. Nothing was changed for it. | The same as for `EXCLUSION_ADDED`. |
-| `EXCLUSION_NO_MATCHING_ADAPTER` | No adapter on this node has a matching description. | Run `Get-NetAdapter` and check the `InterfaceDescription` column. If the BMC adapter is listed under another description, open a support request. |
+| `EXCLUSION_NO_MATCHING_ADAPTER` | No adapter on this node has a matching name or description. | Run `Get-NetAdapter` and check the `Name` and `InterfaceDescription` columns. If the BMC or IMDS adapter is listed under another name and description, open a support request. |
 | `EXCLUSION_UNEXPECTED_VALUE_TYPE` | The value exists but isn't a string value, so the block didn't change it. | Open a support request. |
 | `EXCLUSION_UPDATE_FAILED` | The block couldn't read the adapters or write the value. | Make sure the session is elevated, then run the block once more. If it prints `EXCLUSION_UPDATE_FAILED` again, open a support request. |
 
 > :ledger: **NOTE**
 >
-> There is a second scenario where the legacy IMDS adapter "AZSHCI_HOST-IMDS_DO_NOT_MODIFY" may also cause a partitioned network to appear.  If this occurs, you can use the same block above to also add this adapter to the excluded list by changing `$adapterMatch` from `'NDIS'` to `'AZSHCI_HOST-IMDS'` and running it again.  The block adds each description only once, so if you are seeing both issues, run it once with each value.  You can run both before you restart the Cluster service, to minimize downtime.
+> There is a second scenario where the legacy IMDS adapter "AZSHCI_HOST-IMDS_DO_NOT_MODIFY" may also cause a partitioned network to appear.  If this occurs, you can use the same block above to also add this adapter to the excluded list by changing `$adapterMatch` from `'NDIS'` to `'AZSHCI_HOST-IMDS'` and running it again. `AZSHCI_HOST-IMDS` is usually in the adapter's name (for example `vEthernet (AZSHCI_HOST-IMDS_DO_NOT_MODIFY)`), not in its description, so the block finds the adapter by its name or its description and always adds the adapter's description, which is what the cluster compares.  The block adds each description only once, so if you are seeing both issues, run it once with each value.  You can run both before you restart the Cluster service, to minimize downtime.
 
 ```
 #Example output when the description was missing:
@@ -282,7 +282,7 @@ This is the same read-only check as in [Check for this scenario](#check-for-this
 & {
     try {
         $networks = @(Get-ClusterNetwork -ErrorAction Stop)
-        $bmcInterfaces = @(Get-ClusterNetworkInterface -ErrorAction Stop | Where-Object { "$($_.Adapter)" -imatch 'NDIS|AZSHCI_HOST-IMDS' })
+        $bmcInterfaces = @(Get-ClusterNetworkInterface -ErrorAction Stop | Where-Object { "$($_.Adapter) $($_.Name)" -imatch 'NDIS|AZSHCI_HOST-IMDS' })
     }
     catch {
         Write-Output "PARTITIONED_CHECK_FAILED: $($_.Exception.Message)"
