@@ -145,6 +145,8 @@ To resolve this issue, update the `ExcludeAdaptersByDescription` registry value 
 
 **Changes:** On this node only, adds each matching adapter description to the end of the `ExcludeAdaptersByDescription` value under `HKLM:\SYSTEM\CurrentControlSet\Services\ClusSvc\Parameters`, keeping the value's registry type (if the value is missing, it is created as REG_SZ). Descriptions already in the list, the other entries, and their order stay the same. If no description is missing, nothing is written. The cluster uses the new value only after the Cluster service restarts on the node.
 
+**To undo:** Before you run the block on a node, save the output of `Get-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Services\ClusSvc\Parameters -Name ExcludeAdaptersByDescription` on that node. If it says that the property doesn't exist, the value was missing. To undo the change, set the value back to the saved text with `Set-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Services\ClusSvc\Parameters -Name ExcludeAdaptersByDescription -Value '<saved value>'`, or remove a value that was missing before with `Remove-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Services\ClusSvc\Parameters -Name ExcludeAdaptersByDescription`. Then restart each node as in the next section.
+
 ```PowerShell
 & {
     $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\ClusSvc\Parameters'
@@ -229,7 +231,7 @@ ExcludeAdaptersByDescription: Remote NDIS based Device,Remote NDIS Compatible De
 
 Update the registry value above on every node first. The nodes then get their restart one at a time, starting with the node that owns the fewest roles. `Get-ClusterGroup | Group-Object OwnerNode | Select-Object Name, Count` lists how many roles each node owns; a node that isn't listed owns none. Run the check below before the first node too, and follow its table: a node restarts only after the check prints `STORAGE_SETTLED`.
 
-**Operator action.** Sign in to a node at its console or with Remote Desktop, and restart one node: suspend it with `Suspend-ClusterNode -Name <node name> -Drain -Wait` (if this command reports an error, don't restart the node: resume it with `Resume-ClusterNode -Name <node name>` and open a support request), restart its Cluster service with `Restart-Service -Name ClusSvc -Force` on that node (or restart the node), wait until `Get-ClusterNode -Name <node name>` shows the node as Up or Paused, then resume it with `Resume-ClusterNode -Name <node name>`. For more information, see [Suspend and resume Azure Local machines for planned maintenance operations](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance). Done when the check below prints `STORAGE_SETTLED`.
+**Operator action.** Sign in to a node at its console or with Remote Desktop, and restart one node: suspend it with `Suspend-ClusterNode -Name <node name> -Drain -Wait` (if this command reports an error, don't restart the node: resume it with `Resume-ClusterNode -Name <node name>` and open a support request). On a cluster that runs Azure Local VMs, then remove the node from the Azure Local VM configuration with `Remove-MocPhysicalNode -NodeName <node name>`, so that no new VM is placed on it. Restart its Cluster service with `Restart-Service -Name ClusSvc -Force` on that node (or restart the node), wait until `Get-ClusterNode -Name <node name>` shows the node as Up or Paused, then resume it with `Resume-ClusterNode -Name <node name>`. If you removed the node from the Azure Local VM configuration, add it back with `New-MocPhysicalNode -NodeName <node name>`. For more information, including how to confirm each Azure Local VM configuration step, see [Suspend and resume Azure Local machines for planned maintenance operations](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance). Done when the check below prints `STORAGE_SETTLED`.
 
 This read-only check returns at once. It confirms that every node is Up, every virtual disk is Healthy, and no storage job is running.
 
@@ -237,11 +239,16 @@ This read-only check returns at once. It confirms that every node is Up, every v
 & {
     try {
         $notUp = @(Get-ClusterNode -ErrorAction Stop | Where-Object { "$($_.State)" -ne 'Up' })
-        $notHealthy = @(Get-VirtualDisk -ErrorAction Stop | Where-Object { "$($_.HealthStatus)" -ne 'Healthy' })
+        $disks = @(Get-VirtualDisk -ErrorAction Stop)
+        $notHealthy = @($disks | Where-Object { "$($_.HealthStatus)" -ne 'Healthy' })
         $running = @(Get-StorageJob -ErrorAction Stop | Where-Object { "$($_.JobState)" -ne 'Completed' })
     }
     catch {
         Write-Output "STORAGE_CHECK_FAILED: $($_.Exception.Message)"
+        return
+    }
+    if ($disks.Count -eq 0) {
+        Write-Output 'STORAGE_CHECK_FAILED: no virtual disk is visible from this node'
         return
     }
     if ($notUp.Count -eq 0 -and $notHealthy.Count -eq 0 -and $running.Count -eq 0) {
@@ -265,7 +272,7 @@ This read-only check returns at once. It confirms that every node is Up, every v
 | `STORAGE_SETTLED` | Every node is Up, every virtual disk is Healthy, and no storage job is running. | Go to the operator action in [Restart one node](#restart-one-node) for the next node that still needs a restart: a node that hasn't had one yet, or a node that [Check whether more nodes need a restart](#check-whether-more-nodes-need-a-restart) sent back for one more. When no node needs a restart, go to [Check whether more nodes need a restart](#check-whether-more-nodes-need-a-restart). |
 | `STORAGE_NODE_PAUSED` | A node is still Paused. The lines after the marker name it. | Resume the node that you drained in this procedure with `Resume-ClusterNode` and its name, then run the check again. Leave a node that you didn't drain paused, and don't restart another node until whoever paused it resumes it. |
 | `STORAGE_STILL_SETTLING` | A node isn't Up yet, a virtual disk isn't Healthy, or a storage job is running. The lines after the marker say which. | Wait one minute and run the check again. Don't restart another node until it prints `STORAGE_SETTLED`. On a large or busy cluster, a storage job can take longer than 10 minutes: keep waiting while its percentage rises. If the lines after the marker don't change for 10 runs in a row, open a support request. |
-| `STORAGE_CHECK_FAILED` | The check could not read the cluster or the storage. | Make sure the session is elevated and the Cluster service runs on this node, then run the check once more. If it prints `STORAGE_CHECK_FAILED` again, open a support request. |
+| `STORAGE_CHECK_FAILED` | The check could not read the cluster or the storage, or it found no virtual disk, so it can't confirm that storage has settled. | Make sure the session is elevated and the Cluster service runs on this node, then run the check once more. If it prints `STORAGE_CHECK_FAILED` again, open a support request. |
 
 ### Check whether more nodes need a restart
 
@@ -306,7 +313,7 @@ This is the same read-only check as in [Check for this scenario](#check-for-this
 
 | The check prints | What it means | What to do |
 | --- | --- | --- |
-| `PARTITIONED_BMC_NETWORK_CLEAR` | No cluster network interface uses a BMC or IMDS adapter, and no network is Partitioned. The fix worked. | No further action is needed. Roles and CSVs stay where the drains moved them. To return them to their earlier owners, move them with `Move-ClusterGroup` and `Move-ClusterSharedVolume`. |
+| `PARTITIONED_BMC_NETWORK_CLEAR` | No cluster network interface uses a BMC or IMDS adapter, and no network is Partitioned. The fix worked. | No further action is needed. Roles and CSVs stay where the drains moved them. To return them to their earlier owners, move VM roles with `Move-ClusterVirtualMachineRole` (it uses live migration, so the VMs keep running), other roles with `Move-ClusterGroup`, and CSVs with `Move-ClusterSharedVolume`. |
 | `PARTITIONED_BMC_INTERFACE_REMAINS` | A node still uses its BMC or IMDS adapter as a cluster network interface, but the network isn't Partitioned (for example, it is Down while the restarts are partway done). The lines after the marker name each such node. | Go back to [Restart one node](#restart-one-node) for each named node that you haven't restarted yet. A named node that you already restarted needs the block in [Mitigation Details](#mitigation-details) on it again (it prints `EXCLUSION_ADDED` when its value was missing), and then one more restart. Open a support request for a node that the check still names after that. |
 | `PARTITIONED_BMC_NETWORK_FOUND` | A cluster network that uses a BMC or IMDS adapter is still Partitioned, or one of its interfaces is Unreachable. The lines after the marker name each node. | The same as for `PARTITIONED_BMC_INTERFACE_REMAINS`. |
 | `PARTITIONED_OTHER_NETWORK_ONLY` | No cluster network interface uses a BMC or IMDS adapter any more, but another network is Partitioned. That network is a different issue. | Open a support request for the remaining network. |
