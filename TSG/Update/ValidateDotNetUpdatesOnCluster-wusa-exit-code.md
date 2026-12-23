@@ -43,7 +43,8 @@ To confirm the failure on the node named in the message, run this read-only chec
         if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $events = @() }
         else { Write-Output "WUSA_LOG_READ_ERROR: $($_.Exception.Message)"; return }
     }
-    try { $lastBoot = (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime }
+    # The node's last start, in UTC: now minus the time it has been up. Local times can repeat when the clock goes back.
+    try { $lastBootUtc = [DateTime]::UtcNow.AddSeconds(-[double](Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_System -ErrorAction Stop).SystemUpTime) }
     catch { Write-Output "WUSA_LOG_READ_ERROR: can't read the node's last start time: $($_.Exception.Message)"; return }
     $results = @(foreach ($e in $events) {
         # The command line is the last field of event IDs 2, 3 and 4. The error code is the second field of event ID 3.
@@ -52,7 +53,9 @@ To confirm the failure on the node named in the message, run this read-only chec
         if ($file) {
             $code = $null
             if ($e.Id -eq 3) { $code = [uint32]$e.Properties[1].Value }
-            [pscustomobject]@{ File = $file; Id = $e.Id; Record = $e.RecordId; Time = $e.TimeCreated; Code = $code }
+            # The event time in UTC, from the event's own record.
+            $utc = [DateTime]::Parse(([xml]$e.ToXml()).Event.System.TimeCreated.SystemTime, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+            [pscustomobject]@{ File = $file; Id = $e.Id; Record = $e.RecordId; Utc = $utc; Code = $code }
         }
     })
     # Only the newest result for each file counts. The record ID orders the events; it always increases, so a clock change can't reorder them.
@@ -60,19 +63,19 @@ To confirm the failure on the node named in the message, run this read-only chec
     $missing = @($targets | Where-Object { @($latest | ForEach-Object { $_.File }) -notcontains $_ })
     # Error 2359302 (0x00240006) means the update is already installed, so it is not a failure.
     $failed = @($latest | Where-Object { $_.Id -eq 3 -and $_.Code -ne 2359302 })
-    $restart = @($latest | Where-Object { $_.Id -eq 4 -and $_.Time -gt $lastBoot })
+    $restart = @($latest | Where-Object { $_.Id -eq 4 -and $_.Utc -gt $lastBootUtc })
     if (@($failed | Where-Object { $_.Code -eq 2147942405 }).Count -gt 0) { Write-Output 'WUSA_DOTNET_ACCESS_DENIED' }
     elseif ($failed.Count -gt 0) { Write-Output 'WUSA_DOTNET_INSTALL_FAILED' }
     elseif ($missing.Count -gt 0) { Write-Output 'WUSA_DOTNET_NO_RESULT' }
     elseif ($restart.Count -gt 0) { Write-Output 'WUSA_DOTNET_RESTART_PENDING' }
     else { Write-Output 'WUSA_DOTNET_INSTALLED' }
     foreach ($r in $latest) {
-        $utc = $r.Time.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+        $utc = $r.Utc.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
         $what = switch ($r.Id) { 2 { 'installed' } 3 { 'error {0} (0x{0:X8})' -f $r.Code } 4 { 'installed, restart needed' } }
         Write-Output ('{0} UTC, event ID {1}, {2}: {3}' -f $utc, $r.Id, $r.File, $what)
     }
     foreach ($m in $missing) { Write-Output "No result logged in the last 30 days: $m" }
-    Write-Output ('Node last started: {0} UTC' -f $lastBoot.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture))
+    Write-Output ('Node last started: {0} UTC' -f $lastBootUtc.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture))
 }
 ```
 
