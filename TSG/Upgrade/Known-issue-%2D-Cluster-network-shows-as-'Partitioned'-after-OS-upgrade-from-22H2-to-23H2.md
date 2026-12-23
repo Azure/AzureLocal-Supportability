@@ -170,15 +170,31 @@ To resolve this issue, update the `ExcludeAdaptersByDescription` registry value 
             $current = [string]$item.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
         }
         if (-not (Test-Path -LiteralPath $baselineKey)) {
+            # Create the key without -Force, which would replace a key that another run just saved.
+            $parentKey = Split-Path -Path $baselineKey -Parent
+            if (-not (Test-Path -LiteralPath $parentKey)) {
+                try { $null = New-Item -Path $parentKey -ErrorAction Stop }
+                catch { if (-not (Test-Path -LiteralPath $parentKey)) { throw } }
+            }
+            $created = $false
             try {
-                $null = New-Item -Path $baselineKey -Force -ErrorAction Stop
-                $null = New-ItemProperty -LiteralPath $baselineKey -Name 'Exists' -Value ([int]$exists) -PropertyType DWord -ErrorAction Stop
-                $null = New-ItemProperty -LiteralPath $baselineKey -Name 'Kind' -Value "$kind" -PropertyType String -ErrorAction Stop
-                $null = New-ItemProperty -LiteralPath $baselineKey -Name 'Value' -Value $current -PropertyType String -ErrorAction Stop
+                $null = New-Item -Path $baselineKey -ErrorAction Stop
+                $created = $true
             }
             catch {
-                Remove-Item -LiteralPath $baselineKey -Recurse -Force -ErrorAction SilentlyContinue
-                throw
+                # Another run created the key first and saves the value. Keep its copy.
+                if (-not (Test-Path -LiteralPath $baselineKey)) { throw }
+            }
+            if ($created) {
+                try {
+                    $null = New-ItemProperty -LiteralPath $baselineKey -Name 'Exists' -Value ([int]$exists) -PropertyType DWord -ErrorAction Stop
+                    $null = New-ItemProperty -LiteralPath $baselineKey -Name 'Kind' -Value "$kind" -PropertyType String -ErrorAction Stop
+                    $null = New-ItemProperty -LiteralPath $baselineKey -Name 'Value' -Value $current -PropertyType String -ErrorAction Stop
+                }
+                catch {
+                    Remove-Item -LiteralPath $baselineKey -Recurse -Force -ErrorAction SilentlyContinue
+                    throw
+                }
             }
         }
         # The undo needs a complete saved value, so don't change anything without one.
@@ -187,6 +203,16 @@ To resolve this issue, update the `ExcludeAdaptersByDescription` registry value 
         if (@('Exists', 'Kind', 'Value' | Where-Object { $savedNames -notcontains $_ }).Count -gt 0 -or @('String', 'ExpandString') -notcontains [string]$saved.GetValue('Kind')) {
             Write-Output "EXCLUSION_UPDATE_FAILED: the value saved before the fix in $baselineKey is incomplete. Nothing was changed."
             return
+        }
+        # Read the value again, because another run can change it while this run saves the baseline.
+        $item = Get-Item -LiteralPath $key -ErrorAction Stop
+        if (@($item.GetValueNames()) -icontains $name) {
+            $kind = $item.GetValueKind($name)
+            if ($kind -ne [Microsoft.Win32.RegistryValueKind]::String -and $kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) {
+                Write-Output "EXCLUSION_UNEXPECTED_VALUE_TYPE: $name is $kind, not REG_SZ. Nothing was changed."
+                return
+            }
+            $current = [string]$item.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
         }
         $listed = @($current -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         $added = @()
@@ -225,7 +251,7 @@ To resolve this issue, update the `ExcludeAdaptersByDescription` registry value 
 | `EXCLUSION_ALREADY_PRESENT` | The list on this node already contains the description, and the value read back lists it. Nothing was changed for it. | The same as for `EXCLUSION_ADDED`. |
 | `EXCLUSION_NO_MATCHING_ADAPTER` | No adapter on this node has a matching name or description. | Run `Get-NetAdapter` and check the `Name` and `InterfaceDescription` columns. If the BMC or IMDS adapter is listed under another name and description, open a support request. |
 | `EXCLUSION_UNEXPECTED_VALUE_TYPE` | The value exists but isn't a string value, so the block didn't change it. | Open a support request. |
-| `EXCLUSION_UPDATE_FAILED` | The block couldn't read the adapters, save the value before the fix, write the value, or confirm the value it read back, or a value saved earlier is incomplete. Don't restart this node. | Make sure the session is elevated, then run the block once more. If it prints `EXCLUSION_UPDATE_FAILED` again, open a support request. |
+| `EXCLUSION_UPDATE_FAILED` | The block couldn't read the adapters, save the value before the fix, write the value, or confirm the value it read back, or a value saved earlier is incomplete. Don't restart this node. | Make sure the session is elevated and that no other session is running this block on the node, then run the block once more. If it prints `EXCLUSION_UPDATE_FAILED` again, open a support request. |
 
 > :ledger: **NOTE**
 >
