@@ -392,7 +392,8 @@ This read-only placement check confirms that, on a cluster that runs Azure Local
     try {
         $nodes = @(Get-ClusterNode -ErrorAction Stop)
         $location = (Get-MocConfig -ErrorAction Stop).cloudLocation
-        $mocNodes = @(Get-MocNode -Location $location -ErrorAction Stop | ForEach-Object { "$($_.Name)" })
+        # Get-MocNode can return all nodes as one array object, so read the Name property of the whole result.
+        $mocNodes = @((Get-MocNode -Location $location -ErrorAction Stop).Name | ForEach-Object { "$_" })
     }
     catch {
         Write-Output "VM_PLACEMENT_CHECK_FAILED: $($_.Exception.Message)"
