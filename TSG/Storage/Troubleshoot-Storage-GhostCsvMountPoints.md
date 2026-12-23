@@ -1204,7 +1204,8 @@ satisfy more than one row, and the most severe match wins.
    }
    ```
 
-5. **Verify.** Go to [Verify the fix](#verify-the-fix).
+5. **Verify.** Run the check in [Verify the fix](#verify-the-fix) on every node.
+   Done when it prints `GHOST_CSV_VERIFY_CLEAN` on every node.
 
 ## Path B: a workload VM references a ghost path
 
@@ -1902,7 +1903,146 @@ Also attach the output of
 
 ## Verify the fix
 
-Run all four. The condition is resolved only when all four are clean.
+Run this check on **every** node, including each node where you removed ghost roots.
+It changes nothing. It checks this node's system drive, virtual machines, and SMB open
+files, and the cluster's CSVs and resources. The first line it prints is the result;
+the lines after it give the details.
+
+```powershell
+& {
+    $pattern  = '[\\/]ClusterStorage\.\d+([\\/]|$)'
+    $notRead  = @()
+    $notUp    = @()
+    $roots    = @()
+    $refs     = @()
+    $csvRoot  = @()
+    $csvDown  = @()
+    $resRefs  = @()
+    $failed   = @()
+    $offline  = @()
+
+    # Cluster membership. A node that is not Up cannot run this check, so it is not verified.
+    try {
+        $notUp = @(Get-ClusterNode -ErrorAction Stop | Where-Object { "$($_.State)" -ne 'Up' } |
+                   ForEach-Object { "$($_.Name) is $($_.State)" })
+    }
+    catch { $notRead += "Get-ClusterNode failed: $($_.Exception.Message)" }
+
+    # This node: numbered roots on the system drive.
+    try {
+        $roots = @(Get-ChildItem -Path "$($env:SystemDrive)\" -Directory -Force -Filter 'ClusterStorage.*' -ErrorAction Stop |
+                   Where-Object { $_.Name -match '^ClusterStorage\.\d+$' } | ForEach-Object { $_.FullName })
+    }
+    catch { $notRead += "Listing $($env:SystemDrive)\ failed: $($_.Exception.Message)" }
+
+    # This node: VM disks with their full parent chain, DVD drives, VM folders, and SMB opens.
+    try {
+        foreach ($vm in @(Get-VM -ErrorAction Stop)) {
+            foreach ($dvd in @($vm | Get-VMDvdDrive -ErrorAction Stop)) {
+                if ($dvd.Path -and ($dvd.Path -match $pattern)) { $refs += "$($vm.Name) DVD drive -> $($dvd.Path)" }
+            }
+            foreach ($disk in @($vm | Get-VMHardDiskDrive -ErrorAction Stop)) {
+                $path  = $disk.Path
+                $depth = 0
+                while ($path -and $depth -lt 50) {
+                    if ($path -match $pattern) { $refs += "$($vm.Name) disk -> $path" }
+                    # A disk file that does not exist ends the chain. One that exists but cannot be read is not verified.
+                    if (-not (Test-Path -LiteralPath $path)) { break }
+                    try { $vhd = $path | Get-VHD -ErrorAction Stop }
+                    catch { $notRead += "$($vm.Name): cannot read $path"; break }
+                    $path = $vhd.ParentPath
+                    $depth++
+                }
+                if ($path -and ($depth -ge 50)) { $notRead += "$($vm.Name): parent chain longer than 50 disks" }
+            }
+            foreach ($folder in @($vm.ConfigurationLocation, $vm.SnapshotFileLocation, $vm.SmartPagingFilePath)) {
+                if ($folder -and ($folder -match $pattern)) { $refs += "$($vm.Name) folder -> $folder" }
+            }
+        }
+    }
+    catch { $notRead += "VM query failed: $($_.Exception.Message)" }
+    try {
+        foreach ($open in @(Get-SmbOpenFile -ErrorAction Stop)) {
+            if ($open.Path -match $pattern) { $refs += "SMB open file -> $($open.Path)" }
+        }
+    }
+    catch { $notRead += "Get-SmbOpenFile failed: $($_.Exception.Message)" }
+
+    # Whole cluster: every CSV is Online and mounted under the canonical root.
+    try {
+        foreach ($csv in @(Get-ClusterSharedVolume -ErrorAction Stop)) {
+            $mount = $csv.SharedVolumeInfo.FriendlyVolumeName
+            if ($mount -match $pattern) { $csvRoot += "$($csv.Name) is mounted at $mount" }
+            if ("$($csv.State)" -ne 'Online') { $csvDown += "$($csv.Name) is $($csv.State)" }
+        }
+    }
+    catch { $notRead += "Get-ClusterSharedVolume failed: $($_.Exception.Message)" }
+
+    # Whole cluster: resource parameters and resource state.
+    try {
+        foreach ($res in @(Get-ClusterResource -ErrorAction Stop)) {
+            if ("$($res.State)" -eq 'Failed') { $failed += "$($res.Name) in group $($res.OwnerGroup)" }
+            elseif ("$($res.State)" -ne 'Online') { $offline += "$($res.Name) is $($res.State)" }
+            try {
+                foreach ($param in @($res | Get-ClusterParameter -ErrorAction Stop)) {
+                    foreach ($value in @($param.Value)) {
+                        if (($value -is [string]) -and ($value -match $pattern)) { $resRefs += "$($res.Name).$($param.Name) -> $value" }
+                    }
+                }
+            }
+            catch { $notRead += "Get-ClusterParameter failed for $($res.Name): $($_.Exception.Message)" }
+        }
+    }
+    catch { $notRead += "Get-ClusterResource failed: $($_.Exception.Message)" }
+
+    # One result on the first line: the first condition in this order that is not met.
+    $result = if ($notRead.Count) { 'GHOST_CSV_VERIFY_INCOMPLETE' }
+              elseif ($notUp.Count) { 'GHOST_CSV_VERIFY_NODE_NOT_UP' }
+              elseif ($roots.Count) { 'GHOST_CSV_VERIFY_ROOTS_REMAIN' }
+              elseif ($refs.Count) { 'GHOST_CSV_VERIFY_REFERENCE_FOUND' }
+              elseif ($csvRoot.Count) { 'GHOST_CSV_VERIFY_CSV_UNDER_NUMBERED_ROOT' }
+              elseif ($csvDown.Count) { 'GHOST_CSV_VERIFY_CSV_NOT_ONLINE' }
+              elseif ($resRefs.Count) { 'GHOST_CSV_VERIFY_RESOURCE_REFERENCE' }
+              elseif ($failed.Count) { 'GHOST_CSV_VERIFY_RESOURCE_FAILED' }
+              else { 'GHOST_CSV_VERIFY_CLEAN' }
+    Write-Output $result
+    foreach ($line in $notRead) { Write-Output "  not verified: $line" }
+    foreach ($line in $notUp)   { Write-Output "  node not checked: $line" }
+    foreach ($line in $roots)   { Write-Output "  numbered root on this node: $line" }
+    foreach ($line in $refs)    { Write-Output "  reference on this node: $line" }
+    foreach ($line in $csvRoot) { Write-Output "  cluster shared volume under a numbered root: $line" }
+    foreach ($line in $csvDown) { Write-Output "  cluster shared volume not Online: $line" }
+    foreach ($line in $resRefs) { Write-Output "  cluster resource parameter: $line" }
+    foreach ($line in $failed)  { Write-Output "  failed cluster resource: $line" }
+    foreach ($line in $offline) { Write-Output "  for review only, does not change the result: $line" }
+    Write-Output "  checked on $($env:COMPUTERNAME); run this check on every node"
+}
+```
+
+The condition is resolved only when **every** node prints `GHOST_CSV_VERIFY_CLEAN`.
+Any other result names the first condition, in the order of this table, that is not
+met:
+
+| Result | What it means | What to do |
+| --- | --- | --- |
+| `GHOST_CSV_VERIFY_CLEAN` | No numbered root and no reference to one on this node, every node is Up, every CSV is Online under `C:\ClusterStorage`, and no cluster resource references a numbered path or has failed. | Run the check on the next node. When every node prints this result, the condition is resolved. |
+| `GHOST_CSV_VERIFY_INCOMPLETE` | A query failed, or a disk in a VM's parent chain exists but could not be read, so the result is not known. The `not verified` lines say which. | Fix the cause that those lines name, then run the check again, once. If it prints this result again, collect the evidence in [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support) and engage Microsoft Support. |
+| `GHOST_CSV_VERIFY_NODE_NOT_UP` | A cluster node is Down or Paused, so it has not been checked. | When every node is Up again, run the check on every node. |
+| `GHOST_CSV_VERIFY_ROOTS_REMAIN` | A numbered root still exists on this node. | Run [Steps 1 to 3](#step-1-find-the-ghost-roots) again for this node, once, and follow the path they lead to. If the check prints this result again after that path, collect the evidence in [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support) and engage Microsoft Support. |
+| `GHOST_CSV_VERIFY_REFERENCE_FOUND` | A VM disk or one of its parent disks, a DVD drive, a VM folder, or an SMB open file on this node uses a numbered path. | Do not start the listed VM and do not delete anything. Return to [Step 3](#step-3-classify-what-you-found), once, and follow the path it gives for the reference. If the check prints this result again after that path, collect the evidence in [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support) and engage Microsoft Support. |
+| `GHOST_CSV_VERIFY_CSV_UNDER_NUMBERED_ROOT` | An active CSV is mounted under a numbered root. | Go to [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support). |
+| `GHOST_CSV_VERIFY_CSV_NOT_ONLINE` | A CSV is not Online, so references on it cannot be ruled out. | Wait until the CSV is Online, then run the check again, up to 3 times, a few minutes apart. If it is still not Online, collect the evidence in [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support) and engage Microsoft Support. |
+| `GHOST_CSV_VERIFY_RESOURCE_REFERENCE` | A cluster resource parameter uses a numbered path. | Return to [Step 3](#step-3-classify-what-you-found), once: a VM resource leads to Path B, any other resource to Path C. If the check prints this result again after Path B, collect the evidence in [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support) and engage Microsoft Support. |
+| `GHOST_CSV_VERIFY_RESOURCE_FAILED` | A cluster resource is in the Failed state. | Do not continue on other nodes. Find out why the listed resource failed. If it failed after you removed ghost roots, or it is a VM, CSV, or storage resource, go to [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support). |
+
+Lines that start with `for review only` list cluster resources that are Offline or in
+another state that is not Online. They do not change the result, because a role that
+was stopped before you started is Offline too. Confirm that each one was offline on
+purpose.
+
+To see the same conditions for every node from one node, you can also run the four
+checks below. They use remoting between nodes and print tables. The result of the
+check above decides; these tables help you read the details.
 
 ```powershell
 $GhostPathPattern = '[\\/]ClusterStorage\.\d+([\\/]|$)'
@@ -2036,9 +2176,9 @@ Get-ClusterGroup    | Format-Table Name, OwnerNode, State -AutoSize
 Get-ClusterResource | Where-Object State -ne 'Online' | Format-Table Name, State, OwnerGroup -AutoSize
 ```
 
-Expected: `GhostRoots = 0` and `References = 0` on every node, every CSV `Online`
-with `Canonical = True`, no rows from the third command, and no unexpected offline
-resources from the fourth.
+In these tables, a clean cluster shows `GhostRoots = 0` and `References = 0` on every
+node, every CSV `Online` with `Canonical = True`, no rows from the third command, and
+no unexpected offline resources from the fourth.
 
 If you reached this page because a solution update failed, re-run the update
 readiness checks before retrying the update.
