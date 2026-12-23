@@ -26,6 +26,46 @@ at ValidateDotNetUpdatesOnCluster, C:\NugetStore\Microsoft.AzureStack.Role.OsUpd
 # Issue Validation
 See example message above that you would see in Azure portal or action plan output. 
 
+To confirm the failure on the node named in the message, run this read-only check in an elevated Windows PowerShell session on that node. It reads the WUSA install results for .NET updates (`*NDP*.msu`) from the node's Setup log for the last 30 days. For each .msu file, only the newest result counts, so an older failure that a later install fixed doesn't show as a failure. It prints the times in UTC.
+
+```powershell
+& {
+    # Reads the WUSA install results of the last 30 days (2592000000 milliseconds) from this node's Setup log.
+    try {
+        $events = @(Get-WinEvent -LogName 'Setup' -FilterXPath '*[System[Provider[@Name="Microsoft-Windows-WUSA"] and (EventID=2 or EventID=3 or EventID=4) and TimeCreated[timediff(@SystemTime) <= 2592000000]]]' -ErrorAction Stop)
+    }
+    catch {
+        if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $events = @() }
+        else { Write-Output "WUSA_LOG_READ_ERROR: $($_.Exception.Message)"; return }
+    }
+    $results = @(foreach ($e in $events) {
+        if ("$($e.Message)" -match '[^\s"\\]*NDP[^\s"\\]*\.msu') {
+            [pscustomobject]@{ File = $Matches[0]; Id = $e.Id; Time = $e.TimeCreated; Text = ("$($e.Message)" -split "`r?`n")[0] }
+        }
+    })
+    # Only the newest result for each .msu file counts. An older failure that a later install fixed is ignored.
+    $latest = @($results | Group-Object File | ForEach-Object { $_.Group | Sort-Object Time -Descending | Select-Object -First 1 })
+    if ($latest.Count -eq 0) { Write-Output 'WUSA_DOTNET_NO_RESULT' }
+    elseif (@($latest | Where-Object { $_.Id -eq 3 -and $_.Text -match '2147942405|0x80070005' }).Count -gt 0) { Write-Output 'WUSA_DOTNET_ACCESS_DENIED' }
+    elseif (@($latest | Where-Object { $_.Id -eq 3 }).Count -gt 0) { Write-Output 'WUSA_DOTNET_INSTALL_FAILED' }
+    elseif (@($latest | Where-Object { $_.Id -eq 4 }).Count -gt 0) { Write-Output 'WUSA_DOTNET_RESTART_PENDING' }
+    else { Write-Output 'WUSA_DOTNET_INSTALLED' }
+    foreach ($r in $latest) {
+        $utc = $r.Time.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+        Write-Output ('{0} UTC, event ID {1}, {2}: {3}' -f $utc, $r.Id, $r.File, $r.Text)
+    }
+}
+```
+
+| The check prints | What it means | What to do |
+| --- | --- | --- |
+| `WUSA_DOTNET_ACCESS_DENIED` | The newest install of a .NET update on this node failed with access denied (exit code 5). | Go to [Mitigation Details](#mitigation-details). |
+| `WUSA_DOTNET_INSTALL_FAILED` | The newest install of a .NET update on this node failed with another error. | Check the installed version as described in [Additional notes](#additional-notes), then go to [Mitigation Details](#mitigation-details). |
+| `WUSA_DOTNET_RESTART_PENDING` | The update is installed, and the node must restart to finish. | [Restart the node](#restart-a-node-after-exit-code-3010). |
+| `WUSA_DOTNET_INSTALLED` | The newest install of each .NET update on this node succeeded. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
+| `WUSA_DOTNET_NO_RESULT` | No .NET update install was logged on this node in the last 30 days. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
+| `WUSA_LOG_READ_ERROR` | The Setup log couldn't be read, so the check tells you nothing about the installs. | Run the check once more in an elevated session on the node itself. If it prints `WUSA_LOG_READ_ERROR` again, [check the .NET update on every node](#check-the-net-update-on-every-node) instead. |
+
 # Where this failure appears
 
 | Surface | Status | Evidence |
@@ -82,18 +122,45 @@ foreach ($msu in $msuFiles)
 | 2 (0x00000002) or 3 (0x00000003) | The file or its folder wasn't found. | Check the path and the file name, then run the command again. |
 | 5 (0x00000005) | Access is denied. wusa.exe returns this when it has to install the update from a remote session. | Run the command on the node itself, for example over remote desktop. |
 
-To see each install attempt and its result, including the attempts the update made, read the Setup event log on the node (see [Where this failure appears](#where-this-failure-appears) for the event IDs). If the log has no WUSA events, the command prints `No WUSA events`. If it prints `READ ERROR`, the log couldn't be read, so it tells you nothing about the attempts: run it again in an elevated session on the node.
+To confirm the result on this node, run the same read-only check as in [Issue Validation](#issue-validation) again. It counts only the newest result for each .msu file, so it reflects the install you just ran, and it prints the times in UTC. The event IDs are described in [Where this failure appears](#where-this-failure-appears).
 
 ```powershell
-try
-{
-    Get-WinEvent -LogName 'Setup' -FilterXPath "*[System[Provider[@Name='Microsoft-Windows-WUSA']]]" -MaxEvents 20 -ErrorAction Stop | Format-List TimeCreated, Id, Message
-}
-catch
-{
-    if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { Write-Host 'No WUSA events' } else { Write-Host "READ ERROR: $($_.Exception.Message)" }
+& {
+    # Reads the WUSA install results of the last 30 days (2592000000 milliseconds) from this node's Setup log.
+    try {
+        $events = @(Get-WinEvent -LogName 'Setup' -FilterXPath '*[System[Provider[@Name="Microsoft-Windows-WUSA"] and (EventID=2 or EventID=3 or EventID=4) and TimeCreated[timediff(@SystemTime) <= 2592000000]]]' -ErrorAction Stop)
+    }
+    catch {
+        if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $events = @() }
+        else { Write-Output "WUSA_LOG_READ_ERROR: $($_.Exception.Message)"; return }
+    }
+    $results = @(foreach ($e in $events) {
+        if ("$($e.Message)" -match '[^\s"\\]*NDP[^\s"\\]*\.msu') {
+            [pscustomobject]@{ File = $Matches[0]; Id = $e.Id; Time = $e.TimeCreated; Text = ("$($e.Message)" -split "`r?`n")[0] }
+        }
+    })
+    # Only the newest result for each .msu file counts. An older failure that a later install fixed is ignored.
+    $latest = @($results | Group-Object File | ForEach-Object { $_.Group | Sort-Object Time -Descending | Select-Object -First 1 })
+    if ($latest.Count -eq 0) { Write-Output 'WUSA_DOTNET_NO_RESULT' }
+    elseif (@($latest | Where-Object { $_.Id -eq 3 -and $_.Text -match '2147942405|0x80070005' }).Count -gt 0) { Write-Output 'WUSA_DOTNET_ACCESS_DENIED' }
+    elseif (@($latest | Where-Object { $_.Id -eq 3 }).Count -gt 0) { Write-Output 'WUSA_DOTNET_INSTALL_FAILED' }
+    elseif (@($latest | Where-Object { $_.Id -eq 4 }).Count -gt 0) { Write-Output 'WUSA_DOTNET_RESTART_PENDING' }
+    else { Write-Output 'WUSA_DOTNET_INSTALLED' }
+    foreach ($r in $latest) {
+        $utc = $r.Time.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+        Write-Output ('{0} UTC, event ID {1}, {2}: {3}' -f $utc, $r.Id, $r.File, $r.Text)
+    }
 }
 ```
+
+| The check prints | What it means | What to do |
+| --- | --- | --- |
+| `WUSA_DOTNET_INSTALLED` | The newest install of each .NET update on this node succeeded. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
+| `WUSA_DOTNET_RESTART_PENDING` | The update is installed, and the node must restart to finish. | [Restart the node](#restart-a-node-after-exit-code-3010), then check it again. |
+| `WUSA_DOTNET_ACCESS_DENIED` | The install ran from a remote session. | Run the install command on the node itself, for example over remote desktop, then run this check once more. If it prints `WUSA_DOTNET_ACCESS_DENIED` again, contact Microsoft Support. |
+| `WUSA_DOTNET_INSTALL_FAILED` | The install failed with another error. | Find the exit code in the table above. If the update still doesn't install, check the installed version as described in [Additional notes](#additional-notes), or contact Microsoft Support. |
+| `WUSA_DOTNET_NO_RESULT` | No .NET update install was logged on this node in the last 30 days. | The install command didn't run wusa.exe for a .NET update. Check its output for "No .NET update .msu file found", fix the path, and run the install again. |
+| `WUSA_LOG_READ_ERROR` | The Setup log couldn't be read, so the check tells you nothing about the installs. | Run the check once more in an elevated session on the node itself. If it prints `WUSA_LOG_READ_ERROR` again, [check the .NET update on every node](#check-the-net-update-on-every-node) instead. |
 
 ## Restart a node after exit code 3010
 
