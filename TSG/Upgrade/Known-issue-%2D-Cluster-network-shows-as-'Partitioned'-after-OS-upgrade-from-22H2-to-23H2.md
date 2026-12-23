@@ -25,6 +25,43 @@ OR
 
 Browsing the network connections in Failover Cluster Manager, you may see a network as 'Partitioned'.
 
+## Check for this scenario
+
+This read-only check lists the Partitioned cluster networks and tells you whether one of them comes from a BMC (Remote NDIS) adapter or the legacy IMDS adapter. Run it in an elevated PowerShell session on any cluster node.
+
+```powershell
+& {
+    try {
+        $partitioned = @(Get-ClusterNetwork -ErrorAction Stop | Where-Object { "$($_.State)" -eq 'Partitioned' })
+        $bmcNetworks = @($partitioned | Where-Object {
+            @($_ | Get-ClusterNetworkInterface -ErrorAction Stop | Where-Object { "$($_.Adapter)" -imatch 'NDIS|AZSHCI_HOST-IMDS' }).Count -gt 0
+        })
+    }
+    catch {
+        Write-Output "PARTITIONED_CHECK_FAILED: $($_.Exception.Message)"
+        return
+    }
+    if ($bmcNetworks.Count -gt 0) {
+        Write-Output 'PARTITIONED_BMC_NETWORK_FOUND'
+        $bmcNetworks | ForEach-Object { Write-Output "Partitioned network with a BMC or IMDS adapter: $($_.Name)" }
+    }
+    elseif ($partitioned.Count -gt 0) {
+        Write-Output 'PARTITIONED_OTHER_NETWORK_ONLY'
+        $partitioned | ForEach-Object { Write-Output "Partitioned network: $($_.Name)" }
+    }
+    else {
+        Write-Output 'PARTITIONED_BMC_NETWORK_CLEAR'
+    }
+}
+```
+
+| The check prints | What it means | What to do |
+| --- | --- | --- |
+| `PARTITIONED_BMC_NETWORK_FOUND` | A Partitioned network includes a BMC (Remote NDIS) or legacy IMDS adapter. This article applies. | Go to [Mitigation Details](#mitigation-details). |
+| `PARTITIONED_OTHER_NETWORK_ONLY` | A network is Partitioned, but none of its adapters is a BMC or IMDS adapter. This article does not apply. | Don't use these steps. Open a support request. |
+| `PARTITIONED_BMC_NETWORK_CLEAR` | No cluster network is Partitioned. | No action is needed. |
+| `PARTITIONED_CHECK_FAILED` | The check could not read the cluster networks. | Make sure the session is elevated and the Cluster service runs on this node, then run the check once more. If it prints `PARTITIONED_CHECK_FAILED` again, open a support request. |
+
 # Cause
 The issue is caused by a change in the InterfaceDescription of the BMC adapter.  
 
@@ -46,7 +83,7 @@ Description       :
 Id                : 00000000-0000-0000-0000-000000000001
 Ipv4Addresses     : {}
 Ipv4PrefixLengths : {}
-Ipv6Addresses     : {fde1:53ba:e9a0:de11::}
+Ipv6Addresses     : {2001:db8:0:de11::}
 Ipv6PrefixLengths : {64}
 Metric            : 40000
 Name              : Cluster Network 1
@@ -64,7 +101,7 @@ Description   :
 DhcpEnabled   : 1
 Id            : 00000000-0000-0000-0000-000000000003
 Ipv4Addresses : {}
-Ipv6Addresses : {fde1:53ba:e9a0:de11:8412:5aa4:b420:9ed9}
+Ipv6Addresses : {2001:db8:0:de11:8412:5aa4:b420:9ed9}
 Name          : hcihost01 - Ethernet
 Network       : Cluster Network 1
 Node          : hcihost01
@@ -78,7 +115,7 @@ Description   :
 DhcpEnabled   : 1
 Id            : 00000000-0000-0000-0000-000000000005
 Ipv4Addresses : {}
-Ipv6Addresses : {fde1:53ba:e9a0:de11:4c94:1268:7602:c29b}
+Ipv6Addresses : {2001:db8:0:de11:4c94:1268:7602:c29b}
 Name          : hcihost02 - Ethernet
 Network       : Cluster Network 1
 Node          : hcihost02
@@ -117,3 +154,49 @@ PSChildName                  : Parameters
 PSDrive                      : HKLM
 PSProvider                   : Microsoft.PowerShell.Core\Registry
 ```
+
+## Restart each node to apply the fix
+
+**Changes:** Each node restarts once. The cluster moves the node's workloads to the other nodes while it restarts, and storage resyncs after it comes back. The registry value does not change in this step.
+
+**Plan for:** A maintenance window. Workloads move between nodes, and the cluster has less capacity while one node is down.
+
+> [!WARNING]
+> A second node that goes down before the first one is back and its storage has finished resyncing can make the cluster lose quorum or take volumes offline.
+
+**Operator action.** Update the registry value above on every node first. Then sign in to each node at its console or with Remote Desktop and restart the nodes one at a time. For each node, suspend it with `Suspend-ClusterNode -Name <node name> -Drain`, restart it with `Restart-Computer`, and when it is back, resume it with `Resume-ClusterNode -Name <node name> -Failback Immediate`. Before you restart the next node, wait until `Get-StorageJob` shows no running jobs and `Get-VirtualDisk` shows every virtual disk as Healthy. For more information, see [Suspend and resume Azure Local machines for planned maintenance operations](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance). Done when every node has restarted and the check below prints `PARTITIONED_BMC_NETWORK_CLEAR`.
+
+This is the same read-only check as in [Check for this scenario](#check-for-this-scenario). To verify the fix, run it on any cluster node after the last node is back.
+
+```powershell
+& {
+    try {
+        $partitioned = @(Get-ClusterNetwork -ErrorAction Stop | Where-Object { "$($_.State)" -eq 'Partitioned' })
+        $bmcNetworks = @($partitioned | Where-Object {
+            @($_ | Get-ClusterNetworkInterface -ErrorAction Stop | Where-Object { "$($_.Adapter)" -imatch 'NDIS|AZSHCI_HOST-IMDS' }).Count -gt 0
+        })
+    }
+    catch {
+        Write-Output "PARTITIONED_CHECK_FAILED: $($_.Exception.Message)"
+        return
+    }
+    if ($bmcNetworks.Count -gt 0) {
+        Write-Output 'PARTITIONED_BMC_NETWORK_FOUND'
+        $bmcNetworks | ForEach-Object { Write-Output "Partitioned network with a BMC or IMDS adapter: $($_.Name)" }
+    }
+    elseif ($partitioned.Count -gt 0) {
+        Write-Output 'PARTITIONED_OTHER_NETWORK_ONLY'
+        $partitioned | ForEach-Object { Write-Output "Partitioned network: $($_.Name)" }
+    }
+    else {
+        Write-Output 'PARTITIONED_BMC_NETWORK_CLEAR'
+    }
+}
+```
+
+| The check prints | What it means | What to do |
+| --- | --- | --- |
+| `PARTITIONED_BMC_NETWORK_CLEAR` | No cluster network is Partitioned. The fix worked. | No further action is needed. |
+| `PARTITIONED_BMC_NETWORK_FOUND` | A BMC or IMDS adapter network is still Partitioned. A node may be missing the new registry value, or may not have restarted. | On each node, run `Get-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Services\Clussvc\Parameters -Name ExcludeAdaptersByDescription` and confirm the value includes the adapter's `InterfaceDescription` from `Get-NetAdapter`. Fix the value and restart any node that needs it, as above. Then run the check once more. If it still prints `PARTITIONED_BMC_NETWORK_FOUND`, open a support request. |
+| `PARTITIONED_OTHER_NETWORK_ONLY` | The BMC or IMDS network is no longer Partitioned, but another network is. That network is a different issue. | Open a support request for the remaining network. |
+| `PARTITIONED_CHECK_FAILED` | The check could not read the cluster networks. | Make sure the session is elevated and the Cluster service runs on this node, then run the check once more. If it prints `PARTITIONED_CHECK_FAILED` again, open a support request. |
