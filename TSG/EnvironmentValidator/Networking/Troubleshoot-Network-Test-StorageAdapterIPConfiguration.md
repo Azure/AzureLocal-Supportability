@@ -362,7 +362,7 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
 
    **Plan for:** a time of low storage load, and one removal at a time, on one node at a time.
 
-   Before you remove anything, record the static IPv4 settings of every adapter on this node, so you can restore them the same way. This read-only check lists each static address with its prefix length, its state, the store that keeps it (`ActiveAndPersistent` survives a restart, `ActiveOnly` doesn't), and its `SkipAsSource` setting. For an address in both stores, it compares the two stores' settings and stops if they differ. Keep its output:
+   Before you remove anything, record the static IPv4 settings of every adapter on this node, so you can restore them the same way. This read-only check lists each static address with its prefix length, its state, the store that keeps it (`ActiveAndPersistent` survives a restart, `ActiveOnly` doesn't), and its `SkipAsSource` setting. For an address in both stores, it compares the two stores' settings and stops if they differ. It also lists the cluster's own static addresses (the internal `169.254.x.x` address and, on one node, the cluster IP address); only the storage adapter lines matter for the rollback. Keep its output:
 
    ```powershell
    & {
