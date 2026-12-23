@@ -27,39 +27,47 @@ Browsing the network connections in Failover Cluster Manager, you may see a netw
 
 ## Check for this scenario
 
-This read-only check lists the Partitioned cluster networks and tells you whether one of them comes from a BMC (Remote NDIS) adapter or the legacy IMDS adapter. Run it in an elevated PowerShell session on any cluster node.
+This read-only check lists every cluster network interface whose adapter is a BMC (Remote NDIS) adapter or the legacy IMDS adapter, in any state, and tells you whether one of them is in a Partitioned network. Run it in an elevated PowerShell session on any cluster node.
 
 ```powershell
 & {
     try {
-        $partitioned = @(Get-ClusterNetwork -ErrorAction Stop | Where-Object { "$($_.State)" -eq 'Partitioned' })
-        $bmcNetworks = @($partitioned | Where-Object {
-            @($_ | Get-ClusterNetworkInterface -ErrorAction Stop | Where-Object { "$($_.Adapter)" -imatch 'NDIS|AZSHCI_HOST-IMDS' }).Count -gt 0
-        })
+        $networks = @(Get-ClusterNetwork -ErrorAction Stop)
+        $bmcInterfaces = @(Get-ClusterNetworkInterface -ErrorAction Stop | Where-Object { "$($_.Adapter)" -imatch 'NDIS|AZSHCI_HOST-IMDS' })
     }
     catch {
         Write-Output "PARTITIONED_CHECK_FAILED: $($_.Exception.Message)"
         return
     }
-    if ($bmcNetworks.Count -gt 0) {
+    $networkState = @{}
+    foreach ($n in $networks) { $networkState["$($n.Name)"] = "$($n.State)" }
+    $partitionedBmc = @($bmcInterfaces | Where-Object { $networkState["$($_.Network)"] -eq 'Partitioned' -or "$($_.State)" -eq 'Unreachable' })
+    $partitionedAny = @($networks | Where-Object { "$($_.State)" -eq 'Partitioned' })
+    if ($partitionedBmc.Count -gt 0) {
         Write-Output 'PARTITIONED_BMC_NETWORK_FOUND'
-        $bmcNetworks | ForEach-Object { Write-Output "Partitioned network with a BMC or IMDS adapter: $($_.Name)" }
     }
-    elseif ($partitioned.Count -gt 0) {
+    elseif ($bmcInterfaces.Count -gt 0) {
+        Write-Output 'PARTITIONED_BMC_INTERFACE_REMAINS'
+    }
+    elseif ($partitionedAny.Count -gt 0) {
         Write-Output 'PARTITIONED_OTHER_NETWORK_ONLY'
-        $partitioned | ForEach-Object { Write-Output "Partitioned network: $($_.Name)" }
+        $partitionedAny | ForEach-Object { Write-Output "Partitioned network: $($_.Name)" }
     }
     else {
         Write-Output 'PARTITIONED_BMC_NETWORK_CLEAR'
+    }
+    foreach ($i in $bmcInterfaces) {
+        Write-Output ('Interface on a BMC or IMDS adapter: node {0}, network {1} ({2}), adapter {3}, interface {4}' -f $i.Node, $i.Network, $networkState["$($i.Network)"], $i.Adapter, $i.State)
     }
 }
 ```
 
 | The check prints | What it means | What to do |
 | --- | --- | --- |
-| `PARTITIONED_BMC_NETWORK_FOUND` | A Partitioned network includes a BMC (Remote NDIS) or legacy IMDS adapter. This article applies. | Go to [Mitigation Details](#mitigation-details). |
-| `PARTITIONED_OTHER_NETWORK_ONLY` | A network is Partitioned, but none of its adapters is a BMC or IMDS adapter. This article does not apply. | Don't use these steps. Open a support request. |
-| `PARTITIONED_BMC_NETWORK_CLEAR` | No cluster network is Partitioned. | No action is needed. |
+| `PARTITIONED_BMC_NETWORK_FOUND` | A cluster network that uses a BMC (Remote NDIS) or legacy IMDS adapter is Partitioned, or one of its interfaces is Unreachable. This article applies. | Go to [Mitigation Details](#mitigation-details). |
+| `PARTITIONED_BMC_INTERFACE_REMAINS` | The cluster still uses a BMC or IMDS adapter, but its network isn't Partitioned now (for example, it is Down, or only one node uses it). The lines after the marker name each node. | Go to [Mitigation Details](#mitigation-details): the value is missing on at least one node, or the Cluster service hasn't restarted on every node since the value was fixed. |
+| `PARTITIONED_OTHER_NETWORK_ONLY` | A network is Partitioned, but no cluster network interface uses a BMC or IMDS adapter. This article does not apply. | Don't use these steps. Open a support request. |
+| `PARTITIONED_BMC_NETWORK_CLEAR` | No cluster network interface uses a BMC or IMDS adapter, and no network is Partitioned. | No action is needed. |
 | `PARTITIONED_CHECK_FAILED` | The check could not read the cluster networks. | Make sure the session is elevated and the Cluster service runs on this node, then run the check once more. If it prints `PARTITIONED_CHECK_FAILED` again, open a support request. |
 
 # Cause
@@ -133,9 +141,9 @@ PSProvider                   : Microsoft.PowerShell.Core\Registry
 ```
 
 # Mitigation Details
-To resolve this issue, update the `ExcludeAdaptersByDescription` registry value to match the `InterfaceDescription` string in the output of `Get-NetAdapter`.  You can use the PowerShell block below to add the adapter's description to the list. It adds a description only when the list doesn't already contain it (an exact match that ignores case), so running it again changes nothing.  Note that this block needs to be run on each cluster node, and a reboot of the node is required for the new value to take effect.
+To resolve this issue, update the `ExcludeAdaptersByDescription` registry value to match the `InterfaceDescription` string in the output of `Get-NetAdapter`.  You can use the PowerShell block below to add the adapter's description to the list. It adds a description only when the list doesn't already contain it (an exact match that ignores case), so running it again changes nothing.  Note that this block needs to be run on each cluster node. The Cluster service reads the value only when it starts, so the new value takes effect on a node when its Cluster service restarts (restarting the node also works). The next section says how to do that one node at a time.
 
-**Changes:** On this node only, adds each matching adapter description to the end of the `ExcludeAdaptersByDescription` value under `HKLM:\SYSTEM\CurrentControlSet\Services\ClusSvc\Parameters`, keeping the value's registry type (if the value is missing, it is created as REG_SZ). Descriptions already in the list, the other entries, and their order stay the same. If no description is missing, nothing is written. The cluster uses the new value only after the node restarts.
+**Changes:** On this node only, adds each matching adapter description to the end of the `ExcludeAdaptersByDescription` value under `HKLM:\SYSTEM\CurrentControlSet\Services\ClusSvc\Parameters`, keeping the value's registry type (if the value is missing, it is created as REG_SZ). Descriptions already in the list, the other entries, and their order stay the same. If no description is missing, nothing is written. The cluster uses the new value only after the Cluster service restarts on the node.
 
 ```PowerShell
 & {
@@ -194,7 +202,7 @@ To resolve this issue, update the `ExcludeAdaptersByDescription` registry value 
 
 > :ledger: **NOTE**
 >
-> There is a second scenario where the legacy IMDS adapter "AZSHCI_HOST-IMDS_DO_NOT_MODIFY" may also cause a partitioned network to appear.  If this occurs, you can use the same block above to also add this adapter to the excluded list by changing `$adapterMatch` from `'NDIS'` to `'AZSHCI_HOST-IMDS'` and running it again.  The block adds each description only once, so if you are seeing both issues, run it once with each value.  You can run both before performing the reboot to minimize downtime.
+> There is a second scenario where the legacy IMDS adapter "AZSHCI_HOST-IMDS_DO_NOT_MODIFY" may also cause a partitioned network to appear.  If this occurs, you can use the same block above to also add this adapter to the excluded list by changing `$adapterMatch` from `'NDIS'` to `'AZSHCI_HOST-IMDS'` and running it again.  The block adds each description only once, so if you are seeing both issues, run it once with each value.  You can run both before you restart the Cluster service, to minimize downtime.
 
 ```
 #Example output when the description was missing:
@@ -210,46 +218,96 @@ ExcludeAdaptersByDescription: Remote NDIS based Device,Remote NDIS Compatible De
 
 ## Restart each node to apply the fix
 
-**Changes:** Each node restarts once. The cluster moves the node's workloads to the other nodes while it restarts, and storage resyncs after it comes back. The registry value does not change in this step.
+**Changes:** On each node in turn, the node is drained (its roles and workloads move to other nodes), its Cluster service restarts once (or the node restarts), and it is resumed. Storage resyncs after each node comes back. Roles and Cluster Shared Volumes (CSVs) don't move back to their earlier owners by themselves. The registry value does not change in this step.
 
-**Plan for:** A maintenance window. Workloads move between nodes, and the cluster has less capacity while one node is down.
+**Plan for:** A maintenance window. Workloads move between nodes, and the cluster has less capacity while one node is drained. Draining a node that owns every role can take about 5 minutes, and storage can take a few more minutes to resync after each node.
 
 > [!WARNING]
 > A second node that goes down before the first one is back and its storage has finished resyncing can make the cluster lose quorum or take volumes offline.
 
-**Operator action.** Update the registry value above on every node first. Then sign in to each node at its console or with Remote Desktop and restart the nodes one at a time. For each node, suspend it with `Suspend-ClusterNode -Name <node name> -Drain`, restart it with `Restart-Computer`, and when it is back, resume it with `Resume-ClusterNode -Name <node name> -Failback Immediate`. Before you restart the next node, wait until `Get-StorageJob` shows no running jobs and `Get-VirtualDisk` shows every virtual disk as Healthy. For more information, see [Suspend and resume Azure Local machines for planned maintenance operations](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance). Done when every node has restarted and the check below prints `PARTITIONED_BMC_NETWORK_CLEAR`.
+### Restart one node
 
-This is the same read-only check as in [Check for this scenario](#check-for-this-scenario). To verify the fix, run it on any cluster node after the last node is back.
+Update the registry value above on every node first. The nodes then get their restart one at a time, starting with the node that owns the fewest roles. `Get-ClusterGroup | Group-Object OwnerNode | Select-Object Name, Count` lists how many roles each node owns; a node that isn't listed owns none.
+
+**Operator action.** Sign in to a node at its console or with Remote Desktop, and restart one node: suspend it with `Suspend-ClusterNode -Name <node name> -Drain -Wait`, restart its Cluster service with `Restart-Service -Name ClusSvc -Force` on that node (or restart the node), wait until `Get-ClusterNode -Name <node name>` shows the node as Up or Paused, then resume it with `Resume-ClusterNode -Name <node name>`. For more information, see [Suspend and resume Azure Local machines for planned maintenance operations](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance). Done when the check below prints `STORAGE_SETTLED`.
+
+This read-only check returns at once. It confirms that every node is Up, every virtual disk is Healthy, and no storage job is running.
 
 ```powershell
 & {
     try {
-        $partitioned = @(Get-ClusterNetwork -ErrorAction Stop | Where-Object { "$($_.State)" -eq 'Partitioned' })
-        $bmcNetworks = @($partitioned | Where-Object {
-            @($_ | Get-ClusterNetworkInterface -ErrorAction Stop | Where-Object { "$($_.Adapter)" -imatch 'NDIS|AZSHCI_HOST-IMDS' }).Count -gt 0
-        })
+        $notUp = @(Get-ClusterNode -ErrorAction Stop | Where-Object { "$($_.State)" -ne 'Up' })
+        $notHealthy = @(Get-VirtualDisk -ErrorAction Stop | Where-Object { "$($_.HealthStatus)" -ne 'Healthy' })
+        $running = @(Get-StorageJob -ErrorAction Stop | Where-Object { "$($_.JobState)" -ne 'Completed' })
+    }
+    catch {
+        Write-Output "STORAGE_CHECK_FAILED: $($_.Exception.Message)"
+        return
+    }
+    if ($notUp.Count -eq 0 -and $notHealthy.Count -eq 0 -and $running.Count -eq 0) {
+        Write-Output 'STORAGE_SETTLED'
+        return
+    }
+    if (@($notUp | Where-Object { "$($_.State)" -eq 'Paused' }).Count -gt 0) {
+        Write-Output 'STORAGE_NODE_PAUSED'
+    }
+    else {
+        Write-Output 'STORAGE_STILL_SETTLING'
+    }
+    $notUp | ForEach-Object { Write-Output "Node not Up: $($_.Name) ($($_.State))" }
+    $notHealthy | ForEach-Object { Write-Output "Virtual disk not Healthy: $($_.FriendlyName) ($($_.HealthStatus), $($_.OperationalStatus))" }
+    $running | ForEach-Object { Write-Output "Storage job running: $($_.Name) ($($_.JobState), $($_.PercentComplete)%)" }
+}
+```
+
+| The check prints | What it means | What to do |
+| --- | --- | --- |
+| `STORAGE_SETTLED` | Every node is Up, every virtual disk is Healthy, and no storage job is running. | Go to [Check whether more nodes need a restart](#check-whether-more-nodes-need-a-restart). |
+| `STORAGE_NODE_PAUSED` | A node is still Paused. The lines after the marker name it. | Resume the named node with `Resume-ClusterNode` and its name, then run the check again. |
+| `STORAGE_STILL_SETTLING` | A node isn't Up yet, a virtual disk isn't Healthy, or a storage job is running. The lines after the marker say which. | Wait one minute and run the check again, up to 10 times. Don't restart another node until it prints `STORAGE_SETTLED`. If it still prints `STORAGE_STILL_SETTLING` after 10 runs, open a support request. |
+| `STORAGE_CHECK_FAILED` | The check could not read the cluster or the storage. | Make sure the session is elevated and the Cluster service runs on this node, then run the check once more. If it prints `STORAGE_CHECK_FAILED` again, open a support request. |
+
+### Check whether more nodes need a restart
+
+This is the same read-only check as in [Check for this scenario](#check-for-this-scenario). Run it on any cluster node after each node is back and storage has settled, to verify the fix. The fix is complete only when it prints `PARTITIONED_BMC_NETWORK_CLEAR`: while one node still uses the old value, the BMC network can show as Down instead of Partitioned.
+
+```powershell
+& {
+    try {
+        $networks = @(Get-ClusterNetwork -ErrorAction Stop)
+        $bmcInterfaces = @(Get-ClusterNetworkInterface -ErrorAction Stop | Where-Object { "$($_.Adapter)" -imatch 'NDIS|AZSHCI_HOST-IMDS' })
     }
     catch {
         Write-Output "PARTITIONED_CHECK_FAILED: $($_.Exception.Message)"
         return
     }
-    if ($bmcNetworks.Count -gt 0) {
+    $networkState = @{}
+    foreach ($n in $networks) { $networkState["$($n.Name)"] = "$($n.State)" }
+    $partitionedBmc = @($bmcInterfaces | Where-Object { $networkState["$($_.Network)"] -eq 'Partitioned' -or "$($_.State)" -eq 'Unreachable' })
+    $partitionedAny = @($networks | Where-Object { "$($_.State)" -eq 'Partitioned' })
+    if ($partitionedBmc.Count -gt 0) {
         Write-Output 'PARTITIONED_BMC_NETWORK_FOUND'
-        $bmcNetworks | ForEach-Object { Write-Output "Partitioned network with a BMC or IMDS adapter: $($_.Name)" }
     }
-    elseif ($partitioned.Count -gt 0) {
+    elseif ($bmcInterfaces.Count -gt 0) {
+        Write-Output 'PARTITIONED_BMC_INTERFACE_REMAINS'
+    }
+    elseif ($partitionedAny.Count -gt 0) {
         Write-Output 'PARTITIONED_OTHER_NETWORK_ONLY'
-        $partitioned | ForEach-Object { Write-Output "Partitioned network: $($_.Name)" }
+        $partitionedAny | ForEach-Object { Write-Output "Partitioned network: $($_.Name)" }
     }
     else {
         Write-Output 'PARTITIONED_BMC_NETWORK_CLEAR'
+    }
+    foreach ($i in $bmcInterfaces) {
+        Write-Output ('Interface on a BMC or IMDS adapter: node {0}, network {1} ({2}), adapter {3}, interface {4}' -f $i.Node, $i.Network, $networkState["$($i.Network)"], $i.Adapter, $i.State)
     }
 }
 ```
 
 | The check prints | What it means | What to do |
 | --- | --- | --- |
-| `PARTITIONED_BMC_NETWORK_CLEAR` | No cluster network is Partitioned. The fix worked. | No further action is needed. |
-| `PARTITIONED_BMC_NETWORK_FOUND` | A BMC or IMDS adapter network is still Partitioned. A node may be missing the new registry value, or may not have restarted. | On each node, run `Get-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Services\Clussvc\Parameters -Name ExcludeAdaptersByDescription` and confirm the value includes the adapter's `InterfaceDescription` from `Get-NetAdapter`. Fix the value and restart any node that needs it, as above. Then run the check once more. If it still prints `PARTITIONED_BMC_NETWORK_FOUND`, open a support request. |
-| `PARTITIONED_OTHER_NETWORK_ONLY` | The BMC or IMDS network is no longer Partitioned, but another network is. That network is a different issue. | Open a support request for the remaining network. |
+| `PARTITIONED_BMC_NETWORK_CLEAR` | No cluster network interface uses a BMC or IMDS adapter, and no network is Partitioned. The fix worked. | No further action is needed. Roles and CSVs stay where the drains moved them. To return them to their earlier owners, move them with `Move-ClusterGroup` and `Move-ClusterSharedVolume`. |
+| `PARTITIONED_BMC_INTERFACE_REMAINS` | A node still uses its BMC or IMDS adapter as a cluster network interface, but the network isn't Partitioned (for example, it is Down while the restarts are partway done). The lines after the marker name each such node. | Go back to [Restart one node](#restart-one-node) for each named node that you haven't restarted yet. A named node that you already restarted needs the block in [Mitigation Details](#mitigation-details) on it again (it prints `EXCLUSION_ADDED` when its value was missing), and then one more restart. Open a support request for a node that the check still names after that. |
+| `PARTITIONED_BMC_NETWORK_FOUND` | A cluster network that uses a BMC or IMDS adapter is still Partitioned, or one of its interfaces is Unreachable. The lines after the marker name each node. | The same as for `PARTITIONED_BMC_INTERFACE_REMAINS`. |
+| `PARTITIONED_OTHER_NETWORK_ONLY` | No cluster network interface uses a BMC or IMDS adapter any more, but another network is Partitioned. That network is a different issue. | Open a support request for the remaining network. |
 | `PARTITIONED_CHECK_FAILED` | The check could not read the cluster networks. | Make sure the session is elevated and the Cluster service runs on this node, then run the check once more. If it prints `PARTITIONED_CHECK_FAILED` again, open a support request. |
