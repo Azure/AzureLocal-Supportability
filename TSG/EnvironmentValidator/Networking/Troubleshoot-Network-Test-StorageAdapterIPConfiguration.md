@@ -362,11 +362,39 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
 
    **Plan for:** a time of low storage load, and one removal at a time, on one node at a time.
 
-   Before you remove anything, record the static IPv4 settings of every adapter on this node, so you can restore them. Run this read-only command and keep its output:
+   Before you remove anything, record the static IPv4 settings of every adapter on this node, so you can restore them the same way. This read-only check lists each static address with its prefix length, its state, the store that keeps it (`ActiveAndPersistent` survives a restart, `ActiveOnly` doesn't), and its `SkipAsSource` setting. Keep its output:
 
    ```powershell
-   Get-NetIPAddress -AddressFamily IPv4 -PrefixOrigin Manual | Format-Table InterfaceAlias, IPAddress, PrefixLength, AddressState -AutoSize
+   & {
+       # Records every static IPv4 address on this node and the store that keeps it, so a removal can be undone the same way.
+       try {
+           $active = @(Get-NetIPAddress -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction Stop | Where-Object { "$($_.PrefixOrigin)" -eq 'Manual' })
+           try {
+               $persistent = @(Get-NetIPAddress -AddressFamily IPv4 -PolicyStore PersistentStore -ErrorAction Stop)
+           } catch {
+               if ("$($_.CategoryInfo.Category)" -eq 'ObjectNotFound' -and $_.Exception.Message -like '*MSFT_NetIPAddress*') { $persistent = @() } else { throw }
+           }
+       } catch {
+           Write-Output "IP_RECORD_FAILED: $($_.Exception.Message)"
+           return
+       }
+       if ($active.Count -eq 0) {
+           Write-Output 'IP_RECORD_FAILED: no static IPv4 address was found on this node'
+           return
+       }
+       Write-Output 'IP_RECORD_OK'
+       foreach ($a in $active) {
+           $kept = @($persistent | Where-Object { "$($_.InterfaceAlias)" -eq "$($a.InterfaceAlias)" -and "$($_.IPAddress)" -eq "$($a.IPAddress)" }).Count -gt 0
+           $store = if ($kept) { 'ActiveAndPersistent' } else { 'ActiveOnly' }
+           Write-Output ('{0}: {1}/{2} ({3}), store {4}, SkipAsSource {5}' -f $a.InterfaceAlias, $a.IPAddress, $a.PrefixLength, $a.AddressState, $store, $a.SkipAsSource)
+       }
+   }
    ```
+
+   | Result | What to do |
+   |---|---|
+   | `IP_RECORD_OK` | Keep the output, then remove the first listed address as below. |
+   | `IP_RECORD_FAILED` | Don't remove any address and don't run step 4. Run the check once more; if it prints `IP_RECORD_FAILED` again, contact Microsoft Support with the output. |
 
    **Changes:** Removes the one IPv4 address you name from the one storage adapter you name, on this node only.
 
@@ -374,33 +402,60 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
    Remove-NetIPAddress -InterfaceAlias "<storage adapter name>" -AddressFamily IPv4 -IPAddress "<IP address to remove>" -Confirm:$false
    ```
 
-   After each removal, run this read-only check on the node. It prints `STORAGE_CONNECTIVITY_OK` when every cluster node is `Up` and every Cluster Shared Volume is `Online`. Otherwise it prints `STORAGE_CONNECTIVITY_DEGRADED` and the node or volume that isn't:
+   After each removal, run this read-only check on the node. It prints `STORAGE_CONNECTIVITY_OK` only when every cluster node is `Up`, every Cluster Shared Volume is `Online`, no volume is in block redirected mode or unavailable on any node (block redirection means a node lost its direct path to the disks), and no physical disk has lost communication. If a query fails or returns nothing, it prints `STORAGE_CONNECTIVITY_UNKNOWN`, because nothing is proven:
 
    ```powershell
    & {
-       $notUp = @(Get-ClusterNode -ErrorAction Stop | Where-Object { "$($_.State)" -ne 'Up' })
-       $notOnline = @(Get-ClusterSharedVolume -ErrorAction Stop | Where-Object { "$($_.State)" -ne 'Online' })
-       if ($notUp.Count -eq 0 -and $notOnline.Count -eq 0) {
-           Write-Output 'STORAGE_CONNECTIVITY_OK'
-       } else {
-           Write-Output 'STORAGE_CONNECTIVITY_DEGRADED'
-           foreach ($n in $notUp) { Write-Output ("node: {0} is {1}" -f $n.Name, $n.State) }
-           foreach ($v in $notOnline) { Write-Output ("volume: {0} is {1}" -f $v.Name, $v.State) }
+       try {
+           $nodes = @(Get-ClusterNode -ErrorAction Stop)
+           $volumes = @(Get-ClusterSharedVolume -ErrorAction Stop)
+           $states = @(Get-ClusterSharedVolumeState -ErrorAction Stop)
+           $lost = @(Get-PhysicalDisk -ErrorAction Stop | Where-Object { @($_.OperationalStatus) -contains 'Lost Communication' })
+       } catch {
+           Write-Output "STORAGE_CONNECTIVITY_UNKNOWN: $($_.Exception.Message)"
+           return
        }
+       if ($nodes.Count -eq 0 -or $volumes.Count -eq 0 -or $states.Count -eq 0) {
+           Write-Output 'STORAGE_CONNECTIVITY_UNKNOWN: a query returned nothing, so storage connectivity is not proven'
+           return
+       }
+       $notUp = @($nodes | Where-Object { "$($_.State)" -ne 'Up' })
+       $notOnline = @($volumes | Where-Object { "$($_.State)" -ne 'Online' })
+       # A volume in block redirected mode, or unavailable, on a node has lost that node's direct path to its disks.
+       $redirected = @($states | Where-Object { @('BlockRedirected', 'Unavailable') -contains "$($_.StateInfo)" -or "$($_.BlockRedirectedIOReason)" -ne 'NotBlockRedirected' })
+       if ($notUp.Count + $notOnline.Count + $redirected.Count + $lost.Count -eq 0) {
+           Write-Output 'STORAGE_CONNECTIVITY_OK'
+           return
+       }
+       Write-Output 'STORAGE_CONNECTIVITY_DEGRADED'
+       foreach ($n in $notUp) { Write-Output ("node: {0} is {1}" -f $n.Name, $n.State) }
+       foreach ($v in $notOnline) { Write-Output ("volume: {0} is {1}" -f $v.Name, $v.State) }
+       foreach ($r in $redirected) { Write-Output ("volume: {0} on node {1} is {2} ({3})" -f $r.Name, $r.Node, $r.StateInfo, $r.BlockRedirectedIOReason) }
+       foreach ($d in $lost) { Write-Output ("disk: {0} has lost communication" -f $d.FriendlyName) }
    }
    ```
 
    | Result | What to do |
    |---|---|
    | `STORAGE_CONNECTIVITY_OK` | Remove the next listed address, if any, then run the step 3 check once more. |
-   | `STORAGE_CONNECTIVITY_DEGRADED` | Stop: don't remove any other address and don't run step 4. Restore the address you removed with the command below, using the prefix length you recorded, then run this check again. If it still prints `STORAGE_CONNECTIVITY_DEGRADED`, contact Microsoft Support with both outputs and the settings you recorded. |
+   | `STORAGE_CONNECTIVITY_DEGRADED` | Stop: don't remove any other address and don't run step 4. Restore the address you removed as below, then run this check again. If it doesn't print `STORAGE_CONNECTIVITY_OK`, contact Microsoft Support with both outputs and the settings you recorded. |
+   | `STORAGE_CONNECTIVITY_UNKNOWN` | Stop: don't remove any other address and don't run step 4. Run the check once more. If it prints `STORAGE_CONNECTIVITY_UNKNOWN` again, restore the address you removed as below and contact Microsoft Support with the output. |
 
    To restore a removed address (rollback):
 
-   **Changes:** Adds back the one IPv4 address you removed, with its recorded prefix length, to the one storage adapter you name, on this node only.
+   **Changes:** Adds back the one IPv4 address you removed, with its recorded prefix length, store and `SkipAsSource` setting, to the one storage adapter you name, on this node only.
+
+   Fill in the values from the line that the record printed for the address, then run the block. An `ActiveOnly` address is restored in the active store only, so it doesn't become persistent; an `ActiveAndPersistent` address is restored in both stores.
 
    ```powershell
-   New-NetIPAddress -InterfaceAlias "<storage adapter name>" -IPAddress "<IP address you removed>" -PrefixLength "<recorded prefix length>"
+   $Alias = "<storage adapter name>"
+   $Address = "<IP address you removed>"
+   $PrefixLength = "<recorded prefix length>"
+   $Store = "<recorded store: ActiveAndPersistent or ActiveOnly>"
+   $SkipAsSource = "<recorded SkipAsSource: True or False>"
+   $restore = @{ InterfaceAlias = $Alias; IPAddress = $Address; PrefixLength = [int]$PrefixLength; SkipAsSource = ($SkipAsSource -eq 'True') }
+   if ($Store -eq 'ActiveOnly') { $restore.PolicyStore = 'ActiveStore' }
+   New-NetIPAddress @restore
    ```
 
 4. Run below script to make sure the storage intent is back to healthy state. This needs to be run only once on __one node of the cluster__:
@@ -414,13 +469,13 @@ The Storage Adapter has multiple IP addresses configured on the adapter, but tho
     }
     ```
 
-5. Now run the check in step 2 again on each node.
+5. Now run the step 3 check again on each node, with the same `$Confirmed` values. Step 2 alone isn't enough here: it accepts any `Preferred` address, while the step 3 check proves the confirmed address and prefix length.
 
    | Result | What to do |
    |---|---|
-   | `STORAGE_ADAPTER_SUBNET_OK` on every node | The storage adapters are fixed. |
-   | `STORAGE_SUBNET_MISMATCH_REMAINS` on any node | The intent retry added an address outside the confirmed subnet again. Don't remove any address again and don't retry the intent again. Run the AutoIP check below, then contact Microsoft Support with the step 2 output, the step 3 output and the AutoIP line. |
-   | Any other result | Follow its row in the step 2 table. |
+   | `STORAGE_ADAPTER_CONFIRMED_OK` on every node | The storage adapters are fixed. |
+   | `STORAGE_ADAPTER_NOT_CONFIRMED` with a `remove:` line on any node | The intent retry added an address outside the confirmed subnet again. Don't remove any address again and don't retry the intent again. Run the AutoIP check below, then contact Microsoft Support with the step 2 output, the step 3 output and the AutoIP line. |
+   | `STORAGE_ADAPTER_NOT_CONFIRMED` with any other line on any node | After the retry, a confirmed address is missing, has a different prefix length, or isn't `Preferred`. Don't remove any address and don't retry the intent again. Contact Microsoft Support with the step 2 output and the step 3 output. |
 
    This read-only check shows whether the storage intent generates storage IP addresses automatically (AutoIP). Run it on __one node of the cluster__:
 
