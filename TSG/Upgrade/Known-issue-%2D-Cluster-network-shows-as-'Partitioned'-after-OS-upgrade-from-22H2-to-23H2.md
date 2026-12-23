@@ -227,9 +227,9 @@ ExcludeAdaptersByDescription: Remote NDIS based Device,Remote NDIS Compatible De
 
 ### Restart one node
 
-Update the registry value above on every node first. The nodes then get their restart one at a time, starting with the node that owns the fewest roles. `Get-ClusterGroup | Group-Object OwnerNode | Select-Object Name, Count` lists how many roles each node owns; a node that isn't listed owns none.
+Update the registry value above on every node first. The nodes then get their restart one at a time, starting with the node that owns the fewest roles. `Get-ClusterGroup | Group-Object OwnerNode | Select-Object Name, Count` lists how many roles each node owns; a node that isn't listed owns none. Run the check below before the first node too, and follow its table: a node restarts only after the check prints `STORAGE_SETTLED`.
 
-**Operator action.** Sign in to a node at its console or with Remote Desktop, and restart one node: suspend it with `Suspend-ClusterNode -Name <node name> -Drain -Wait`, restart its Cluster service with `Restart-Service -Name ClusSvc -Force` on that node (or restart the node), wait until `Get-ClusterNode -Name <node name>` shows the node as Up or Paused, then resume it with `Resume-ClusterNode -Name <node name>`. For more information, see [Suspend and resume Azure Local machines for planned maintenance operations](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance). Done when the check below prints `STORAGE_SETTLED`.
+**Operator action.** Sign in to a node at its console or with Remote Desktop, and restart one node: suspend it with `Suspend-ClusterNode -Name <node name> -Drain -Wait` (if this command reports an error, don't restart the node: resume it with `Resume-ClusterNode -Name <node name>` and open a support request), restart its Cluster service with `Restart-Service -Name ClusSvc -Force` on that node (or restart the node), wait until `Get-ClusterNode -Name <node name>` shows the node as Up or Paused, then resume it with `Resume-ClusterNode -Name <node name>`. For more information, see [Suspend and resume Azure Local machines for planned maintenance operations](https://learn.microsoft.com/azure/azure-local/manage/suspend-resume-cluster-maintenance). Done when the check below prints `STORAGE_SETTLED`.
 
 This read-only check returns at once. It confirms that every node is Up, every virtual disk is Healthy, and no storage job is running.
 
@@ -263,8 +263,8 @@ This read-only check returns at once. It confirms that every node is Up, every v
 | The check prints | What it means | What to do |
 | --- | --- | --- |
 | `STORAGE_SETTLED` | Every node is Up, every virtual disk is Healthy, and no storage job is running. | Go to [Check whether more nodes need a restart](#check-whether-more-nodes-need-a-restart). |
-| `STORAGE_NODE_PAUSED` | A node is still Paused. The lines after the marker name it. | Resume the named node with `Resume-ClusterNode` and its name, then run the check again. |
-| `STORAGE_STILL_SETTLING` | A node isn't Up yet, a virtual disk isn't Healthy, or a storage job is running. The lines after the marker say which. | Wait one minute and run the check again, up to 10 times. Don't restart another node until it prints `STORAGE_SETTLED`. If it still prints `STORAGE_STILL_SETTLING` after 10 runs, open a support request. |
+| `STORAGE_NODE_PAUSED` | A node is still Paused. The lines after the marker name it. | Resume the named node with `Resume-ClusterNode` and its name, then run the check again. A node that someone else paused for other work stays paused until they resume it: don't restart another node before then. |
+| `STORAGE_STILL_SETTLING` | A node isn't Up yet, a virtual disk isn't Healthy, or a storage job is running. The lines after the marker say which. | Wait one minute and run the check again. Don't restart another node until it prints `STORAGE_SETTLED`. On a large or busy cluster, a storage job can take longer than 10 minutes: keep waiting while its percentage rises. If the lines after the marker don't change for 10 runs in a row, open a support request. |
 | `STORAGE_CHECK_FAILED` | The check could not read the cluster or the storage. | Make sure the session is elevated and the Cluster service runs on this node, then run the check once more. If it prints `STORAGE_CHECK_FAILED` again, open a support request. |
 
 ### Check whether more nodes need a restart
