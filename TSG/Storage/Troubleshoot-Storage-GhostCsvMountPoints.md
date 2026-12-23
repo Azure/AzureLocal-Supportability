@@ -1984,8 +1984,8 @@ the lines after it give the details.
     # Whole cluster: resource parameters and resource state.
     try {
         foreach ($res in @(Get-ClusterResource -ErrorAction Stop)) {
-            if ("$($res.State)" -eq 'Failed') { $failed += "$($res.Name) in group $($res.OwnerGroup)" }
             if (("$($res.State)" -eq 'Failed') -and ("$($res.ResourceType)" -in @('Physical Disk', 'Storage Pool'))) { $storageFailed += "$($res.Name)" }
+            if ("$($res.State)" -eq 'Failed') { $failed += "$($res.Name) in group $($res.OwnerGroup)" }
             elseif ("$($res.State)" -ne 'Online') { $offline += "$($res.Name) is $($res.State)" }
             try {
                 foreach ($param in @($res | Get-ClusterParameter -ErrorAction Stop)) {
