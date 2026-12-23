@@ -60,7 +60,7 @@ This read-only check lists every cluster network interface whose adapter is a BM
 | The check prints | What it means | What to do |
 | --- | --- | --- |
 | `PARTITIONED_BMC_NETWORK_FOUND` | A cluster network that uses a BMC (Remote NDIS) or legacy IMDS adapter is Partitioned, or one of its interfaces is Unreachable. No other network is Partitioned. This article applies. | Go to [Mitigation Details](#mitigation-details). |
-| `PARTITIONED_BMC_AND_OTHER_NETWORK_FOUND` | A BMC or IMDS network is Partitioned, and a network without a BMC or IMDS interface is Partitioned too. The lines after the marker name it. This article fixes only the BMC or IMDS network, and its restarts aren't safe while another network is Partitioned. | Don't use these steps. Open a support request, and include the output of the check. |
+| `PARTITIONED_BMC_AND_OTHER_NETWORK_FOUND` | A BMC or IMDS network is Partitioned or one of its interfaces is Unreachable, and a network without a BMC or IMDS interface is Partitioned. The lines after the marker name it. This article fixes only the BMC or IMDS network, and its restarts aren't safe while another network is Partitioned. | Don't use these steps. Open a support request, and include the output of the check. |
 | `PARTITIONED_OTHER_NETWORK_FOUND` | A network without a BMC or IMDS interface is Partitioned, and no BMC or IMDS network is. The lines after the marker name it. This article does not apply. | Don't use these steps. Open a support request. |
 | `PARTITIONED_BMC_INTERFACE_REMAINS` | No network is Partitioned, but the cluster still uses a BMC or IMDS adapter (for example, its network is Down, or only one node uses it). The lines after the marker name each node. | No network is Partitioned, so this result alone doesn't call for the fix. When you are partway through the fix, use [Verify the fix](#verify-the-fix) instead. |
 | `PARTITIONED_BMC_NETWORK_CLEAR` | No cluster network interface uses a BMC or IMDS adapter, and no network is Partitioned. | No action is needed. |
@@ -378,19 +378,28 @@ This read-only placement check confirms that, on a cluster that runs Azure Local
 ```powershell
 & {
     # On a cluster that runs Azure Local VMs, every node must be in the Azure Local VM configuration.
-    # A node that runs Azure Local VMs has the Azure Local VM agent service (wssdagent). Without the commands, that can't be checked.
-    $agent = Get-Service -Name wssdagent -ErrorAction SilentlyContinue
+    try {
+        $nodes = @(Get-ClusterNode -ErrorAction Stop)
+        # Positive evidence: the Azure Local VM cloud agent is a Generic Service cluster resource for the wssdcloudagent service,
+        # and every node that hosts Azure Local VMs runs the wssdagent service.
+        $cloudAgent = @(Get-ClusterResource -ErrorAction Stop | Where-Object { "$($_.ResourceType)" -eq 'Generic Service' } |
+            Where-Object { "$(($_ | Get-ClusterParameter -Name ServiceName -ErrorAction Stop).Value)" -eq 'wssdcloudagent' })
+        $agent = @(Get-Service -ErrorAction Stop | Where-Object { "$($_.Name)" -eq 'wssdagent' })
+    }
+    catch {
+        Write-Output "VM_PLACEMENT_CHECK_FAILED: $($_.Exception.Message)"
+        return
+    }
     $command = Get-Command -Name Get-MocNode -ErrorAction SilentlyContinue
-    if (-not $agent -and -not $command) {
-        Write-Output 'VM_PLACEMENT_NOT_USED: this node has no Azure Local VM agent service and no Azure Local VM configuration commands'
+    if ($cloudAgent.Count -eq 0 -and $agent.Count -eq 0 -and -not $command) {
+        Write-Output 'VM_PLACEMENT_NOT_USED: the cluster has no Azure Local VM cloud agent, and this node has no Azure Local VM agent service or commands'
         return
     }
     if (-not $command) {
-        Write-Output 'VM_PLACEMENT_CHECK_FAILED: the Azure Local VM agent service is here, but the Azure Local VM configuration commands are not'
+        Write-Output 'VM_PLACEMENT_CHECK_FAILED: the cluster uses Azure Local VMs, but this node has no Azure Local VM configuration commands'
         return
     }
     try {
-        $nodes = @(Get-ClusterNode -ErrorAction Stop)
         $location = (Get-MocConfig -ErrorAction Stop).cloudLocation
         # Get-MocNode can return all nodes as one array object, so read the Name property of the whole result.
         $mocNodes = @((Get-MocNode -Location $location -ErrorAction Stop).Name | ForEach-Object { "$_" })
@@ -409,9 +418,9 @@ This read-only placement check confirms that, on a cluster that runs Azure Local
 | The check prints | What it means | What to do |
 | --- | --- | --- |
 | `VM_PLACEMENT_OK` | Every node is in the Azure Local VM configuration. | Go to the operator action in [Restart one node](#restart-one-node) for the next node that still needs a restart: a node that hasn't had one yet, or a node that [Verify the fix](#verify-the-fix) sent back for one more. When no node needs a restart, go to [Verify the fix](#verify-the-fix). After an undo, go to [Finish the undo](#finish-the-undo) instead. |
-| `VM_PLACEMENT_NOT_USED` | This node has neither the Azure Local VM agent service nor the Azure Local VM configuration commands, so the cluster doesn't run Azure Local VMs from it. | The same as for `VM_PLACEMENT_OK`. |
+| `VM_PLACEMENT_NOT_USED` | The cluster has no Azure Local VM cloud agent resource, and this node has neither the Azure Local VM agent service nor the Azure Local VM configuration commands, so the cluster doesn't run Azure Local VMs. | The same as for `VM_PLACEMENT_OK`. |
 | `VM_PLACEMENT_MISSING` | A node isn't in the Azure Local VM configuration. The lines after the marker name it. | Go to the operator action in [Resume the node](#resume-the-node) and add the named node back, then run this check again. If it names the node again, open a support request. |
-| `VM_PLACEMENT_CHECK_FAILED` | The check couldn't read the Azure Local VM configuration, or the node has the Azure Local VM agent service without the commands to read it. | Run the check once more. If it prints `VM_PLACEMENT_CHECK_FAILED` again, open a support request. |
+| `VM_PLACEMENT_CHECK_FAILED` | The check couldn't read the cluster resources, the services or the Azure Local VM configuration, or the cluster uses Azure Local VMs but this node has no commands to read the configuration. | Run the check once more. If it prints `VM_PLACEMENT_CHECK_FAILED` again, open a support request. |
 
 ### Verify the fix
 
@@ -450,7 +459,7 @@ This is the same read-only check as in [Check for this scenario](#check-for-this
 | `PARTITIONED_BMC_NETWORK_CLEAR` | No cluster network interface uses a BMC or IMDS adapter, and no network is Partitioned. The fix worked. | No further action is needed. Roles and CSVs stay where the drains moved them. To return them to their earlier owners, move VM roles with `Move-ClusterVirtualMachineRole` (it uses live migration, so the VMs keep running), other roles with `Move-ClusterGroup`, and CSVs with `Move-ClusterSharedVolume`. |
 | `PARTITIONED_BMC_INTERFACE_REMAINS` | A node still uses its BMC or IMDS adapter as a cluster network interface, but no network is Partitioned (for example, its network is Down while the restarts are partway done). The lines after the marker name each such node. | Go back to [Restart one node](#restart-one-node) for each named node that you haven't restarted yet. A named node that you already restarted needs the block in [Mitigation Details](#mitigation-details) on it again (it prints `EXCLUSION_ADDED` when its value was missing), and then one more restart. Open a support request for a node that the check still names after that. |
 | `PARTITIONED_BMC_NETWORK_FOUND` | A cluster network that uses a BMC or IMDS adapter is still Partitioned, or one of its interfaces is Unreachable. The lines after the marker name each node. | The same as for `PARTITIONED_BMC_INTERFACE_REMAINS`. |
-| `PARTITIONED_BMC_AND_OTHER_NETWORK_FOUND` | A BMC or IMDS network is still Partitioned, and a network without a BMC or IMDS interface is Partitioned too. The lines after the marker name it. | Don't restart another node. Open a support request, and include the output of the check. |
+| `PARTITIONED_BMC_AND_OTHER_NETWORK_FOUND` | A BMC or IMDS network is still Partitioned or one of its interfaces is Unreachable, and a network without a BMC or IMDS interface is Partitioned. The lines after the marker name it. | Don't restart another node. Open a support request, and include the output of the check. |
 | `PARTITIONED_OTHER_NETWORK_FOUND` | No BMC or IMDS network is Partitioned, but a network without a BMC or IMDS interface is. That network is a different issue. The lines after the marker name it. | Don't restart another node. Open a support request for that network. |
 | `PARTITIONED_CHECK_FAILED` | The check could not read the cluster networks. | Make sure the session is elevated and the Cluster service runs on this node, then run the check once more. If it prints `PARTITIONED_CHECK_FAILED` again, open a support request. |
 
