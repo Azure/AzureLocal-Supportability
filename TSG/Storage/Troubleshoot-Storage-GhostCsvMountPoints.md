@@ -2003,10 +2003,10 @@ the lines after it give the details.
     $result = if ($notRead.Count) { 'GHOST_CSV_VERIFY_INCOMPLETE' }
               elseif ($notUp.Count) { 'GHOST_CSV_VERIFY_NODE_NOT_UP' }
               elseif ($storageFailed.Count) { 'GHOST_CSV_VERIFY_STORAGE_FAILED' }
+              elseif ($csvDown.Count) { 'GHOST_CSV_VERIFY_CSV_NOT_ONLINE' }
+              elseif ($csvRoot.Count) { 'GHOST_CSV_VERIFY_CSV_UNDER_NUMBERED_ROOT' }
               elseif ($roots.Count) { 'GHOST_CSV_VERIFY_ROOTS_REMAIN' }
               elseif ($refs.Count) { 'GHOST_CSV_VERIFY_REFERENCE_FOUND' }
-              elseif ($csvRoot.Count) { 'GHOST_CSV_VERIFY_CSV_UNDER_NUMBERED_ROOT' }
-              elseif ($csvDown.Count) { 'GHOST_CSV_VERIFY_CSV_NOT_ONLINE' }
               elseif ($resRefs.Count) { 'GHOST_CSV_VERIFY_RESOURCE_REFERENCE' }
               elseif ($failed.Count) { 'GHOST_CSV_VERIFY_RESOURCE_FAILED' }
               else { 'GHOST_CSV_VERIFY_CLEAN' }
@@ -2034,10 +2034,10 @@ met:
 | `GHOST_CSV_VERIFY_INCOMPLETE` | A query failed, or a disk in a VM's parent chain exists but could not be read, so the result is not known. The `not verified` lines say which. | Fix the cause that those lines name, then run the check again, once. If it prints this result again, collect the evidence in [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support) and engage Microsoft Support. |
 | `GHOST_CSV_VERIFY_NODE_NOT_UP` | A cluster node is Down or Paused, so it has not been checked. | When every node is Up again, run the check on every node. |
 | `GHOST_CSV_VERIFY_STORAGE_FAILED` | A storage resource is in the Failed state: a Physical Disk resource (each CSV is one) or a Storage Pool. The `failed cluster resource` lines name it. | Do not clean up anything and do not continue on other nodes. Collect the evidence in [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support) and engage Microsoft Support. |
+| `GHOST_CSV_VERIFY_CSV_NOT_ONLINE` | A CSV is not Online, so references on it cannot be ruled out. | Wait until the CSV is Online, then run the check again, up to 3 times, a few minutes apart. If it is still not Online, collect the evidence in [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support) and engage Microsoft Support. |
+| `GHOST_CSV_VERIFY_CSV_UNDER_NUMBERED_ROOT` | An active CSV is mounted under a numbered root. | Go to [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support). |
 | `GHOST_CSV_VERIFY_ROOTS_REMAIN` | A numbered root still exists on this node. | Run [Steps 1 to 3](#step-1-find-the-ghost-roots) again for this node, once, and follow the path they lead to. If the check prints this result again after that path, collect the evidence in [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support) and engage Microsoft Support. |
 | `GHOST_CSV_VERIFY_REFERENCE_FOUND` | A VM disk or one of its parent disks, a DVD drive, a VM folder, or an SMB open file on this node uses a numbered path. | Do not start the listed VM and do not delete anything. Return to [Step 3](#step-3-classify-what-you-found), once, and follow the path it gives for the reference. If the check prints this result again after that path, collect the evidence in [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support) and engage Microsoft Support. |
-| `GHOST_CSV_VERIFY_CSV_UNDER_NUMBERED_ROOT` | An active CSV is mounted under a numbered root. | Go to [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support). |
-| `GHOST_CSV_VERIFY_CSV_NOT_ONLINE` | A CSV is not Online, so references on it cannot be ruled out. | Wait until the CSV is Online, then run the check again, up to 3 times, a few minutes apart. If it is still not Online, collect the evidence in [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support) and engage Microsoft Support. |
 | `GHOST_CSV_VERIFY_RESOURCE_REFERENCE` | A cluster resource parameter uses a numbered path. | Return to [Step 3](#step-3-classify-what-you-found), once: a customer workload VM leads to Path B. A reference under `Infrastructure_1`, an ARB or other platform VM, and any resource that is not a VM lead to Path C. If the check prints this result again after Path B, collect the evidence in [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support) and engage Microsoft Support. |
 | `GHOST_CSV_VERIFY_RESOURCE_FAILED` | A cluster resource is in the Failed state. | Do not continue on other nodes. Find out why the listed resource failed. If it failed after you removed ghost roots, or it is a VM, CSV, or storage resource, go to [Path C](#path-c-references-under-infrastructure_1-or-arb-engage-support). |
 
