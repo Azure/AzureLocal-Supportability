@@ -139,7 +139,7 @@ PSProvider                   : Microsoft.PowerShell.Core\Registry
 # Mitigation Details
 To resolve this issue, update the `ExcludeAdaptersByDescription` registry value to match the `InterfaceDescription` string in the output of `Get-NetAdapter`.  You can use the PowerShell block below to add the adapter's description to the list. It adds a description only when the list doesn't already contain it (an exact match that ignores case), so running it again changes nothing.  Note that this block needs to be run on each cluster node. The Cluster service reads the value only when it starts, so the new value takes effect on a node when its Cluster service restarts (restarting the node also works). The next section says how to do that one node at a time.
 
-**Changes:** On this node only, adds each matching adapter description to the end of the `ExcludeAdaptersByDescription` value under `HKLM:\SYSTEM\CurrentControlSet\Services\ClusSvc\Parameters`, keeping the value's registry type (if the value is missing, it is created as REG_SZ). Descriptions already in the list, the other entries, and their order stay the same. If no description is missing, nothing is written. The first run also saves the value as it was (whether it existed, its type, and its exact unexpanded text) in the registry key `HKLM:\SOFTWARE\AzureLocalSupportability\ClusSvcExclusionBaseline` (only administrators can write it); a later run doesn't overwrite it. [Undo the change](#undo-the-change) restores the value from it. The cluster uses the new value only after the Cluster service restarts on the node.
+**Changes:** On this node only, adds each matching adapter description to the end of the `ExcludeAdaptersByDescription` value under `HKLM:\SYSTEM\CurrentControlSet\Services\ClusSvc\Parameters`, keeping the value's registry type (if the value is missing, it is created as REG_SZ). Descriptions already in the list, the other entries, and their order stay the same. If no description is missing, nothing is written. The first run also saves the value as it was (whether it existed, its type, and its exact unexpanded text) as one value, `Saved`, in the registry key `HKLM:\SOFTWARE\AzureLocalSupportability\ClusSvcExclusionBaseline` (only administrators can write it), so a save is either complete or absent. A later run doesn't overwrite it, and the block changes nothing without a complete saved value. [Undo the change](#undo-the-change) restores the value from it. The cluster uses the new value only after the Cluster service restarts on the node.
 
 ```PowerShell
 & {
@@ -169,38 +169,31 @@ To resolve this issue, update the `ExcludeAdaptersByDescription` registry value 
             }
             $current = [string]$item.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
         }
+        # Save the value as it was in one registry value, so a save is either complete or absent.
+        # Keep a saved value that exists already: it holds the value before the first run.
         if (-not (Test-Path -LiteralPath $baselineKey)) {
-            # Create the key without -Force, which would replace a key that another run just saved.
             $parentKey = Split-Path -Path $baselineKey -Parent
             if (-not (Test-Path -LiteralPath $parentKey)) {
                 try { $null = New-Item -Path $parentKey -ErrorAction Stop }
                 catch { if (-not (Test-Path -LiteralPath $parentKey)) { throw } }
             }
-            $created = $false
+            try { $null = New-Item -Path $baselineKey -ErrorAction Stop }
+            catch { if (-not (Test-Path -LiteralPath $baselineKey)) { throw } }
+        }
+        if (@((Get-Item -LiteralPath $baselineKey -ErrorAction Stop).GetValueNames()) -notcontains 'Saved') {
             try {
-                $null = New-Item -Path $baselineKey -ErrorAction Stop
-                $created = $true
+                $null = New-ItemProperty -LiteralPath $baselineKey -Name 'Saved' -Value @("Exists=$([int]$exists)", "Kind=$kind", "Value=$current") -PropertyType MultiString -ErrorAction Stop
             }
             catch {
-                # Another run created the key first and saves the value. Keep its copy.
-                if (-not (Test-Path -LiteralPath $baselineKey)) { throw }
-            }
-            if ($created) {
-                try {
-                    $null = New-ItemProperty -LiteralPath $baselineKey -Name 'Exists' -Value ([int]$exists) -PropertyType DWord -ErrorAction Stop
-                    $null = New-ItemProperty -LiteralPath $baselineKey -Name 'Kind' -Value "$kind" -PropertyType String -ErrorAction Stop
-                    $null = New-ItemProperty -LiteralPath $baselineKey -Name 'Value' -Value $current -PropertyType String -ErrorAction Stop
-                }
-                catch {
-                    Remove-Item -LiteralPath $baselineKey -Recurse -Force -ErrorAction SilentlyContinue
-                    throw
-                }
+                # Another run saved it first. Keep that copy.
+                if (@((Get-Item -LiteralPath $baselineKey -ErrorAction Stop).GetValueNames()) -notcontains 'Saved') { throw }
             }
         }
         # The undo needs a complete saved value, so don't change anything without one.
         $saved = Get-Item -LiteralPath $baselineKey -ErrorAction Stop
-        $savedNames = @($saved.GetValueNames())
-        if (@('Exists', 'Kind', 'Value' | Where-Object { $savedNames -notcontains $_ }).Count -gt 0 -or @('String', 'ExpandString') -notcontains [string]$saved.GetValue('Kind')) {
+        $entries = @()
+        if ($saved.GetValueKind('Saved') -eq [Microsoft.Win32.RegistryValueKind]::MultiString) { $entries = @($saved.GetValue('Saved')) }
+        if ($entries.Count -ne 3 -or $entries[0] -notmatch '^Exists=[01]$' -or $entries[1] -notmatch '^Kind=(String|ExpandString)$' -or -not $entries[2].StartsWith('Value=')) {
             Write-Output "EXCLUSION_UPDATE_FAILED: the value saved before the fix in $baselineKey is incomplete. Nothing was changed."
             return
         }
@@ -524,15 +517,16 @@ Use this only to take the fix back out, for example when support asks you to.
             return
         }
         $saved = Get-Item -LiteralPath $baselineKey -ErrorAction Stop
-        $savedNames = @($saved.GetValueNames())
-        if (@('Exists', 'Kind', 'Value' | Where-Object { $savedNames -notcontains $_ }).Count -gt 0 -or @('String', 'ExpandString') -notcontains [string]$saved.GetValue('Kind')) {
+        $entries = @()
+        if (@($saved.GetValueNames()) -contains 'Saved' -and $saved.GetValueKind('Saved') -eq [Microsoft.Win32.RegistryValueKind]::MultiString) { $entries = @($saved.GetValue('Saved')) }
+        if ($entries.Count -ne 3 -or $entries[0] -notmatch '^Exists=[01]$' -or $entries[1] -notmatch '^Kind=(String|ExpandString)$' -or -not $entries[2].StartsWith('Value=')) {
             Write-Output 'EXCLUSION_UNDO_FAILED: the saved value is incomplete or has an unexpected type. Nothing was changed.'
             return
         }
         $before = [pscustomobject]@{
-            Exists = ([int]$saved.GetValue('Exists') -eq 1)
-            Kind   = [string]$saved.GetValue('Kind')
-            Value  = [string]$saved.GetValue('Value', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            Exists = ($entries[0] -eq 'Exists=1')
+            Kind   = $entries[1].Substring(5)
+            Value  = $entries[2].Substring(6)
         }
         $existsNow = @((Get-Item -LiteralPath $key -ErrorAction Stop).GetValueNames()) -icontains $name
         if ($before.Exists) {
