@@ -262,14 +262,14 @@ This read-only check returns at once. It confirms that every node is Up, every v
 
 | The check prints | What it means | What to do |
 | --- | --- | --- |
-| `STORAGE_SETTLED` | Every node is Up, every virtual disk is Healthy, and no storage job is running. | Go to [Check whether more nodes need a restart](#check-whether-more-nodes-need-a-restart). |
-| `STORAGE_NODE_PAUSED` | A node is still Paused. The lines after the marker name it. | Resume the named node with `Resume-ClusterNode` and its name, then run the check again. A node that someone else paused for other work stays paused until they resume it: don't restart another node before then. |
+| `STORAGE_SETTLED` | Every node is Up, every virtual disk is Healthy, and no storage job is running. | Go to the operator action in [Restart one node](#restart-one-node) for the next node that hasn't had its restart yet. When every node has had its restart, go to [Check whether more nodes need a restart](#check-whether-more-nodes-need-a-restart). |
+| `STORAGE_NODE_PAUSED` | A node is still Paused. The lines after the marker name it. | Resume the node that you drained in this procedure with `Resume-ClusterNode` and its name, then run the check again. Leave a node that you didn't drain paused, and don't restart another node until whoever paused it resumes it. |
 | `STORAGE_STILL_SETTLING` | A node isn't Up yet, a virtual disk isn't Healthy, or a storage job is running. The lines after the marker say which. | Wait one minute and run the check again. Don't restart another node until it prints `STORAGE_SETTLED`. On a large or busy cluster, a storage job can take longer than 10 minutes: keep waiting while its percentage rises. If the lines after the marker don't change for 10 runs in a row, open a support request. |
 | `STORAGE_CHECK_FAILED` | The check could not read the cluster or the storage. | Make sure the session is elevated and the Cluster service runs on this node, then run the check once more. If it prints `STORAGE_CHECK_FAILED` again, open a support request. |
 
 ### Check whether more nodes need a restart
 
-This is the same read-only check as in [Check for this scenario](#check-for-this-scenario). Run it on any cluster node after each node is back and storage has settled, to verify the fix. The fix is complete only when it prints `PARTITIONED_BMC_NETWORK_CLEAR`: while one node still uses the old value, the BMC network can show as Down instead of Partitioned.
+This is the same read-only check as in [Check for this scenario](#check-for-this-scenario). Run it on any cluster node after every node has had its restart and storage has settled, to verify the fix. The fix is complete only when it prints `PARTITIONED_BMC_NETWORK_CLEAR`: while one node still uses the old value, the BMC network can show as Down instead of Partitioned.
 
 ```powershell
 & {
