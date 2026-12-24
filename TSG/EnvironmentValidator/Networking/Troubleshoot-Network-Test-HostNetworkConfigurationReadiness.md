@@ -19,6 +19,9 @@
 
 This validator is run per-node and checks that the Host Network Configuration is in an expected state.
 
+- **Causes this guide covers:** an intent adapter that is disabled or not connected, or whose driver doesn't provide the VlanId or RSS property, and, on builds whose validator checks it, a Compute VMSwitch with no VM network adapter.
+- **Who fixes it:** the scripted steps enable disabled intent adapters on the node and don't restart it. Cabling and switch ports belong to your network team, and adapter drivers come from your hardware vendor (OEM).
+
 ## Requirements
 
 The validator enforces the following requirements on each node:
@@ -29,7 +32,25 @@ The validator enforces the following requirements on each node:
 4. All adapters defined in any intent must be physical NICs and in the "Up" state.
 5. Management, Compute, and Storage intents must be defined in the system with the same adapters (they may be converged or non-converged).
 
+Terms used in this guide:
+
+- **Intent:** a Network ATC intent names the physical adapters for one or more traffic types (management, compute, storage) and the configuration Network ATC applies to them.
+- **External VMSwitch:** a Hyper-V virtual switch connected to physical adapters. Its member adapters carry no IP configuration of their own.
+- **VlanId advanced property:** an adapter driver setting (registry keyword `VlanId`) for the VLAN ID the adapter tags its traffic with.
+- **RSS:** Receive Side Scaling, which spreads an adapter's received traffic across processors.
+
 ## Troubleshooting Steps
+
+Start with the validator's detail for the node: [Review Environment Validator Output](#review-environment-validator-output) says where to find it. Each `ERROR:` line in it maps to one section:
+
+| `ERROR:` line starts with | Go to |
+| --- | --- |
+| `External VMSwitch ... is not having any VMNetworkAdapter attached to it` | [The empty VMSwitch failure](#failure-external-vmswitch-computeswitchintent-name-is-not-having-any-vmnetworkadapter-attached-to-it-error-please-remove-the-vmswich-or-add-at-least-one-vmnetworkadapter-to-it). Step 1 doesn't check this. |
+| `DNS Client configuration is missing` | [Step 1](#step-1-check-the-host-network-configuration-on-each-node), then the Step 2 section it names |
+| `The following adapter(s) are not physical adapter or not Up` | [Step 1](#step-1-check-the-host-network-configuration-on-each-node), then the Step 2 section it names |
+| `Cannot find valid advanced property VlanId` | [Step 1](#step-1-check-the-host-network-configuration-on-each-node), then the Step 2 section it names |
+| `Cannot find valid RSS property` or `RSS property [Enabled] does not have any value` | [Step 1](#step-1-check-the-host-network-configuration-on-each-node), then the Step 2 section it names |
+| Any other `ERROR:` line | This guide has no steps for it. Contact Microsoft Support with the detail. |
 
 ### Step 1: Check the host network configuration on each node
 
@@ -302,7 +323,7 @@ As [the VlanId failure](#failure-error-cannot-find-valid-advanced-property-vlani
 
 ##### If the fix prints `VLAN_ID_NEEDS_PERSON`
 
-**Operator action.** A person signed in to the machine at its console or with Remote Desktop handles each adapter the fix names. For an adapter with no VlanId property, update its driver with the adapter manufacturer's driver package and instructions; the hardware details in [the VlanId failure](#failure-error-cannot-find-valid-advanced-property-vlanid-for-adapter-adapter-name) identify the adapter. For an adapter whose VlanId has no value, set the property to the VLAN ID your network uses for that adapter, as the validator's message says. Done when the check in Step 3 prints `HOST_NETWORK_READINESS_FAILURE_NONE`, or no longer prints a `VLAN_ID_PROPERTY_MISSING_FOUND` line. Step 3 checks this.
+**Operator action.** A person signed in to the machine at its console or with Remote Desktop handles each adapter the fix names. For an adapter with no VlanId property, update its driver from your hardware vendor's Solution Builder Extension package or validated driver package for Azure Local, following the vendor's installation steps, not a generic driver download; the hardware details in [the VlanId failure](#failure-error-cannot-find-valid-advanced-property-vlanid-for-adapter-adapter-name) identify the adapter. For an adapter whose VlanId has no value, don't set the property by hand: Network ATC manages the configuration of intent adapters, including the VLANs of storage adapters, and corrects changes to it. Contact Microsoft Support with the output of this script. Done when the check in Step 3 prints `HOST_NETWORK_READINESS_FAILURE_NONE`, or no longer prints a `VLAN_ID_PROPERTY_MISSING_FOUND` line. Step 3 checks this.
 
 #### If the check prints `RSS_PROPERTY_MISSING_FOUND`
 
@@ -362,7 +383,7 @@ As [the RSS failure](#failure-error-cannot-find-valid-rss-property-for-adapter-a
 
 ##### If the fix prints `RSS_NEEDS_PERSON`
 
-**Operator action.** A person signed in to the machine at its console or with Remote Desktop updates the driver of each adapter the fix names to a version that supports RSS, using the adapter manufacturer's driver package and instructions. If the adapter model doesn't support RSS, replace it with an adapter that does. Done when the check in Step 3 prints `HOST_NETWORK_READINESS_FAILURE_NONE`, or no longer prints an `RSS_PROPERTY_MISSING_FOUND` line. Step 3 checks this.
+**Operator action.** A person signed in to the machine at its console or with Remote Desktop updates the driver of each adapter the fix names to a version that supports RSS, from your hardware vendor's Solution Builder Extension package or validated driver package for Azure Local, following the vendor's installation steps, not a generic driver download. If the adapter model doesn't support RSS, replace it with an adapter that does. Done when the check in Step 3 prints `HOST_NETWORK_READINESS_FAILURE_NONE`, or no longer prints an `RSS_PROPERTY_MISSING_FOUND` line. Step 3 checks this.
 
 ### Step 3: Verify the fix: run the check again
 
@@ -440,6 +461,8 @@ Run the check from Step 1 once more on the node. It changes nothing.
 
 ### Review Environment Validator Output
 
+On the machine that ran the validation, each Environment Checker result is written to Event Viewer > Applications and Services Logs > **AzStackHciEnvironmentChecker**, source `AzStackHciEnvironmentChecker/Telemetry`, Event ID 17205. Every check writes this event, so use the event whose JSON message has `"Name": "AzStackHci_Network_Test_HostNetworkConfigurationReadiness"`.
+
 Review the Environment Validator output JSON. Check the `AdditionalData.Detail` field for summary of which Hosts are not configured properly. You can identify the host by the `TargetResourceID` field.
 
 Here is an example:
@@ -487,10 +510,12 @@ ERROR: Please remove the VMSwich, or add at least one VMNetworkAdapter to it.
 
 To work around this issue, you can create a temporary VM Network Adapter and attach it to the Compute VMSwitch. After proceeding with the update, you can remove this temporary adapter.
 
-1. On each node that reports this error, run the following PowerShell command to create a temporary VM Network Adapter:
+1. On each node that reports this error, run the following PowerShell command to create a temporary VM Network Adapter. Use the VMSwitch name from the error message, for example `ComputeSwitch(compute)` in `External VMSwitch ComputeSwitch(compute) is not having any VMNetworkAdapter attached to it`.
+
+   **Changes:** Adds a VM network adapter named TempVMNetAdapter to the management OS, connected to the named VMSwitch. Changes no other adapter. The new adapter uses default IP settings, so it gets an address from DHCP when a DHCP server answers on that network, or an automatic private (169.254.x.x) address.
 
    ```powershell
-   $switchName = "ConvergedSwitch(compute)" # <-- Replace with your Compute VMSwitch name (refer to error message)
+   $switchName = "ComputeSwitch(compute)" # <-- Replace with your Compute VMSwitch name (refer to error message)
    $adapterName = "TempVMNetAdapter"
 
    # Create a temporary VM Network Adapter on the host (Management OS)
@@ -531,7 +556,7 @@ To work around this issue, you can create a temporary VM Network Adapter and att
 
 ##### Remove the temporary VM Network Adapter after the update
 
-After the update is complete, remove the temporary VM Network Adapter.
+After the update is complete, remove the temporary VM Network Adapter. If the node still has no VM connected to that VMSwitch, the next readiness check can report this error again.
 
 **Changes:** Removes the VM network adapter named TempVMNetAdapter from the management OS. Changes no other adapter.
 
