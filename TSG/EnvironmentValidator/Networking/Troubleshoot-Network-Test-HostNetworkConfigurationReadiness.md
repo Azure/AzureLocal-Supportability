@@ -23,13 +23,91 @@ This validator is run per-node and checks that the Host Network Configuration is
 
 The validator enforces the following requirements on each node:
 
-1. Each Adapter defined in the intent must have a DNS Client Configuration (excluding storage adapters).
+1. Each Adapter defined in the intent must have a DNS Client Configuration (excluding storage adapters). Adapters that are members of an external VMSwitch are exempt: their IP configuration, including DNS, moves to the virtual network adapter on the switch (for example `vManagement(<intent name>)`), so they have no DNS Client Configuration of their own. On a deployed node the management and compute intent adapters are normally VMSwitch members.
 2. Hyper-V must be running on the host node.
 3. The Management VM Network Adapter must be connected to the Management VMSwitch.
 4. All adapters defined in any intent must be physical NICs and in the "Up" state.
 5. Management, Compute, and Storage intents must be defined in the system with the same adapters (they may be converged or non-converged).
 
 ## Troubleshooting Steps
+
+### Check the host network configuration on each node
+
+Run the script below in an elevated PowerShell session on each node. It reads the node's Network ATC intents and checks the intent adapters the way the validator does: requirement 1, requirement 4, and the VlanId and RSS properties. It doesn't check requirements 2, 3 and 5. It changes nothing. It prints the intent adapters, the adapters that are members of an external VMSwitch, one line for each failed check, and then one result line.
+
+```powershell
+& {
+    # Reads this machine's Network ATC intents, network adapters, DNS client entries and VMSwitches. Changes nothing.
+    try {
+        $intents = @(Get-NetIntent -ErrorAction Stop)
+        $physical = @(Get-NetAdapter -Physical -ErrorAction Stop)
+        $dnsClientAliases = @(Get-DnsClient -ErrorAction Stop | ForEach-Object { "$($_.InterfaceAlias)" })
+        $vlanIds = @(Get-NetAdapterAdvancedProperty -RegistryKeyword 'VlanId' -ErrorAction Stop)
+        $rss = @(Get-NetAdapterRss -ErrorAction Stop)
+        $switches = @()
+        if (Get-Command -Name 'Get-VMSwitch' -ErrorAction SilentlyContinue) {
+            $switches = @(Get-VMSwitch -SwitchType 'External' -ErrorAction Stop)
+        }
+    } catch {
+        "HOST_NETWORK_READINESS_FAILURE_UNAVAILABLE: $($_.Exception.Message)"
+        return
+    }
+    if ($intents.Count -eq 0) {
+        'HOST_NETWORK_READINESS_FAILURE_UNAVAILABLE: No Network ATC intent is defined on this machine.'
+        return
+    }
+
+    $intentAdapters = @($intents | ForEach-Object { @($_.NetAdapterNamesAsList) } | Where-Object { $_ } | Sort-Object -Unique)
+    $storageAdapters = @($intents | Where-Object { $_.IsStorageIntentSet } | ForEach-Object { @($_.NetAdapterNamesAsList) } | Where-Object { $_ })
+    $switchGuids = @($switches | ForEach-Object { $_.NetAdapterInterfaceGuid } | Where-Object { $_ } | ForEach-Object { ([guid]"$_").ToString() })
+    $switchMembers = @($physical | Where-Object { $switchGuids -contains ([guid]"$($_.InterfaceGuid)").ToString() } | ForEach-Object { "$($_.Name)" })
+    "Intent adapters: $($intentAdapters -join ', ')"
+    "VMSwitch members (no DNS client of their own): $($switchMembers -join ', ')"
+
+    # Requirement 1: intent adapters that are not storage adapters and not bound to an external VMSwitch need a DNS client entry.
+    $dnsMissing = @($intentAdapters | Where-Object {
+        $name = $_
+        ($storageAdapters -notcontains $name) -and ($switchMembers -notcontains $name) -and
+        (@($physical | Where-Object { "$($_.Name)" -eq $name }).Count -gt 0) -and
+        ($dnsClientAliases -notcontains $name)
+    })
+    # Requirement 4: every intent adapter is a physical adapter in the Up state.
+    $notPhysicalUp = @($intentAdapters | Where-Object {
+        $name = $_
+        @($physical | Where-Object { "$($_.Name)" -eq $name -and "$($_.Status)" -eq 'Up' }).Count -eq 0
+    })
+    # Every intent adapter exposes the VlanId advanced property with a value.
+    $vlanMissing = @($intentAdapters | Where-Object {
+        $name = $_
+        @($vlanIds | Where-Object { "$($_.Name)" -eq $name -and $null -ne $_.RegistryValue }).Count -eq 0
+    })
+    # Every intent adapter returns RSS settings with a value for Enabled.
+    $rssMissing = @($intentAdapters | Where-Object {
+        $name = $_
+        @($rss | Where-Object { "$($_.Name)" -eq $name -and "$($_.Enabled)" -ne '' }).Count -eq 0
+    })
+
+    if ($dnsMissing.Count -gt 0) { "DNS_CLIENT_CONFIG_MISSING_FOUND: $($dnsMissing -join ', ')" }
+    if ($notPhysicalUp.Count -gt 0) { "PHYSICAL_ADAPTER_DOWN_FOUND: $($notPhysicalUp -join ', ')" }
+    if ($vlanMissing.Count -gt 0) { "VLAN_ID_PROPERTY_MISSING_FOUND: $($vlanMissing -join ', ')" }
+    if ($rssMissing.Count -gt 0) { "RSS_PROPERTY_MISSING_FOUND: $($rssMissing -join ', ')" }
+    if (($dnsMissing.Count + $notPhysicalUp.Count + $vlanMissing.Count + $rssMissing.Count) -gt 0) {
+        'HOST_NETWORK_READINESS_FAILURE_CONFIRMED'
+    } else {
+        'HOST_NETWORK_READINESS_FAILURE_NONE'
+    }
+}
+```
+
+| It prints | What it means | What to do |
+| --- | --- | --- |
+| `HOST_NETWORK_READINESS_FAILURE_NONE` | The intent adapters on this node pass every check above. | If the validator still reports a failure for this node, read its detail as described in [Review Environment Validator Output](#review-environment-validator-output). The failure is in a requirement this script doesn't check. |
+| `DNS_CLIENT_CONFIG_MISSING_FOUND` | The named intent adapters are not storage adapters, are not bound to an external VMSwitch, and have no DNS client configuration. | Follow [the DNS Client configuration failure](#failure-error-dns-client-configuration-is-missing-for-the-following-adapters-adapter-names) for each named adapter. |
+| `PHYSICAL_ADAPTER_DOWN_FOUND` | The named intent adapters are missing, not physical, or not Up. | Follow [the physical adapter failure](#failure-error-the-following-adapters-are-not-physical-adapter-or-not-up-in-the-system-adapter-names) for each named adapter. |
+| `VLAN_ID_PROPERTY_MISSING_FOUND` | The named intent adapters have no VlanId advanced property, or it has no value. | Follow [the VlanId failure](#failure-error-cannot-find-valid-advanced-property-vlanid-for-adapter-adapter-name) for each named adapter. |
+| `RSS_PROPERTY_MISSING_FOUND` | The named intent adapters return no RSS settings, or RSS Enabled has no value. | Follow [the RSS failure](#failure-error-cannot-find-valid-rss-property-for-adapter-adapter-name) for each named adapter. |
+| `HOST_NETWORK_READINESS_FAILURE_CONFIRMED` | At least one check failed. A line above it names the check and the adapters. | Follow the row for each line it printed, then run the script once more. If it prints this again, read the validator's detail as described in [Review Environment Validator Output](#review-environment-validator-output). |
+| `HOST_NETWORK_READINESS_FAILURE_UNAVAILABLE` | The script couldn't read the node's configuration, or no Network ATC intent is defined on this node, so it checked nothing. This isn't evidence that the node is healthy. | Fix the error it printed, and run the script once more. Before deployment, the intents exist only in the deployment configuration, so check the adapters named in the validator's detail with the steps for that failure below. |
 
 ### Review Environment Validator Output
 
