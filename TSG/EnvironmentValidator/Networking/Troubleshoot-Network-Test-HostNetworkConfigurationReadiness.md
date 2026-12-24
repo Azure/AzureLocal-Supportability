@@ -142,7 +142,7 @@ This script enables each intent adapter that the check reports as not Up and tha
 
     $disabled = @($physical | Where-Object { $affected -contains "$($_.Name)" -and "$($_.Status)" -eq 'Disabled' } | ForEach-Object { "$($_.Name)" })
     foreach ($name in $disabled) {
-        try { Enable-NetAdapter -Name $name -Confirm:$false -ErrorAction Stop; "ADAPTER_ENABLED: $name" }
+        try { Get-NetAdapter -Physical | Where-Object { $_.Name -eq $name } | Enable-NetAdapter -Confirm:$false -ErrorAction Stop; "ADAPTER_ENABLED: $name" }
         catch { "ADAPTER_ENABLE_FAILED: ${name}: $($_.Exception.Message)" }
     }
     # Gives an enabled adapter up to 30 seconds to come Up.
@@ -211,7 +211,7 @@ An intent adapter that isn't a member of an external VMSwitch gets a DNS client 
 
     $disabled = @($physical | Where-Object { $affected -contains "$($_.Name)" -and "$($_.Status)" -eq 'Disabled' } | ForEach-Object { "$($_.Name)" })
     foreach ($name in $disabled) {
-        try { Enable-NetAdapter -Name $name -Confirm:$false -ErrorAction Stop; "ADAPTER_ENABLED: $name" }
+        try { Get-NetAdapter -Physical | Where-Object { $_.Name -eq $name } | Enable-NetAdapter -Confirm:$false -ErrorAction Stop; "ADAPTER_ENABLED: $name" }
         catch { "ADAPTER_ENABLE_FAILED: ${name}: $($_.Exception.Message)" }
     }
     # Gives an enabled adapter up to 30 seconds to get its settings.
@@ -271,7 +271,7 @@ As [the VlanId failure](#failure-error-cannot-find-valid-advanced-property-vlani
 
     $disabled = @($physical | Where-Object { $affected -contains "$($_.Name)" -and "$($_.Status)" -eq 'Disabled' } | ForEach-Object { "$($_.Name)" })
     foreach ($name in $disabled) {
-        try { Enable-NetAdapter -Name $name -Confirm:$false -ErrorAction Stop; "ADAPTER_ENABLED: $name" }
+        try { Get-NetAdapter -Physical | Where-Object { $_.Name -eq $name } | Enable-NetAdapter -Confirm:$false -ErrorAction Stop; "ADAPTER_ENABLED: $name" }
         catch { "ADAPTER_ENABLE_FAILED: ${name}: $($_.Exception.Message)" }
     }
     # Gives an enabled adapter up to 30 seconds to get its settings.
@@ -333,7 +333,7 @@ As [the RSS failure](#failure-error-cannot-find-valid-rss-property-for-adapter-a
 
     $disabled = @($physical | Where-Object { $affected -contains "$($_.Name)" -and "$($_.Status)" -eq 'Disabled' } | ForEach-Object { "$($_.Name)" })
     foreach ($name in $disabled) {
-        try { Enable-NetAdapter -Name $name -Confirm:$false -ErrorAction Stop; "ADAPTER_ENABLED: $name" }
+        try { Get-NetAdapter -Physical | Where-Object { $_.Name -eq $name } | Enable-NetAdapter -Confirm:$false -ErrorAction Stop; "ADAPTER_ENABLED: $name" }
         catch { "ADAPTER_ENABLE_FAILED: ${name}: $($_.Exception.Message)" }
     }
     # Gives an enabled adapter up to 30 seconds to get its settings.
@@ -499,7 +499,7 @@ To work around this issue, you can create a temporary VM Network Adapter and att
 
 ##### Verify the fix: retry the validation
 
-**Operator action.** Retry the validation once, the way you started it, for example the update's readiness check in the Azure portal. Done when the validation no longer reports this error for the node; then proceed with the update operation. The check below prints `VMSWITCH_ADAPTERS_ATTACHED` when every external VMSwitch on the node has at least one VM network adapter, which is the condition this error checks. It changes nothing.
+**Operator action.** Retry the validation once, the way you started it, for example the update's readiness check in the Azure portal. Done when the validation no longer reports this error for the node; then proceed with the update operation. The check below prints `VMSWITCH_ADAPTERS_ATTACHED` when every external VMSwitch on the node has at least one VM network adapter, which is what this error reports. It changes nothing.
 
 ```powershell
 & {
@@ -533,14 +533,21 @@ To work around this issue, you can create a temporary VM Network Adapter and att
 
 After the update is complete, remove the temporary VM Network Adapter.
 
+**Changes:** Removes the VM network adapter named TempVMNetAdapter from the management OS. Changes no other adapter.
+
 ```powershell
 $switchName = "ConvergedSwitch(compute)" # <-- Replace with your Compute VMSwitch name (refer to error message)
 $adapterName = "TempVMNetAdapter"
 
 # Remove the VM Network Adapter
 Remove-VMNetworkAdapter -ManagementOS -Name $adapterName
-Get-VMNetworkAdapter -ManagementOS -Name $adapterName -ErrorAction SilentlyContinue
+if (Get-VMNetworkAdapter -ManagementOS -Name $adapterName -ErrorAction SilentlyContinue) { 'TEMP_ADAPTER_STILL_PRESENT' } else { 'TEMP_ADAPTER_REMOVED' }
 ```
+
+| It prints | What to do |
+| --- | --- |
+| `TEMP_ADAPTER_REMOVED` | Nothing more. The temporary adapter is gone. |
+| `TEMP_ADAPTER_STILL_PRESENT` | Run the block once more. If it prints this again, contact Microsoft Support with its output. |
 
 ### Failure: ERROR: DNS Client configuration is missing for the following adapter(s): 'adapter name(s)'
 
