@@ -61,15 +61,30 @@ To confirm the failure on the node named in the message, run this read-only chec
     # Error 2359302 (0x00240006) means the update is already installed, so it is not a failure.
     $failed = @($latest | Where-Object { $_.Id -eq 3 -and $_.Code -ne 2359302 })
     # A .NET rollup installed with exit code 3010 stays InstallPending until the node restarts. WUSA can log "installed" after "restart needed",
-    # so the package state, not the newest event, says whether the restart is still to do. It doesn't depend on the clock or on other updates.
+    # so the package state, not the newest event, says whether the restart is still to do. It doesn't depend on the clock.
+    # Each .NET rollup package names its KB in its description or support link; only the package of a staged update counts.
     try {
-        $restart = @(Get-WindowsPackage -Online -ErrorAction Stop | Where-Object { $_.PackageName -match 'DotNetRollup' -and "$($_.PackageState)" -eq 'InstallPending' })
+        $packages = @(Get-WindowsPackage -Online -ErrorAction Stop | Where-Object { $_.PackageName -match 'DotNetRollup' } | ForEach-Object {
+            $detail = Get-WindowsPackage -Online -PackageName $_.PackageName -ErrorAction Stop
+            [pscustomobject]@{ Name = $_.PackageName; State = "$($_.PackageState)"; Text = "$($detail.Description) $($detail.SupportInformation)" } })
     }
     catch { Write-Output "WUSA_LOG_READ_ERROR: can't read the Windows package list: $($_.Exception.Message)"; return }
+    $restart = @(); $unknown = @(); $ours = @()
+    foreach ($t in $targets) {
+        $kb = if ($t -match 'KB(\d+)') { $Matches[1] } else { $null }
+        $mine = @(if ($kb) { $packages | Where-Object { $_.Text -match "(?<!\d)$kb(?!\d)" } })
+        $ours += $mine
+        $restart += @($mine | Where-Object { $_.State -eq 'InstallPending' })
+        # A logged "restart needed" (event ID 4) is done only when the staged update's package is Installed (or replaced by a newer rollup).
+        $asked = @($results | Where-Object { $_.File -eq $t -and $_.Id -eq 4 }).Count -gt 0
+        if ($asked -and @($mine | Where-Object { $_.State -in 'InstallPending', 'Installed', 'Superseded' }).Count -eq 0) { $unknown += $t }
+    }
+    $others = @($packages | Where-Object { $_.State -eq 'InstallPending' -and @($ours | ForEach-Object { $_.Name }) -notcontains $_.Name })
     if (@($failed | Where-Object { $_.Code -eq 2147942405 }).Count -gt 0) { Write-Output 'WUSA_DOTNET_ACCESS_DENIED' }
     elseif ($failed.Count -gt 0) { Write-Output 'WUSA_DOTNET_INSTALL_FAILED' }
     elseif ($missing.Count -gt 0) { Write-Output 'WUSA_DOTNET_NO_RESULT' }
     elseif ($restart.Count -gt 0) { Write-Output 'WUSA_DOTNET_RESTART_PENDING' }
+    elseif ($unknown.Count -gt 0) { Write-Output 'WUSA_DOTNET_RESTART_STATE_UNKNOWN' }
     else { Write-Output 'WUSA_DOTNET_INSTALLED' }
     foreach ($r in $latest) {
         $utc = $r.Utc.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
@@ -77,7 +92,9 @@ To confirm the failure on the node named in the message, run this read-only chec
         Write-Output ('{0} UTC, event ID {1}, {2}: {3}' -f $utc, $r.Id, $r.File, $what)
     }
     foreach ($m in $missing) { Write-Output "No result logged in the last 30 days: $m" }
-    foreach ($p in $restart) { Write-Output "Waits for a restart: $($p.PackageName)" }
+    foreach ($p in $restart) { Write-Output "Waits for a restart: $($p.Name)" }
+    foreach ($u in $unknown) { Write-Output "Needed a restart, but Windows lists no package state for this update: $u" }
+    foreach ($o in $others) { Write-Output "Not a staged update, also waits for a restart: $($o.Name)" }
 }
 ```
 
@@ -86,8 +103,9 @@ To confirm the failure on the node named in the message, run this read-only chec
 | `WUSA_DOTNET_ACCESS_DENIED` | The newest install of a staged .NET update on this node failed with access denied (error 2147942405, 0x80070005). A common cause is an install that ran in a remote session. | Go to [Mitigation Details](#mitigation-details). |
 | `WUSA_DOTNET_INSTALL_FAILED` | The newest install of a staged .NET update on this node failed with another error. Its line shows the error code. | Check the installed version as described in [Additional notes](#additional-notes), then go to [Mitigation Details](#mitigation-details). |
 | `WUSA_DOTNET_NO_RESULT` | For at least one staged .NET update, no install result is logged on this node in the last 30 days. This doesn't prove that the installer didn't run: the result can be older, or the log can have been cleared. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
-| `WUSA_DOTNET_RESTART_PENDING` | A .NET update on this node is installed but waits for a restart: Windows lists its .NET rollup package as `InstallPending`. The lines after the marker name it. | [Restart the node](#restart-a-node-after-exit-code-3010), then [check the .NET update on every node](#check-the-net-update-on-every-node). |
-| `WUSA_DOTNET_INSTALLED` | For each staged .NET update, the newest logged install on this node succeeded, reported that the update is already installed (error 2359302, 0x00240006), or needed a restart that is done, and no .NET rollup package waits for a restart. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
+| `WUSA_DOTNET_RESTART_PENDING` | A staged .NET update on this node is installed but waits for a restart: Windows lists the .NET rollup package for that update's KB as `InstallPending`. The lines after the marker name it. | [Restart the node](#restart-a-node-after-exit-code-3010), then [check the .NET update on every node](#check-the-net-update-on-every-node). |
+| `WUSA_DOTNET_INSTALLED` | For each staged .NET update, the newest logged install on this node succeeded, or reported that the update is already installed (error 2359302, 0x00240006), and the .NET rollup package for that update doesn't wait for a restart. If an install needed a restart, Windows lists that package as `Installed`, so the restart is done. A line that starts with "Not a staged update" names another .NET rollup that waits for a restart; this check doesn't decide it. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
+| `WUSA_DOTNET_RESTART_STATE_UNKNOWN` | An install of a staged .NET update on this node needed a restart (event ID 4), but Windows lists no .NET rollup package for that update's KB, so the check can't tell whether the restart is done. The lines after the marker name the file. | [Check the .NET update on every node](#check-the-net-update-on-every-node). A node that is below the expected version and returned 3010 needs its [restart](#restart-a-node-after-exit-code-3010). |
 | `WUSA_DOTNET_NO_STAGED_FILE` | The check found no staged .NET update file, so it doesn't know which update to check. | [Check the .NET update on every node](#check-the-net-update-on-every-node). |
 | `WUSA_LOG_READ_ERROR` | The Setup log or the Windows package list couldn't be read, so the check tells you nothing about the installs. | Run the check once more in an elevated session on the node itself. If it prints `WUSA_LOG_READ_ERROR` again, [check the .NET update on every node](#check-the-net-update-on-every-node) instead. |
 
