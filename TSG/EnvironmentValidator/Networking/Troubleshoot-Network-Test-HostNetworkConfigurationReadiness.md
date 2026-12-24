@@ -42,7 +42,7 @@ Run the script below in an elevated PowerShell session on each node. It reads th
         $intents = @(Get-NetIntent -ErrorAction Stop)
         $physical = @(Get-NetAdapter -Physical -ErrorAction Stop)
         $dnsClientAliases = @(Get-DnsClient -ErrorAction Stop | ForEach-Object { "$($_.InterfaceAlias)" })
-        $vlanIds = @(Get-NetAdapterAdvancedProperty -RegistryKeyword 'VlanId' -ErrorAction Stop)
+        $vlanIds = @(Get-NetAdapterAdvancedProperty -RegistryKeyword 'VlanId' -ErrorAction SilentlyContinue)
         $rss = @(Get-NetAdapterRss -ErrorAction Stop)
         $switches = @()
         if (Get-Command -Name 'Get-VMSwitch' -ErrorAction SilentlyContinue) {
@@ -58,16 +58,16 @@ Run the script below in an elevated PowerShell session on each node. It reads th
     }
 
     $intentAdapters = @($intents | ForEach-Object { @($_.NetAdapterNamesAsList) } | Where-Object { $_ } | Sort-Object -Unique)
-    $storageAdapters = @($intents | Where-Object { $_.IsStorageIntentSet } | ForEach-Object { @($_.NetAdapterNamesAsList) } | Where-Object { $_ })
+    if ($intentAdapters.Count -eq 0) { 'HOST_NETWORK_READINESS_FAILURE_UNAVAILABLE: No intent lists an adapter.'; return }
     $switchGuids = @($switches | ForEach-Object { $_.NetAdapterInterfaceGuid } | Where-Object { $_ } | ForEach-Object { ([guid]"$_").ToString() })
     $switchMembers = @($physical | Where-Object { $switchGuids -contains ([guid]"$($_.InterfaceGuid)").ToString() } | ForEach-Object { "$($_.Name)" })
     "Intent adapters: $($intentAdapters -join ', ')"
     "VMSwitch members (no DNS client of their own): $($switchMembers -join ', ')"
 
-    # Requirement 1: intent adapters that are not storage adapters and not bound to an external VMSwitch need a DNS client entry.
+    # Requirement 1: intent adapters that are not bound to an external VMSwitch need a DNS client entry.
     $dnsMissing = @($intentAdapters | Where-Object {
         $name = $_
-        ($storageAdapters -notcontains $name) -and ($switchMembers -notcontains $name) -and
+        ($switchMembers -notcontains $name) -and
         (@($physical | Where-Object { "$($_.Name)" -eq $name }).Count -gt 0) -and
         ($dnsClientAliases -notcontains $name)
     })
@@ -102,7 +102,7 @@ Run the script below in an elevated PowerShell session on each node. It reads th
 | It prints | What it means | What to do |
 | --- | --- | --- |
 | `HOST_NETWORK_READINESS_FAILURE_NONE` | The intent adapters on this node pass every check above. | If the validator still reports a failure for this node, read its detail as described in [Review Environment Validator Output](#review-environment-validator-output). The failure is in a requirement this script doesn't check. |
-| `DNS_CLIENT_CONFIG_MISSING_FOUND` | The named intent adapters are not storage adapters, are not bound to an external VMSwitch, and have no DNS client configuration. | Follow [the DNS Client configuration failure](#failure-error-dns-client-configuration-is-missing-for-the-following-adapters-adapter-names) for each named adapter. |
+| `DNS_CLIENT_CONFIG_MISSING_FOUND` | The named intent adapters are not bound to an external VMSwitch and have no DNS client configuration. | Follow [the DNS Client configuration failure](#failure-error-dns-client-configuration-is-missing-for-the-following-adapters-adapter-names) for each named adapter. |
 | `PHYSICAL_ADAPTER_DOWN_FOUND` | The named intent adapters are missing, not physical, or not Up. | Follow [the physical adapter failure](#failure-error-the-following-adapters-are-not-physical-adapter-or-not-up-in-the-system-adapter-names) for each named adapter. |
 | `VLAN_ID_PROPERTY_MISSING_FOUND` | The named intent adapters have no VlanId advanced property, or it has no value. | Follow [the VlanId failure](#failure-error-cannot-find-valid-advanced-property-vlanid-for-adapter-adapter-name) for each named adapter. |
 | `RSS_PROPERTY_MISSING_FOUND` | The named intent adapters return no RSS settings, or RSS Enabled has no value. | Follow [the RSS failure](#failure-error-cannot-find-valid-rss-property-for-adapter-adapter-name) for each named adapter. |
