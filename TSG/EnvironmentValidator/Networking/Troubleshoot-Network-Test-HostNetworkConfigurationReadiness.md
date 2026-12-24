@@ -78,7 +78,7 @@ Run the script below in an elevated PowerShell session on each node. It reads th
         return
     }
 
-    $intentAdapters = @($intents | ForEach-Object { @($_.NetAdapterNamesAsList) } | Where-Object { $_ } | Sort-Object -Unique)
+    $intentAdapters = @($intents | ForEach-Object { @($_.NetAdapterNamesAsList -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) } | Where-Object { $_ } | Sort-Object -Unique)
     if ($intentAdapters.Count -eq 0) { 'HOST_NETWORK_READINESS_FAILURE_UNAVAILABLE: No intent lists an adapter.'; return }
     $switchGuids = @($switches | ForEach-Object { $_.NetAdapterInterfaceGuid } | Where-Object { $_ } | ForEach-Object { ([guid]"$_").ToString() })
     $switchMembers = @($physical | Where-Object { $switchGuids -contains ([guid]"$($_.InterfaceGuid)").ToString() } | ForEach-Object { "$($_.Name)" })
@@ -130,6 +130,21 @@ Run the script below in an elevated PowerShell session on each node. It reads th
 | `HOST_NETWORK_READINESS_FAILURE_CONFIRMED` | At least one check failed. A line above it names the check and the adapters. | Follow [Step 2](#step-2-fix-the-adapters-the-check-names) for each `_FOUND` line it printed, then run [Step 3](#step-3-verify-the-fix-run-the-check-again). |
 | `HOST_NETWORK_READINESS_FAILURE_UNAVAILABLE` | The script couldn't read the node's configuration, or no Network ATC intent is defined on this node, so it checked nothing. This isn't evidence that the node is healthy. | Fix the error it printed, and run the script once more. Before deployment, the intents exist only in the deployment configuration, so check the adapters named in the validator's detail with the steps for that failure below. |
 
+#### Where this failure appears
+
+How this failure looks in each administrator tool. A `shown` row names the signal and where to find it, a `not-evident` row states the scoped check that found nothing, and an `absent` row is not characterized yet.
+
+| Surface | Status | Evidence |
+| --- | --- | --- |
+| PowerShell on an Azure Local node | shown | On each node, [Step 1](#step-1-check-the-host-network-configuration-on-each-node) prints `PHYSICAL_ADAPTER_DOWN_FOUND` with the adapter's name for an intent adapter that isn't Up (and `DNS_CLIENT_CONFIG_MISSING_FOUND` when that adapter isn't a VMSwitch member), then `HOST_NETWORK_READINESS_FAILURE_CONFIRMED`. It reports only the node it runs on. |
+| Azure portal | absent | Not characterized. |
+| Windows event logs | shown | Event Viewer > AzStackHciEnvironmentChecker (source AzStackHciEnvironmentChecker/Telemetry, Event ID 17205) records it: `{"ActionPlanId":"<guid>", "Name": "AzStackHci_Network_Test_HostNetworkConfigurationReadiness", "DisplayName": "Test if host network requirement meets for the deployment on all servers", "Tags": { }, "Title": "Test host network configuration...`. Filter on `Name` = `AzStackHci_Network_Test_HostNetworkConfigurationReadiness`: Event ID 17205 is written for every check, at level Warning for a failure and Information for a pass. The event is on the machine that ran the health check; if you are not sure which node that was, check each one. |
+| Cluster logs using Get-ClusterLog | absent | Not characterized. |
+| Windows Failover Cluster Manager | absent | Not characterized. |
+| Windows Admin Center (standalone host) | shown | In Windows Admin Center, Events shows Event ID 17205 from AzStackHciEnvironmentChecker/Telemetry in the AzStackHciEnvironmentChecker log: `{"ActionPlanId":"<guid>", "Name": "AzStackHci_Network_Test_HostNetworkConfigurationReadiness", "DisplayName": "Test if host network requirement meets for the deployment on all servers", "Tags": { }, "Title": "Test host network configuration...`. Connect Events to the node that ran the check. This comes from the data Windows Admin Center's own tool scripts return on a node, not from a view of the rendered page. |
+| Windows Admin Center in the Azure portal | absent | Not characterized. |
+| Component / tool log files (on disk) | shown | The system health check result file `C:\ClusterStorage\Infrastructure_1\Shares\SU1_Infrastructure_1\Updates\HealthCheck\System\HealthCheckResult.EnvironmentChecker.<timestamp>.json` records it: `"Name": "AzStackHci_Network_Test_HostNetworkConfigurationReadiness",`. The system health check run writes that file, under `Updates\HealthCheck\System\` on the infrastructure share, only for the daily run and `Invoke-SolutionUpdatePrecheck -SystemHealth`. A run that fails still writes it if it reached the Environment Checker step (after a validator exception it holds only the exception records), and only the newest few runs are kept. A pre-update health check for a specific update writes to `Updates\HealthCheck\<update name>\` instead, and a standalone Environment Checker run writes no file. Not every run includes every check, so the newest file may have no record for this one. If there is no file, or no record for the check, use Event ID 17205 on the machine that ran the check. |
+
 ### Step 2: Fix the adapters the check names
 
 Follow the section below for each `_FOUND` line the check printed. Start with `PHYSICAL_ADAPTER_DOWN_FOUND` when the check prints it: an adapter that is disabled or not connected also fails the other three checks. Run each script in an elevated PowerShell session on the node that printed the line. Each script finds the adapters the same way the check does: it reads the intent adapters again and exempts the members of an external VMSwitch from the DNS check. When nothing needs fixing, it prints a line that ends in `_FIX_NOT_NEEDED` and changes nothing.
@@ -151,7 +166,7 @@ This script enables each intent adapter that the check reports as not Up and tha
         }
     }
     try {
-        $intentAdapters = @(Get-NetIntent -ErrorAction Stop | ForEach-Object { @($_.NetAdapterNamesAsList) } | Where-Object { $_ } | Sort-Object -Unique)
+        $intentAdapters = @(Get-NetIntent -ErrorAction Stop | ForEach-Object { @($_.NetAdapterNamesAsList -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) } | Where-Object { $_ } | Sort-Object -Unique)
         $affected = @(& $find)
         $physical = @(Get-NetAdapter -Physical -ErrorAction Stop)
     } catch {
@@ -214,7 +229,7 @@ An intent adapter that isn't a member of an external VMSwitch gets a DNS client 
         }
     }
     try {
-        $intentAdapters = @(Get-NetIntent -ErrorAction Stop | ForEach-Object { @($_.NetAdapterNamesAsList) } | Where-Object { $_ } | Sort-Object -Unique)
+        $intentAdapters = @(Get-NetIntent -ErrorAction Stop | ForEach-Object { @($_.NetAdapterNamesAsList -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) } | Where-Object { $_ } | Sort-Object -Unique)
         $switches = @()
         if (Get-Command -Name 'Get-VMSwitch' -ErrorAction SilentlyContinue) {
             $switches = @(Get-VMSwitch -SwitchType 'External' -ErrorAction Stop)
@@ -280,7 +295,7 @@ As [the VlanId failure](#failure-error-cannot-find-valid-advanced-property-vlani
         }
     }
     try {
-        $intentAdapters = @(Get-NetIntent -ErrorAction Stop | ForEach-Object { @($_.NetAdapterNamesAsList) } | Where-Object { $_ } | Sort-Object -Unique)
+        $intentAdapters = @(Get-NetIntent -ErrorAction Stop | ForEach-Object { @($_.NetAdapterNamesAsList -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) } | Where-Object { $_ } | Sort-Object -Unique)
         $affected = @(& $find)
         $physical = @(Get-NetAdapter -Physical -ErrorAction Stop)
     } catch {
@@ -323,7 +338,14 @@ As [the VlanId failure](#failure-error-cannot-find-valid-advanced-property-vlani
 
 ##### If the fix prints `VLAN_ID_NEEDS_PERSON`
 
-**Operator action.** A person signed in to the machine at its console or with Remote Desktop handles each adapter the fix names. For an adapter with no VlanId property, update its driver from your hardware vendor's Solution Builder Extension package or validated driver package for Azure Local, following the vendor's installation steps, not a generic driver download; the hardware details in [the VlanId failure](#failure-error-cannot-find-valid-advanced-property-vlanid-for-adapter-adapter-name) identify the adapter. For an adapter whose VlanId has no value, don't set the property by hand: Network ATC manages the configuration of intent adapters, including the VLANs of storage adapters, and corrects changes to it. Contact Microsoft Support with the output of this script. Done when the check in Step 3 prints `HOST_NETWORK_READINESS_FAILURE_NONE`, or no longer prints a `VLAN_ID_PROPERTY_MISSING_FOUND` line. Step 3 checks this.
+**Changes:** Installs a new driver on the named adapters. It doesn't change other adapters or the intents.
+
+**Plan for:** One node at a time, with its workloads moved off first. Out-of-band access to the machine (its BMC console), in case the adapter carries your remote session. The OEM's driver rollback or support path.
+
+> [!WARNING]
+> Updating an adapter driver restarts that adapter, so it can drop the adapter's traffic, including a Remote Desktop session that uses it.
+
+**Operator action.** A person signed in to the machine at its console or with Remote Desktop handles each adapter the fix names, one node at a time. For an adapter with no VlanId property: before the change, check that every virtual disk is Healthy and no storage repair job is running (`Get-VirtualDisk` and `Get-StorageJob`), then drain the node with `Suspend-ClusterNode -Drain`. Update its driver from your hardware vendor's Solution Builder Extension package or validated driver package for Azure Local, following the vendor's installation steps, not a generic driver download; the hardware details in [the VlanId failure](#failure-error-cannot-find-valid-advanced-property-vlanid-for-adapter-adapter-name) identify the adapter. After the change, run the check in Step 3, bring the node back with `Resume-ClusterNode`, and wait until every virtual disk is Healthy again before you go to the next node. For an adapter whose VlanId has no value, don't set the property by hand: Network ATC manages the configuration of intent adapters, including the VLANs of storage adapters, and corrects changes to it. Contact Microsoft Support with the output of this script. Done when the check in Step 3 prints `HOST_NETWORK_READINESS_FAILURE_NONE`, or no longer prints a `VLAN_ID_PROPERTY_MISSING_FOUND` line. Step 3 checks this.
 
 #### If the check prints `RSS_PROPERTY_MISSING_FOUND`
 
@@ -342,7 +364,7 @@ As [the RSS failure](#failure-error-cannot-find-valid-rss-property-for-adapter-a
         }
     }
     try {
-        $intentAdapters = @(Get-NetIntent -ErrorAction Stop | ForEach-Object { @($_.NetAdapterNamesAsList) } | Where-Object { $_ } | Sort-Object -Unique)
+        $intentAdapters = @(Get-NetIntent -ErrorAction Stop | ForEach-Object { @($_.NetAdapterNamesAsList -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) } | Where-Object { $_ } | Sort-Object -Unique)
         $affected = @(& $find)
         $physical = @(Get-NetAdapter -Physical -ErrorAction Stop)
     } catch {
@@ -383,7 +405,14 @@ As [the RSS failure](#failure-error-cannot-find-valid-rss-property-for-adapter-a
 
 ##### If the fix prints `RSS_NEEDS_PERSON`
 
-**Operator action.** A person signed in to the machine at its console or with Remote Desktop updates the driver of each adapter the fix names to a version that supports RSS, from your hardware vendor's Solution Builder Extension package or validated driver package for Azure Local, following the vendor's installation steps, not a generic driver download. If the adapter model doesn't support RSS, replace it with an adapter that does. Done when the check in Step 3 prints `HOST_NETWORK_READINESS_FAILURE_NONE`, or no longer prints an `RSS_PROPERTY_MISSING_FOUND` line. Step 3 checks this.
+**Changes:** Installs a new driver on the named adapters, or replaces an adapter that doesn't support RSS. It doesn't change other adapters or the intents.
+
+**Plan for:** One node at a time, with its workloads moved off first. Out-of-band access to the machine (its BMC console), in case the adapter carries your remote session. The OEM's driver rollback or support path.
+
+> [!WARNING]
+> Updating an adapter driver restarts that adapter, so it can drop the adapter's traffic, including a Remote Desktop session that uses it. Replacing an adapter is a hardware change on the machine.
+
+**Operator action.** A person signed in to the machine at its console or with Remote Desktop works on one node at a time. Before the change, check that every virtual disk is Healthy and no storage repair job is running (`Get-VirtualDisk` and `Get-StorageJob`), then drain the node with `Suspend-ClusterNode -Drain`. Then they update the driver of each adapter the fix names to a version that supports RSS, from your hardware vendor's Solution Builder Extension package or validated driver package for Azure Local, following the vendor's installation steps, not a generic driver download. If the adapter model doesn't support RSS, they replace it with an adapter that does, following the OEM's replacement procedure. After the change, run the check in Step 3, bring the node back with `Resume-ClusterNode`, and wait until every virtual disk is Healthy again before you go to the next node. Done when the check in Step 3 prints `HOST_NETWORK_READINESS_FAILURE_NONE`, or no longer prints an `RSS_PROPERTY_MISSING_FOUND` line. Step 3 checks this.
 
 ### Step 3: Verify the fix: run the check again
 
@@ -411,7 +440,7 @@ Run the check from Step 1 once more on the node. It changes nothing.
         return
     }
 
-    $intentAdapters = @($intents | ForEach-Object { @($_.NetAdapterNamesAsList) } | Where-Object { $_ } | Sort-Object -Unique)
+    $intentAdapters = @($intents | ForEach-Object { @($_.NetAdapterNamesAsList -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) } | Where-Object { $_ } | Sort-Object -Unique)
     if ($intentAdapters.Count -eq 0) { 'HOST_NETWORK_READINESS_FAILURE_UNAVAILABLE: No intent lists an adapter.'; return }
     $switchGuids = @($switches | ForEach-Object { $_.NetAdapterInterfaceGuid } | Where-Object { $_ } | ForEach-Object { ([guid]"$_").ToString() })
     $switchMembers = @($physical | Where-Object { $switchGuids -contains ([guid]"$($_.InterfaceGuid)").ToString() } | ForEach-Object { "$($_.Name)" })
