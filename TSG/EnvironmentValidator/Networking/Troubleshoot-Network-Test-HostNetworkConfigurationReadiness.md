@@ -63,7 +63,8 @@ Run the script below in an elevated PowerShell session on each node. It reads th
         $intents = @(Get-NetIntent -ErrorAction Stop)
         $physical = @(Get-NetAdapter -Physical -ErrorAction Stop)
         $dnsClientAliases = @(Get-DnsClient -ErrorAction Stop | ForEach-Object { "$($_.InterfaceAlias)" })
-        $vlanIds = @(Get-NetAdapterAdvancedProperty -RegistryKeyword 'VlanId' -ErrorAction SilentlyContinue)
+        # No adapter with a VlanId property is not a read failure; any other error is.
+        $vlanIds = @(try { Get-NetAdapterAdvancedProperty -RegistryKeyword 'VlanId' -ErrorAction Stop } catch { if ("$($_.CategoryInfo.Category)" -ne 'ObjectNotFound') { throw } })
         $rss = @(Get-NetAdapterRss -ErrorAction Stop)
         $switches = @()
         if (Get-Command -Name 'Get-VMSwitch' -ErrorAction SilentlyContinue) {
@@ -188,11 +189,13 @@ This script enables each intent adapter that the check reports as not Up and tha
         try { $affected = @(& $find) } catch { $affected = @($affected) }
     }
     if ($affected.Count -eq 0) { 'PHYSICAL_ADAPTER_FIXED'; return }
-    $physical = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue)
+    $physicalRead = $true
+    $physical = @(try { Get-NetAdapter -Physical -ErrorAction Stop } catch { $physicalRead = $false })
     $detail = @($affected | ForEach-Object {
         $name = $_
         $adapter = @($physical | Where-Object { "$($_.Name)" -eq $name })
-        if ($adapter.Count -gt 0) { "$name ($($adapter[0].Status))" } else { "$name (not found as a physical adapter)" }
+        if (-not $physicalRead) { "$name (state couldn't be read)" }
+        elseif ($adapter.Count -gt 0) { "$name ($($adapter[0].Status))" } else { "$name (not found as a physical adapter)" }
     })
     "PHYSICAL_ADAPTER_NEEDS_PERSON: $($detail -join ', ')"
 }
@@ -257,11 +260,13 @@ An intent adapter that isn't a member of an external VMSwitch gets a DNS client 
         try { $affected = @(& $find) } catch { $affected = @($affected) }
     }
     if ($affected.Count -eq 0) { 'DNS_CLIENT_FIXED'; return }
-    $physical = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue)
+    $physicalRead = $true
+    $physical = @(try { Get-NetAdapter -Physical -ErrorAction Stop } catch { $physicalRead = $false })
     $detail = @($affected | ForEach-Object {
         $name = $_
         $adapter = @($physical | Where-Object { "$($_.Name)" -eq $name })
-        if ($adapter.Count -gt 0) { "$name ($($adapter[0].Status))" } else { "$name (not found as a physical adapter)" }
+        if (-not $physicalRead) { "$name (state couldn't be read)" }
+        elseif ($adapter.Count -gt 0) { "$name ($($adapter[0].Status))" } else { "$name (not found as a physical adapter)" }
     })
     "DNS_CLIENT_NEEDS_PERSON: $($detail -join ', ')"
 }
@@ -288,7 +293,7 @@ As [the VlanId failure](#failure-error-cannot-find-valid-advanced-property-vlani
 & {
     # Enables the intent adapters that the check reports with no VlanId property and that are disabled. Changes no other adapter.
     $find = {
-        $vlanIds = @(Get-NetAdapterAdvancedProperty -RegistryKeyword 'VlanId' -ErrorAction SilentlyContinue)
+        $vlanIds = @(try { Get-NetAdapterAdvancedProperty -RegistryKeyword 'VlanId' -ErrorAction Stop } catch { if ("$($_.CategoryInfo.Category)" -ne 'ObjectNotFound') { throw } })
         $intentAdapters | Where-Object {
             $name = $_
             @($vlanIds | Where-Object { "$($_.Name)" -eq $name -and $null -ne $_.RegistryValue }).Count -eq 0
@@ -317,13 +322,16 @@ As [the VlanId failure](#failure-error-cannot-find-valid-advanced-property-vlani
         try { $affected = @(& $find) } catch { $affected = @($affected) }
     }
     if ($affected.Count -eq 0) { 'VLAN_ID_FIXED'; return }
-    $physical = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue)
+    $physicalRead = $true
+    $physical = @(try { Get-NetAdapter -Physical -ErrorAction Stop } catch { $physicalRead = $false })
     $detail = @($affected | ForEach-Object {
         $name = $_
         $adapter = @($physical | Where-Object { "$($_.Name)" -eq $name })
-        $property = @(Get-NetAdapterAdvancedProperty -RegistryKeyword 'VlanId' -ErrorAction SilentlyContinue | Where-Object { "$($_.Name)" -eq $name })
-        $state = if ($adapter.Count -gt 0) { "$($adapter[0].Status)" } else { 'not found as a physical adapter' }
-        if ($property.Count -gt 0) { "$name ($state, VlanId has no value)" } else { "$name ($state, no VlanId property)" }
+        $readFailed = $false
+        $property = @(try { Get-NetAdapterAdvancedProperty -RegistryKeyword 'VlanId' -ErrorAction Stop | Where-Object { "$($_.Name)" -eq $name } } catch { if ("$($_.CategoryInfo.Category)" -ne 'ObjectNotFound') { $readFailed = $true } })
+        $state = if (-not $physicalRead) { "state couldn't be read" } elseif ($adapter.Count -gt 0) { "$($adapter[0].Status)" } else { 'not found as a physical adapter' }
+        if ($readFailed) { "$name ($state, VlanId property couldn't be read)" }
+        elseif ($property.Count -gt 0) { "$name ($state, VlanId has no value)" } else { "$name ($state, no VlanId property)" }
     })
     "VLAN_ID_NEEDS_PERSON: $($detail -join ', ')"
 }
@@ -386,11 +394,13 @@ As [the RSS failure](#failure-error-cannot-find-valid-rss-property-for-adapter-a
         try { $affected = @(& $find) } catch { $affected = @($affected) }
     }
     if ($affected.Count -eq 0) { 'RSS_FIXED'; return }
-    $physical = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue)
+    $physicalRead = $true
+    $physical = @(try { Get-NetAdapter -Physical -ErrorAction Stop } catch { $physicalRead = $false })
     $detail = @($affected | ForEach-Object {
         $name = $_
         $adapter = @($physical | Where-Object { "$($_.Name)" -eq $name })
-        if ($adapter.Count -gt 0) { "$name ($($adapter[0].Status))" } else { "$name (not found as a physical adapter)" }
+        if (-not $physicalRead) { "$name (state couldn't be read)" }
+        elseif ($adapter.Count -gt 0) { "$name ($($adapter[0].Status))" } else { "$name (not found as a physical adapter)" }
     })
     "RSS_NEEDS_PERSON: $($detail -join ', ')"
 }
@@ -425,7 +435,8 @@ Run the check from Step 1 once more on the node. It changes nothing.
         $intents = @(Get-NetIntent -ErrorAction Stop)
         $physical = @(Get-NetAdapter -Physical -ErrorAction Stop)
         $dnsClientAliases = @(Get-DnsClient -ErrorAction Stop | ForEach-Object { "$($_.InterfaceAlias)" })
-        $vlanIds = @(Get-NetAdapterAdvancedProperty -RegistryKeyword 'VlanId' -ErrorAction SilentlyContinue)
+        # No adapter with a VlanId property is not a read failure; any other error is.
+        $vlanIds = @(try { Get-NetAdapterAdvancedProperty -RegistryKeyword 'VlanId' -ErrorAction Stop } catch { if ("$($_.CategoryInfo.Category)" -ne 'ObjectNotFound') { throw } })
         $rss = @(Get-NetAdapterRss -ErrorAction Stop)
         $switches = @()
         if (Get-Command -Name 'Get-VMSwitch' -ErrorAction SilentlyContinue) {
@@ -595,13 +606,19 @@ $adapterName = "TempVMNetAdapter"
 
 # Remove the VM Network Adapter
 Remove-VMNetworkAdapter -ManagementOS -Name $adapterName
-if (Get-VMNetworkAdapter -ManagementOS -Name $adapterName -ErrorAction SilentlyContinue) { 'TEMP_ADAPTER_STILL_PRESENT' } else { 'TEMP_ADAPTER_REMOVED' }
+try {
+    $all = @(Get-VMNetworkAdapter -ManagementOS -ErrorAction Stop)
+    if (@($all | Where-Object { $_.Name -eq $adapterName }).Count -gt 0) { 'TEMP_ADAPTER_STILL_PRESENT' } else { 'TEMP_ADAPTER_REMOVED' }
+} catch {
+    "TEMP_ADAPTER_CHECK_FAILED: $($_.Exception.Message)"
+}
 ```
 
 | It prints | What to do |
 | --- | --- |
 | `TEMP_ADAPTER_REMOVED` | Nothing more. The temporary adapter is gone. |
 | `TEMP_ADAPTER_STILL_PRESENT` | Run the block once more. If it prints this again, contact Microsoft Support with its output. |
+| `TEMP_ADAPTER_CHECK_FAILED` | The block couldn't list the management OS VM network adapters, so it can't say whether the adapter is gone. Run the block once more. If it prints this again, contact Microsoft Support with its output. |
 
 ### Failure: ERROR: DNS Client configuration is missing for the following adapter(s): 'adapter name(s)'
 
