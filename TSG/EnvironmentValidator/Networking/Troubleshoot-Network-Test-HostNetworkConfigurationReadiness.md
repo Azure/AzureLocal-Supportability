@@ -210,7 +210,7 @@ This script enables each intent adapter that the check reports as not Up and tha
 
 ##### If the fix prints `PHYSICAL_ADAPTER_NEEDS_PERSON`
 
-**Operator action.** A person with access to the machine and its network switch checks each adapter the fix names. For an adapter that is `Disconnected`, connect its cable or bring up its switch port. For an adapter that is still `Disabled`, contact Microsoft Support with the error on the `ADAPTER_ENABLE_FAILED` line. For an adapter that isn't found as a physical adapter, the intent names an adapter this machine doesn't have: contact Microsoft Support before you change an intent. Done when the check in Step 3 prints `HOST_NETWORK_READINESS_FAILURE_NONE`, or no longer prints a `PHYSICAL_ADAPTER_DOWN_FOUND` line. Step 3 checks this.
+**Operator action.** A person with access to the machine and its network switch checks each adapter the fix names. For an adapter that is `Disconnected`, connect its cable or bring up its switch port. For an adapter that is still `Disabled`, contact Microsoft Support with the error on the `ADAPTER_ENABLE_FAILED` line. For an adapter that isn't found as a physical adapter, the intent names an adapter this machine doesn't have: contact Microsoft Support before you change an intent. The script leaves enabled the adapters on its `ADAPTER_ENABLED` lines. If someone disabled one of them on purpose, for example while its hardware waits for a repair, disable it again with `Disable-NetAdapter -Name <adapter name> -Confirm:$false` and contact Microsoft Support. Done when the check in Step 3 prints `HOST_NETWORK_READINESS_FAILURE_NONE`, or no longer prints a `PHYSICAL_ADAPTER_DOWN_FOUND` line. Step 3 checks this.
 
 #### If the check prints `DNS_CLIENT_CONFIG_MISSING_FOUND`
 
