@@ -31,7 +31,7 @@ The validator enforces the following requirements on each node:
 
 ## Troubleshooting Steps
 
-### Check the host network configuration on each node
+### Step 1: Check the host network configuration on each node
 
 Run the script below in an elevated PowerShell session on each node. It reads the node's Network ATC intents and checks the intent adapters the way the validator does: requirement 1, requirement 4, and the VlanId and RSS properties. It doesn't check requirements 2, 3 and 5. It changes nothing. It prints the intent adapters, the adapters that are members of an external VMSwitch, one line for each failed check, and then one result line.
 
@@ -102,12 +102,341 @@ Run the script below in an elevated PowerShell session on each node. It reads th
 | It prints | What it means | What to do |
 | --- | --- | --- |
 | `HOST_NETWORK_READINESS_FAILURE_NONE` | The intent adapters on this node pass every check above. | If the validator still reports a failure for this node, read its detail as described in [Review Environment Validator Output](#review-environment-validator-output). The failure is in a requirement this script doesn't check. |
-| `DNS_CLIENT_CONFIG_MISSING_FOUND` | The named intent adapters are not bound to an external VMSwitch and have no DNS client configuration. | Follow [the DNS Client configuration failure](#failure-error-dns-client-configuration-is-missing-for-the-following-adapters-adapter-names) for each named adapter. |
-| `PHYSICAL_ADAPTER_DOWN_FOUND` | The named intent adapters are missing, not physical, or not Up. | Follow [the physical adapter failure](#failure-error-the-following-adapters-are-not-physical-adapter-or-not-up-in-the-system-adapter-names) for each named adapter. |
-| `VLAN_ID_PROPERTY_MISSING_FOUND` | The named intent adapters have no VlanId advanced property, or it has no value. | Follow [the VlanId failure](#failure-error-cannot-find-valid-advanced-property-vlanid-for-adapter-adapter-name) for each named adapter. |
-| `RSS_PROPERTY_MISSING_FOUND` | The named intent adapters return no RSS settings, or RSS Enabled has no value. | Follow [the RSS failure](#failure-error-cannot-find-valid-rss-property-for-adapter-adapter-name) for each named adapter. |
-| `HOST_NETWORK_READINESS_FAILURE_CONFIRMED` | At least one check failed. A line above it names the check and the adapters. | Follow the row for each line it printed, then run the script once more. If it prints this again, read the validator's detail as described in [Review Environment Validator Output](#review-environment-validator-output). |
+| `DNS_CLIENT_CONFIG_MISSING_FOUND` | The named intent adapters are not bound to an external VMSwitch and have no DNS client configuration. | Follow [If the check prints `DNS_CLIENT_CONFIG_MISSING_FOUND`](#if-the-check-prints-dns_client_config_missing_found) in Step 2. |
+| `PHYSICAL_ADAPTER_DOWN_FOUND` | The named intent adapters are missing, not physical, or not Up. | Follow [If the check prints `PHYSICAL_ADAPTER_DOWN_FOUND`](#if-the-check-prints-physical_adapter_down_found) in Step 2. |
+| `VLAN_ID_PROPERTY_MISSING_FOUND` | The named intent adapters have no VlanId advanced property, or it has no value. | Follow [If the check prints `VLAN_ID_PROPERTY_MISSING_FOUND`](#if-the-check-prints-vlan_id_property_missing_found) in Step 2. |
+| `RSS_PROPERTY_MISSING_FOUND` | The named intent adapters return no RSS settings, or RSS Enabled has no value. | Follow [If the check prints `RSS_PROPERTY_MISSING_FOUND`](#if-the-check-prints-rss_property_missing_found) in Step 2. |
+| `HOST_NETWORK_READINESS_FAILURE_CONFIRMED` | At least one check failed. A line above it names the check and the adapters. | Follow [Step 2](#step-2-fix-the-adapters-the-check-names) for each `_FOUND` line it printed, then run [Step 3](#step-3-verify-the-fix-run-the-check-again). |
 | `HOST_NETWORK_READINESS_FAILURE_UNAVAILABLE` | The script couldn't read the node's configuration, or no Network ATC intent is defined on this node, so it checked nothing. This isn't evidence that the node is healthy. | Fix the error it printed, and run the script once more. Before deployment, the intents exist only in the deployment configuration, so check the adapters named in the validator's detail with the steps for that failure below. |
+
+### Step 2: Fix the adapters the check names
+
+Follow the section below for each `_FOUND` line the check printed. Start with `PHYSICAL_ADAPTER_DOWN_FOUND` when the check prints it: an adapter that is disabled or not connected also fails the other three checks. Run each script in an elevated PowerShell session on the node that printed the line. Each script finds the adapters the same way the check does: it reads the intent adapters again and exempts the members of an external VMSwitch from the DNS check. When nothing needs fixing, it prints a line that ends in `_FIX_NOT_NEEDED` and changes nothing.
+
+#### If the check prints `PHYSICAL_ADAPTER_DOWN_FOUND`
+
+This script enables each intent adapter that the check reports as not Up and that is disabled, as in [the physical adapter failure](#failure-error-the-following-adapters-are-not-physical-adapter-or-not-up-in-the-system-adapter-names). It then waits up to 30 seconds for the adapter to come Up.
+
+**Changes:** Enables the disabled intent adapters that the check reports as not Up. It doesn't change an adapter that is enabled, and doesn't change cabling, switch ports, or intents.
+
+```powershell
+& {
+    # Enables the intent adapters that the check reports as not Up and that are disabled. Changes no other adapter.
+    $find = {
+        $physical = @(Get-NetAdapter -Physical -ErrorAction Stop)
+        $intentAdapters | Where-Object {
+            $name = $_
+            @($physical | Where-Object { "$($_.Name)" -eq $name -and "$($_.Status)" -eq 'Up' }).Count -eq 0
+        }
+    }
+    try {
+        $intentAdapters = @(Get-NetIntent -ErrorAction Stop | ForEach-Object { @($_.NetAdapterNamesAsList) } | Where-Object { $_ } | Sort-Object -Unique)
+        $affected = @(& $find)
+        $physical = @(Get-NetAdapter -Physical -ErrorAction Stop)
+    } catch {
+        "PHYSICAL_ADAPTER_FIX_UNAVAILABLE: $($_.Exception.Message)"
+        return
+    }
+    if ($intentAdapters.Count -eq 0) { 'PHYSICAL_ADAPTER_FIX_UNAVAILABLE: No intent lists an adapter.'; return }
+    if ($affected.Count -eq 0) { 'PHYSICAL_ADAPTER_FIX_NOT_NEEDED: Every intent adapter is a physical adapter in the Up state.'; return }
+
+    $disabled = @($physical | Where-Object { $affected -contains "$($_.Name)" -and "$($_.Status)" -eq 'Disabled' } | ForEach-Object { "$($_.Name)" })
+    foreach ($name in $disabled) {
+        try { Enable-NetAdapter -Name $name -Confirm:$false -ErrorAction Stop; "ADAPTER_ENABLED: $name" }
+        catch { "ADAPTER_ENABLE_FAILED: ${name}: $($_.Exception.Message)" }
+    }
+    # Gives an enabled adapter up to 30 seconds to come Up.
+    $deadline = (Get-Date).AddSeconds(30)
+    while ($disabled.Count -gt 0 -and (Get-Date) -lt $deadline -and @($affected | Where-Object { $disabled -contains $_ }).Count -gt 0) {
+        Start-Sleep -Seconds 3
+        try { $affected = @(& $find) } catch { $affected = @($affected) }
+    }
+    if ($affected.Count -eq 0) { 'PHYSICAL_ADAPTER_FIXED'; return }
+    $physical = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue)
+    $detail = @($affected | ForEach-Object {
+        $name = $_
+        $adapter = @($physical | Where-Object { "$($_.Name)" -eq $name })
+        if ($adapter.Count -gt 0) { "$name ($($adapter[0].Status))" } else { "$name (not found as a physical adapter)" }
+    })
+    "PHYSICAL_ADAPTER_NEEDS_PERSON: $($detail -join ', ')"
+}
+```
+
+| It prints | What it means | What to do |
+| --- | --- | --- |
+| `PHYSICAL_ADAPTER_FIX_NOT_NEEDED` | Every intent adapter is a physical adapter in the Up state. Nothing was changed. | Go to [Step 3](#step-3-verify-the-fix-run-the-check-again). |
+| `PHYSICAL_ADAPTER_FIXED` | The script enabled the adapters on the `ADAPTER_ENABLED` lines, and every intent adapter is now Up. | Go to [Step 3](#step-3-verify-the-fix-run-the-check-again). |
+| `PHYSICAL_ADAPTER_NEEDS_PERSON` | The named adapters are still not Up. The state in parentheses says why: `Disconnected`, `Disabled` (an `ADAPTER_ENABLE_FAILED` line gives the error), or not found as a physical adapter. | Follow [If the fix prints `PHYSICAL_ADAPTER_NEEDS_PERSON`](#if-the-fix-prints-physical_adapter_needs_person). |
+| `PHYSICAL_ADAPTER_FIX_UNAVAILABLE` | The script couldn't read the node's intents or adapters, and changed nothing. | Fix the error it printed, and run the script once more. If it prints this again, contact Microsoft Support with its output. |
+
+##### If the fix prints `PHYSICAL_ADAPTER_NEEDS_PERSON`
+
+**Operator action.** A person with access to the machine and its network switch checks each adapter the fix names. For an adapter that is `Disconnected`, connect its cable or bring up its switch port. For an adapter that is still `Disabled`, contact Microsoft Support with the error on the `ADAPTER_ENABLE_FAILED` line. For an adapter that isn't found as a physical adapter, the intent names an adapter this machine doesn't have: contact Microsoft Support before you change an intent. Done when the check in Step 3 prints `HOST_NETWORK_READINESS_FAILURE_NONE`, or no longer prints a `PHYSICAL_ADAPTER_DOWN_FOUND` line. Step 3 checks this.
+
+#### If the check prints `DNS_CLIENT_CONFIG_MISSING_FOUND`
+
+An intent adapter that isn't a member of an external VMSwitch gets a DNS client configuration when it is enabled and has an IP interface. As [the DNS Client configuration failure](#failure-error-dns-client-configuration-is-missing-for-the-following-adapters-adapter-names) says, the usual cause is an adapter that is down. This script enables each adapter the check names that is disabled, then waits up to 30 seconds for its DNS client configuration.
+
+**Changes:** Enables the disabled intent adapters that the check reports with no DNS client configuration. It doesn't change an adapter that is enabled, and doesn't change IP or DNS settings.
+
+```powershell
+& {
+    # Enables the intent adapters that the check reports with no DNS client configuration and that are disabled. Changes no other adapter.
+    $find = {
+        $physical = @(Get-NetAdapter -Physical -ErrorAction Stop)
+        $dnsClientAliases = @(Get-DnsClient -ErrorAction Stop | ForEach-Object { "$($_.InterfaceAlias)" })
+        $intentAdapters | Where-Object {
+            $name = $_
+            ($switchMembers -notcontains $name) -and
+            (@($physical | Where-Object { "$($_.Name)" -eq $name }).Count -gt 0) -and
+            ($dnsClientAliases -notcontains $name)
+        }
+    }
+    try {
+        $intentAdapters = @(Get-NetIntent -ErrorAction Stop | ForEach-Object { @($_.NetAdapterNamesAsList) } | Where-Object { $_ } | Sort-Object -Unique)
+        $switches = @()
+        if (Get-Command -Name 'Get-VMSwitch' -ErrorAction SilentlyContinue) {
+            $switches = @(Get-VMSwitch -SwitchType 'External' -ErrorAction Stop)
+        }
+        $switchGuids = @($switches | ForEach-Object { $_.NetAdapterInterfaceGuid } | Where-Object { $_ } | ForEach-Object { ([guid]"$_").ToString() })
+        $switchMembers = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $switchGuids -contains ([guid]"$($_.InterfaceGuid)").ToString() } | ForEach-Object { "$($_.Name)" })
+        $affected = @(& $find)
+        $physical = @(Get-NetAdapter -Physical -ErrorAction Stop)
+    } catch {
+        "DNS_CLIENT_FIX_UNAVAILABLE: $($_.Exception.Message)"
+        return
+    }
+    if ($intentAdapters.Count -eq 0) { 'DNS_CLIENT_FIX_UNAVAILABLE: No intent lists an adapter.'; return }
+    if ($affected.Count -eq 0) { 'DNS_CLIENT_FIX_NOT_NEEDED: Every intent adapter outside an external VMSwitch has a DNS client configuration.'; return }
+
+    $disabled = @($physical | Where-Object { $affected -contains "$($_.Name)" -and "$($_.Status)" -eq 'Disabled' } | ForEach-Object { "$($_.Name)" })
+    foreach ($name in $disabled) {
+        try { Enable-NetAdapter -Name $name -Confirm:$false -ErrorAction Stop; "ADAPTER_ENABLED: $name" }
+        catch { "ADAPTER_ENABLE_FAILED: ${name}: $($_.Exception.Message)" }
+    }
+    # Gives an enabled adapter up to 30 seconds to get its settings.
+    $deadline = (Get-Date).AddSeconds(30)
+    while ($disabled.Count -gt 0 -and (Get-Date) -lt $deadline -and @($affected | Where-Object { $disabled -contains $_ }).Count -gt 0) {
+        Start-Sleep -Seconds 3
+        try { $affected = @(& $find) } catch { $affected = @($affected) }
+    }
+    if ($affected.Count -eq 0) { 'DNS_CLIENT_FIXED'; return }
+    $physical = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue)
+    $detail = @($affected | ForEach-Object {
+        $name = $_
+        $adapter = @($physical | Where-Object { "$($_.Name)" -eq $name })
+        if ($adapter.Count -gt 0) { "$name ($($adapter[0].Status))" } else { "$name (not found as a physical adapter)" }
+    })
+    "DNS_CLIENT_NEEDS_PERSON: $($detail -join ', ')"
+}
+```
+
+| It prints | What it means | What to do |
+| --- | --- | --- |
+| `DNS_CLIENT_FIX_NOT_NEEDED` | Every intent adapter outside an external VMSwitch has a DNS client configuration. Nothing was changed. | Go to [Step 3](#step-3-verify-the-fix-run-the-check-again). |
+| `DNS_CLIENT_FIXED` | The script enabled the adapters on the `ADAPTER_ENABLED` lines, and they now have a DNS client configuration. | Go to [Step 3](#step-3-verify-the-fix-run-the-check-again). |
+| `DNS_CLIENT_NEEDS_PERSON` | The named adapters still have no DNS client configuration. The state in parentheses is the adapter's state. | Follow [If the fix prints `DNS_CLIENT_NEEDS_PERSON`](#if-the-fix-prints-dns_client_needs_person). |
+| `DNS_CLIENT_FIX_UNAVAILABLE` | The script couldn't read the node's intents, adapters, DNS client entries, or VMSwitches, and changed nothing. | Fix the error it printed, and run the script once more. If it prints this again, contact Microsoft Support with its output. |
+
+##### If the fix prints `DNS_CLIENT_NEEDS_PERSON`
+
+**Operator action.** A person with access to the machine and its network switch checks each adapter the fix names. For an adapter that isn't `Up`, connect its cable or bring up its switch port. An adapter that is `Up` and still has no DNS client configuration has no IP interface. This guide has no safe scripted fix for that, because the node's network intents manage these adapters' settings: contact Microsoft Support with the output of Step 1 and of this script. Done when the check in Step 3 prints `HOST_NETWORK_READINESS_FAILURE_NONE`, or no longer prints a `DNS_CLIENT_CONFIG_MISSING_FOUND` line. Step 3 checks this.
+
+#### If the check prints `VLAN_ID_PROPERTY_MISSING_FOUND`
+
+As [the VlanId failure](#failure-error-cannot-find-valid-advanced-property-vlanid-for-adapter-adapter-name) says, an adapter that is down or has an out-of-date driver can be missing the VlanId advanced property. This script enables each adapter the check names that is disabled, then waits up to 30 seconds for the property. It doesn't set a VlanId value: an adapter that is missing the property needs a driver that provides it.
+
+**Changes:** Enables the disabled intent adapters that the check reports with no VlanId property. It doesn't change an adapter that is enabled, and doesn't change advanced properties or drivers.
+
+```powershell
+& {
+    # Enables the intent adapters that the check reports with no VlanId property and that are disabled. Changes no other adapter.
+    $find = {
+        $vlanIds = @(Get-NetAdapterAdvancedProperty -RegistryKeyword 'VlanId' -ErrorAction SilentlyContinue)
+        $intentAdapters | Where-Object {
+            $name = $_
+            @($vlanIds | Where-Object { "$($_.Name)" -eq $name -and $null -ne $_.RegistryValue }).Count -eq 0
+        }
+    }
+    try {
+        $intentAdapters = @(Get-NetIntent -ErrorAction Stop | ForEach-Object { @($_.NetAdapterNamesAsList) } | Where-Object { $_ } | Sort-Object -Unique)
+        $affected = @(& $find)
+        $physical = @(Get-NetAdapter -Physical -ErrorAction Stop)
+    } catch {
+        "VLAN_ID_FIX_UNAVAILABLE: $($_.Exception.Message)"
+        return
+    }
+    if ($intentAdapters.Count -eq 0) { 'VLAN_ID_FIX_UNAVAILABLE: No intent lists an adapter.'; return }
+    if ($affected.Count -eq 0) { 'VLAN_ID_FIX_NOT_NEEDED: Every intent adapter has the VlanId advanced property with a value.'; return }
+
+    $disabled = @($physical | Where-Object { $affected -contains "$($_.Name)" -and "$($_.Status)" -eq 'Disabled' } | ForEach-Object { "$($_.Name)" })
+    foreach ($name in $disabled) {
+        try { Enable-NetAdapter -Name $name -Confirm:$false -ErrorAction Stop; "ADAPTER_ENABLED: $name" }
+        catch { "ADAPTER_ENABLE_FAILED: ${name}: $($_.Exception.Message)" }
+    }
+    # Gives an enabled adapter up to 30 seconds to get its settings.
+    $deadline = (Get-Date).AddSeconds(30)
+    while ($disabled.Count -gt 0 -and (Get-Date) -lt $deadline -and @($affected | Where-Object { $disabled -contains $_ }).Count -gt 0) {
+        Start-Sleep -Seconds 3
+        try { $affected = @(& $find) } catch { $affected = @($affected) }
+    }
+    if ($affected.Count -eq 0) { 'VLAN_ID_FIXED'; return }
+    $physical = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue)
+    $detail = @($affected | ForEach-Object {
+        $name = $_
+        $adapter = @($physical | Where-Object { "$($_.Name)" -eq $name })
+        $property = @(Get-NetAdapterAdvancedProperty -RegistryKeyword 'VlanId' -ErrorAction SilentlyContinue | Where-Object { "$($_.Name)" -eq $name })
+        $state = if ($adapter.Count -gt 0) { "$($adapter[0].Status)" } else { 'not found as a physical adapter' }
+        if ($property.Count -gt 0) { "$name ($state, VlanId has no value)" } else { "$name ($state, no VlanId property)" }
+    })
+    "VLAN_ID_NEEDS_PERSON: $($detail -join ', ')"
+}
+```
+
+| It prints | What it means | What to do |
+| --- | --- | --- |
+| `VLAN_ID_FIX_NOT_NEEDED` | Every intent adapter has the VlanId advanced property with a value. Nothing was changed. | Go to [Step 3](#step-3-verify-the-fix-run-the-check-again). |
+| `VLAN_ID_FIXED` | The script enabled the adapters on the `ADAPTER_ENABLED` lines, and they now have the VlanId property. | Go to [Step 3](#step-3-verify-the-fix-run-the-check-again). |
+| `VLAN_ID_NEEDS_PERSON` | The named adapters still have no VlanId property with a value. The parentheses give the adapter's state and whether the property is missing or has no value. | Follow [If the fix prints `VLAN_ID_NEEDS_PERSON`](#if-the-fix-prints-vlan_id_needs_person). |
+| `VLAN_ID_FIX_UNAVAILABLE` | The script couldn't read the node's intents or adapters, and changed nothing. | Fix the error it printed, and run the script once more. If it prints this again, contact Microsoft Support with its output. |
+
+##### If the fix prints `VLAN_ID_NEEDS_PERSON`
+
+**Operator action.** A person signed in to the machine at its console or with Remote Desktop handles each adapter the fix names. For an adapter with no VlanId property, update its driver with the adapter manufacturer's driver package and instructions; the hardware details in [the VlanId failure](#failure-error-cannot-find-valid-advanced-property-vlanid-for-adapter-adapter-name) identify the adapter. For an adapter whose VlanId has no value, set the property to the VLAN ID your network uses for that adapter, as the validator's message says. Done when the check in Step 3 prints `HOST_NETWORK_READINESS_FAILURE_NONE`, or no longer prints a `VLAN_ID_PROPERTY_MISSING_FOUND` line. Step 3 checks this.
+
+#### If the check prints `RSS_PROPERTY_MISSING_FOUND`
+
+As [the RSS failure](#failure-error-cannot-find-valid-rss-property-for-adapter-adapter-name) says, an adapter that is down, has an out-of-date driver, or doesn't support RSS returns no RSS settings. RSS that is turned off doesn't fail this check, because the adapter still returns its RSS settings, so `Enable-NetAdapterRss` doesn't fix this finding. This script enables each adapter the check names that is disabled, then waits up to 30 seconds for its RSS settings.
+
+**Changes:** Enables the disabled intent adapters that the check reports with no RSS settings. It doesn't change an adapter that is enabled, and doesn't change RSS settings or drivers.
+
+```powershell
+& {
+    # Enables the intent adapters that the check reports with no RSS settings and that are disabled. Changes no other adapter.
+    $find = {
+        $rss = @(Get-NetAdapterRss -ErrorAction Stop)
+        $intentAdapters | Where-Object {
+            $name = $_
+            @($rss | Where-Object { "$($_.Name)" -eq $name -and "$($_.Enabled)" -ne '' }).Count -eq 0
+        }
+    }
+    try {
+        $intentAdapters = @(Get-NetIntent -ErrorAction Stop | ForEach-Object { @($_.NetAdapterNamesAsList) } | Where-Object { $_ } | Sort-Object -Unique)
+        $affected = @(& $find)
+        $physical = @(Get-NetAdapter -Physical -ErrorAction Stop)
+    } catch {
+        "RSS_FIX_UNAVAILABLE: $($_.Exception.Message)"
+        return
+    }
+    if ($intentAdapters.Count -eq 0) { 'RSS_FIX_UNAVAILABLE: No intent lists an adapter.'; return }
+    if ($affected.Count -eq 0) { 'RSS_FIX_NOT_NEEDED: Every intent adapter returns RSS settings with a value for Enabled.'; return }
+
+    $disabled = @($physical | Where-Object { $affected -contains "$($_.Name)" -and "$($_.Status)" -eq 'Disabled' } | ForEach-Object { "$($_.Name)" })
+    foreach ($name in $disabled) {
+        try { Enable-NetAdapter -Name $name -Confirm:$false -ErrorAction Stop; "ADAPTER_ENABLED: $name" }
+        catch { "ADAPTER_ENABLE_FAILED: ${name}: $($_.Exception.Message)" }
+    }
+    # Gives an enabled adapter up to 30 seconds to get its settings.
+    $deadline = (Get-Date).AddSeconds(30)
+    while ($disabled.Count -gt 0 -and (Get-Date) -lt $deadline -and @($affected | Where-Object { $disabled -contains $_ }).Count -gt 0) {
+        Start-Sleep -Seconds 3
+        try { $affected = @(& $find) } catch { $affected = @($affected) }
+    }
+    if ($affected.Count -eq 0) { 'RSS_FIXED'; return }
+    $physical = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue)
+    $detail = @($affected | ForEach-Object {
+        $name = $_
+        $adapter = @($physical | Where-Object { "$($_.Name)" -eq $name })
+        if ($adapter.Count -gt 0) { "$name ($($adapter[0].Status))" } else { "$name (not found as a physical adapter)" }
+    })
+    "RSS_NEEDS_PERSON: $($detail -join ', ')"
+}
+```
+
+| It prints | What it means | What to do |
+| --- | --- | --- |
+| `RSS_FIX_NOT_NEEDED` | Every intent adapter returns RSS settings with a value for Enabled. Nothing was changed. | Go to [Step 3](#step-3-verify-the-fix-run-the-check-again). |
+| `RSS_FIXED` | The script enabled the adapters on the `ADAPTER_ENABLED` lines, and they now return RSS settings. | Go to [Step 3](#step-3-verify-the-fix-run-the-check-again). |
+| `RSS_NEEDS_PERSON` | The named adapters still return no RSS settings. The state in parentheses is the adapter's state. | Follow [If the fix prints `RSS_NEEDS_PERSON`](#if-the-fix-prints-rss_needs_person). |
+| `RSS_FIX_UNAVAILABLE` | The script couldn't read the node's intents, adapters, or RSS settings, and changed nothing. | Fix the error it printed, and run the script once more. If it prints this again, contact Microsoft Support with its output. |
+
+##### If the fix prints `RSS_NEEDS_PERSON`
+
+**Operator action.** A person signed in to the machine at its console or with Remote Desktop updates the driver of each adapter the fix names to a version that supports RSS, using the adapter manufacturer's driver package and instructions. If the adapter model doesn't support RSS, replace it with an adapter that does. Done when the check in Step 3 prints `HOST_NETWORK_READINESS_FAILURE_NONE`, or no longer prints an `RSS_PROPERTY_MISSING_FOUND` line. Step 3 checks this.
+
+### Step 3: Verify the fix: run the check again
+
+Run the check from Step 1 once more on the node. It changes nothing.
+
+```powershell
+& {
+    # Reads this machine's Network ATC intents, network adapters, DNS client entries and VMSwitches. Changes nothing.
+    try {
+        $intents = @(Get-NetIntent -ErrorAction Stop)
+        $physical = @(Get-NetAdapter -Physical -ErrorAction Stop)
+        $dnsClientAliases = @(Get-DnsClient -ErrorAction Stop | ForEach-Object { "$($_.InterfaceAlias)" })
+        $vlanIds = @(Get-NetAdapterAdvancedProperty -RegistryKeyword 'VlanId' -ErrorAction SilentlyContinue)
+        $rss = @(Get-NetAdapterRss -ErrorAction Stop)
+        $switches = @()
+        if (Get-Command -Name 'Get-VMSwitch' -ErrorAction SilentlyContinue) {
+            $switches = @(Get-VMSwitch -SwitchType 'External' -ErrorAction Stop)
+        }
+    } catch {
+        "HOST_NETWORK_READINESS_FAILURE_UNAVAILABLE: $($_.Exception.Message)"
+        return
+    }
+    if ($intents.Count -eq 0) {
+        'HOST_NETWORK_READINESS_FAILURE_UNAVAILABLE: No Network ATC intent is defined on this machine.'
+        return
+    }
+
+    $intentAdapters = @($intents | ForEach-Object { @($_.NetAdapterNamesAsList) } | Where-Object { $_ } | Sort-Object -Unique)
+    if ($intentAdapters.Count -eq 0) { 'HOST_NETWORK_READINESS_FAILURE_UNAVAILABLE: No intent lists an adapter.'; return }
+    $switchGuids = @($switches | ForEach-Object { $_.NetAdapterInterfaceGuid } | Where-Object { $_ } | ForEach-Object { ([guid]"$_").ToString() })
+    $switchMembers = @($physical | Where-Object { $switchGuids -contains ([guid]"$($_.InterfaceGuid)").ToString() } | ForEach-Object { "$($_.Name)" })
+    "Intent adapters: $($intentAdapters -join ', ')"
+    "VMSwitch members (no DNS client of their own): $($switchMembers -join ', ')"
+
+    # Requirement 1: intent adapters that are not bound to an external VMSwitch need a DNS client entry.
+    $dnsMissing = @($intentAdapters | Where-Object {
+        $name = $_
+        ($switchMembers -notcontains $name) -and
+        (@($physical | Where-Object { "$($_.Name)" -eq $name }).Count -gt 0) -and
+        ($dnsClientAliases -notcontains $name)
+    })
+    # Requirement 4: every intent adapter is a physical adapter in the Up state.
+    $notPhysicalUp = @($intentAdapters | Where-Object {
+        $name = $_
+        @($physical | Where-Object { "$($_.Name)" -eq $name -and "$($_.Status)" -eq 'Up' }).Count -eq 0
+    })
+    # Every intent adapter exposes the VlanId advanced property with a value.
+    $vlanMissing = @($intentAdapters | Where-Object {
+        $name = $_
+        @($vlanIds | Where-Object { "$($_.Name)" -eq $name -and $null -ne $_.RegistryValue }).Count -eq 0
+    })
+    # Every intent adapter returns RSS settings with a value for Enabled.
+    $rssMissing = @($intentAdapters | Where-Object {
+        $name = $_
+        @($rss | Where-Object { "$($_.Name)" -eq $name -and "$($_.Enabled)" -ne '' }).Count -eq 0
+    })
+
+    if ($dnsMissing.Count -gt 0) { "DNS_CLIENT_CONFIG_MISSING_FOUND: $($dnsMissing -join ', ')" }
+    if ($notPhysicalUp.Count -gt 0) { "PHYSICAL_ADAPTER_DOWN_FOUND: $($notPhysicalUp -join ', ')" }
+    if ($vlanMissing.Count -gt 0) { "VLAN_ID_PROPERTY_MISSING_FOUND: $($vlanMissing -join ', ')" }
+    if ($rssMissing.Count -gt 0) { "RSS_PROPERTY_MISSING_FOUND: $($rssMissing -join ', ')" }
+    if (($dnsMissing.Count + $notPhysicalUp.Count + $vlanMissing.Count + $rssMissing.Count) -gt 0) {
+        'HOST_NETWORK_READINESS_FAILURE_CONFIRMED'
+    } else {
+        'HOST_NETWORK_READINESS_FAILURE_NONE'
+    }
+}
+```
+
+| It prints | What it means | What to do |
+| --- | --- | --- |
+| `HOST_NETWORK_READINESS_FAILURE_NONE` | The intent adapters on this node pass every check. | This node is ready for the validation. If the validator still reports a failure for this node, read its detail as described in [Review Environment Validator Output](#review-environment-validator-output). The failure is in a requirement this script doesn't check. |
+| `HOST_NETWORK_READINESS_FAILURE_CONFIRMED` | At least one check still fails. A `_FOUND` line above it names the check and the adapters. | The first time, follow [Step 2](#step-2-fix-the-adapters-the-check-names) once more for each `_FOUND` line, then run this step once more. If it prints this the second time, stop and contact Microsoft Support with the output of Step 1, Step 2, and this step. |
+| `HOST_NETWORK_READINESS_FAILURE_UNAVAILABLE` | The script couldn't read the node's configuration, so it checked nothing. This isn't evidence that the node is healthy. | Fix the error it printed, and run this step once more. If it prints this again, contact Microsoft Support with its output. |
 
 ### Review Environment Validator Output
 
@@ -168,18 +497,50 @@ To work around this issue, you can create a temporary VM Network Adapter and att
    Add-VMNetworkAdapter -ManagementOS -Name $adapterName -SwitchName $switchName
    ```
 
-2. Retry the validation, and if the error is resolved, proceed with the update operation.
+##### Verify the fix: retry the validation
 
-3. After the update is complete, remove the temporary VM Network Adapter
+**Operator action.** Retry the validation once, the way you started it, for example the update's readiness check in the Azure portal. Done when the validation no longer reports this error for the node; then proceed with the update operation. The check below prints `VMSWITCH_ADAPTERS_ATTACHED` when every external VMSwitch on the node has at least one VM network adapter, which is the condition this error checks. It changes nothing.
 
-   ```powershell
-   $switchName = "ConvergedSwitch(compute)" # <-- Replace with your Compute VMSwitch name (refer to error message)
-   $adapterName = "TempVMNetAdapter"
+```powershell
+& {
+    # Reads this machine's external VMSwitches and VM network adapters. Changes nothing.
+    try {
+        $switches = @(Get-VMSwitch -SwitchType 'External' -ErrorAction Stop)
+        $vmAdapters = @(Get-VMNetworkAdapter -All -ErrorAction Stop)
+    } catch {
+        "VMSWITCH_CHECK_UNAVAILABLE: $($_.Exception.Message)"
+        return
+    }
+    $withoutAdapter = @($switches | Where-Object {
+        $switchName = "$($_.Name)"
+        @($vmAdapters | Where-Object { "$($_.SwitchName)" -eq $switchName }).Count -eq 0
+    } | ForEach-Object { "$($_.Name)" })
+    if ($withoutAdapter.Count -gt 0) {
+        "VMSWITCH_WITHOUT_ADAPTER_FOUND: $($withoutAdapter -join ', ')"
+    } else {
+        'VMSWITCH_ADAPTERS_ATTACHED'
+    }
+}
+```
 
-   # Remove the VM Network Adapter
-   Remove-VMNetworkAdapter -ManagementOS -Name $adapterName
-   Get-VMNetworkAdapter -ManagementOS -Name $adapterName -ErrorAction SilentlyContinue
-   ```
+| It prints | What it means | What to do |
+| --- | --- | --- |
+| `VMSWITCH_ADAPTERS_ATTACHED` | Every external VMSwitch on this node has at least one VM network adapter. | Proceed with the update operation, then [remove the temporary adapter](#remove-the-temporary-vm-network-adapter-after-the-update). |
+| `VMSWITCH_WITHOUT_ADAPTER_FOUND` | The named external VMSwitches still have no VM network adapter. | Run [step 1](#create-a-temporary-vm-network-adapter-and-attach-it-to-the-compute-vmswitch) for the named switch, then run this check once more. If it prints this again, contact Microsoft Support with its output. |
+| `VMSWITCH_CHECK_UNAVAILABLE` | The check couldn't read the node's VMSwitches or VM network adapters, so it checked nothing. | Fix the error it printed, and run the check once more. If it prints this again, contact Microsoft Support with its output. |
+
+##### Remove the temporary VM Network Adapter after the update
+
+After the update is complete, remove the temporary VM Network Adapter.
+
+```powershell
+$switchName = "ConvergedSwitch(compute)" # <-- Replace with your Compute VMSwitch name (refer to error message)
+$adapterName = "TempVMNetAdapter"
+
+# Remove the VM Network Adapter
+Remove-VMNetworkAdapter -ManagementOS -Name $adapterName
+Get-VMNetworkAdapter -ManagementOS -Name $adapterName -ErrorAction SilentlyContinue
+```
 
 ### Failure: ERROR: DNS Client configuration is missing for the following adapter(s): 'adapter name(s)'
 
