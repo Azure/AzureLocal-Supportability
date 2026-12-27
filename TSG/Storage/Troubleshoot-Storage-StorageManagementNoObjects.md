@@ -197,18 +197,34 @@ spaceport Running      Boot
 
 ### Step 2: Check for storage data-path stalls
 
-An empty or hung storage management view has been seen at the same time as storage I/O stalls on a CSV. The smphost condition can last after the stalls end. This check looks for those stalls on this machine over the last 24 hours, and separately over the last 30 minutes. It reads each log only if the log is enabled, and it changes nothing. Run it on every machine of the cluster.
+An empty or hung storage management view has been seen at the same time as storage I/O stalls on a CSV. The smphost condition can last after the stalls end. This check looks for those stalls on this machine over the last 24 hours, and separately over the last 30 minutes. It also pairs each VM critical-error pause (Event ID 18524) with the resume event (Event ID 18526) for the same VM ID, at any age: a VM whose newest event is a pause is still paused, so the stall is ongoing however old the pause is. When `Get-VM` on this machine shows that VM in a state other than Paused (for example, it was turned off), the pause counts as ended. It reads each log only if the log is enabled, and it changes nothing. Run it on every machine of the cluster.
 
 ```powershell
 & {
     $windowMs = 86400000
     $recentSince = (Get-Date).ToUniversalTime().AddMinutes(-30)
     $checks = @(
-        @{ Log = 'Microsoft-Windows-Hyper-V-StorageVSP-Admin'; Ids = @(9, 302); StallIds = @(9, 302) },
-        @{ Log = 'Microsoft-Windows-Hyper-V-Worker-Admin'; Ids = @(18524, 18526); StallIds = @(18524) }
+        @{ Log = 'Microsoft-Windows-Hyper-V-StorageVSP-Admin'; Ids = @(9, 302); StallIds = @(9, 302); Pair = $false },
+        @{ Log = 'Microsoft-Windows-Hyper-V-Worker-Admin'; Ids = @(18524, 18526); StallIds = @(18524); Pair = $true }
     )
+    $getPaused = {
+        param($pauseEvents)
+        $inv = [Globalization.CultureInfo]::InvariantCulture
+        foreach ($g in ($pauseEvents | Group-Object { [string]$_.Properties[1].Value })) {
+            $last = @($g.Group | Sort-Object TimeCreated, RecordId -Descending)[0]
+            if ($last.Id -ne 18524) { continue }
+            $state = $null
+            try { $state = [string](Get-VM -Id $g.Name -ErrorAction Stop).State } catch { $state = $null }
+            if ($state -and $state -ne 'Paused') { continue }
+            'VM ' + [string]$last.Properties[0].Value + ' (ID ' + $g.Name + ') was paused for a critical error at ' +
+                $last.TimeCreated.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', $inv) +
+                ' UTC and has no later resume event (Event ID 18526); ' +
+                $(if ($state) { 'its state is Paused.' } else { 'its state could not be read on this machine.' })
+        }
+    }
     $found = 0
     $recent = 0
+    $paused = @()
     $incomplete = @()
     $lines = @()
     foreach ($c in $checks) {
@@ -234,6 +250,19 @@ An empty or hung storage management view has been seen at the same time as stora
                 continue
             }
         }
+        if ($c.Pair) {
+            try {
+                $pauseEvents = @(Get-WinEvent -LogName $c.Log -FilterXPath '*[System[(EventID=18524 or EventID=18526)]]' -ErrorAction Stop)
+            } catch {
+                if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') {
+                    $pauseEvents = @()
+                } else {
+                    $incomplete += $c.Log + ': ' + $_.Exception.Message
+                    continue
+                }
+            }
+            $paused += @(& $getPaused $pauseEvents)
+        }
         $stalls = @($events | Where-Object { $c.StallIds -contains $_.Id })
         $found += $stalls.Count
         $recent += @($stalls | Where-Object { $_.TimeCreated.ToUniversalTime() -ge $recentSince }).Count
@@ -249,11 +278,12 @@ An empty or hung storage management view has been seen at the same time as stora
                 $text.Substring(0, [Math]::Min(200, $text.Length))
         }
     }
-    if ($recent -gt 0) { 'DATAPATH_STALLS_RECENT' }
+    if ($recent -gt 0 -or $paused.Count -gt 0) { 'DATAPATH_STALLS_RECENT' }
     elseif ($incomplete.Count -gt 0) { 'DATAPATH_CHECK_INCOMPLETE' }
     elseif ($found -gt 0) { 'DATAPATH_STALLS_PAST' }
     else { 'DATAPATH_STALLS_NONE' }
-    'Stall events in the last 30 minutes: ' + $recent + '; in the last 24 hours: ' + $found
+    'Stall events in the last 30 minutes: ' + $recent + '; in the last 24 hours: ' + $found + '; VMs still paused: ' + $paused.Count
+    $paused
     $lines
     $incomplete
 }
@@ -261,9 +291,9 @@ An empty or hung storage management view has been seen at the same time as stora
 
 | Result | What it means | What to do |
 | --- | --- | --- |
-| `DATAPATH_STALLS_RECENT` | Hyper-V logged I/O that took more than 30 seconds (Event ID 9 or 302) or paused a VM for a critical error (Event ID 18524) in the last 30 minutes. The I/O events name the virtual disk file, not a physical drive. | Storage I/O is stalling now or recently. Don't run Step 3. Go to [Escalation](#escalation-and-evidence-package) with this output. |
+| `DATAPATH_STALLS_RECENT` | Hyper-V logged I/O that took more than 30 seconds (Event ID 9 or 302) or paused a VM for a critical error (Event ID 18524) in the last 30 minutes, or a VM paused for a critical error at any time has no later resume event (Event ID 18526) and is not shown in another state on this machine. The output names each such VM. The I/O events name the virtual disk file, not a physical drive. | Storage I/O is stalling now or recently. Don't run Step 3. Go to [Escalation](#escalation-and-evidence-package) with this output. |
 | `DATAPATH_CHECK_INCOMPLETE` | A log is disabled or couldn't be read, so stalls can't be ruled out. The output names the log. This check doesn't enable a log. | Don't run Step 3. Go to [Escalation](#escalation-and-evidence-package). |
-| `DATAPATH_STALLS_PAST` | Stall events exist in the last 24 hours, but none in the last 30 minutes. | Go to [Mitigation](#mitigation). The smphost condition can outlast the stalls, and the restart can still clear it. Also go to [Escalation](#escalation-and-evidence-package) for the past stalls: the restart doesn't fix them. |
+| `DATAPATH_STALLS_PAST` | Stall events exist in the last 24 hours, but none in the last 30 minutes, and every VM paused for a critical error was resumed. | Go to [Mitigation](#mitigation). The smphost condition can outlast the stalls, and the restart can still clear it. Also go to [Escalation](#escalation-and-evidence-package) for the past stalls: the restart doesn't fix them. |
 | `DATAPATH_STALLS_NONE` | No storage I/O stall or VM critical-error pause was logged on this machine in the last 24 hours. Event ID 18526 (VM resumed) alone doesn't count. | Go to [Mitigation](#mitigation). |
 
 ### Where this failure appears
@@ -307,7 +337,7 @@ Run the mitigation only when Step 1 printed `SMAPI_VIEW_EMPTY` or `SMAPI_QUERY_F
 
 ### Step 3: Restart the smphost service on the affected machine
 
-**Changes:** restarts the Microsoft Storage Spaces SMP (smphost) service on this machine only, then refreshes the storage provider cache. The step first checks that every node is Up and every clustered pool resource and CSV is Online, that no storage stall was logged on this machine in the last 30 minutes, and that it can read the smphost service and its process. It stops without a change if any of these checks fails, or if another service shares the smphost process. Storage management commands running on this machine at that moment fail. The pool, the virtual disks, the CSVs, and VM storage I/O are not changed.
+**Changes:** restarts the Microsoft Storage Spaces SMP (smphost) service on this machine only, then refreshes the storage provider cache. The step first checks that every node is Up and every clustered pool resource and CSV is Online, that no storage stall was logged on this machine in the last 30 minutes and no VM paused for a critical error is still paused, and that it can read the smphost service and its process. It stops without a change if any of these checks fails, or if another service shares the smphost process. Storage management commands running on this machine at that moment fail. The pool, the virtual disks, the CSVs, and VM storage I/O are not changed.
 
 **Plan for:** storage-management operations on this machine (management tools, monitoring agents, and scripts that query storage) fail during the restart. Wait until they finish, and run them again after the restart. VM storage I/O isn't affected, so no VM drain is needed.
 
@@ -334,15 +364,31 @@ The block finishes within about four minutes: each wait in it has a time limit. 
         'Not every node is Up and every pool resource and CSV Online: ' + ($notReady -join '; ') + '. Nothing was changed.'
         return
     }
+    $getPaused = {
+        param($pauseEvents)
+        $inv = [Globalization.CultureInfo]::InvariantCulture
+        foreach ($g in ($pauseEvents | Group-Object { [string]$_.Properties[1].Value })) {
+            $last = @($g.Group | Sort-Object TimeCreated, RecordId -Descending)[0]
+            if ($last.Id -ne 18524) { continue }
+            $state = $null
+            try { $state = [string](Get-VM -Id $g.Name -ErrorAction Stop).State } catch { $state = $null }
+            if ($state -and $state -ne 'Paused') { continue }
+            'VM ' + [string]$last.Properties[0].Value + ' (ID ' + $g.Name + ') was paused for a critical error at ' +
+                $last.TimeCreated.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', $inv) +
+                ' UTC and has no later resume event (Event ID 18526); ' +
+                $(if ($state) { 'its state is Paused.' } else { 'its state could not be read on this machine.' })
+        }
+    }
+    $recentSince = (Get-Date).ToUniversalTime().AddMinutes(-30)
     $stallLogs = @(
-        @{ Log = 'Microsoft-Windows-Hyper-V-StorageVSP-Admin'; XPath = '*[System[(EventID=9 or EventID=302) and TimeCreated[timediff(@SystemTime) <= 1800000]]]' },
-        @{ Log = 'Microsoft-Windows-Hyper-V-Worker-Admin'; XPath = '*[System[(EventID=18524) and TimeCreated[timediff(@SystemTime) <= 1800000]]]' }
+        @{ Log = 'Microsoft-Windows-Hyper-V-StorageVSP-Admin'; XPath = '*[System[(EventID=9 or EventID=302) and TimeCreated[timediff(@SystemTime) <= 1800000]]]'; Pair = $false },
+        @{ Log = 'Microsoft-Windows-Hyper-V-Worker-Admin'; XPath = '*[System[(EventID=18524 or EventID=18526)]]'; Pair = $true }
     )
     foreach ($l in $stallLogs) {
-        $n = 0
+        $events = @()
         try {
             if (-not (Get-WinEvent -ListLog $l.Log -ErrorAction Stop).IsEnabled) { throw ($l.Log + ' is disabled, so it records no events.') }
-            $n = @(Get-WinEvent -LogName $l.Log -FilterXPath $l.XPath -MaxEvents 1 -ErrorAction Stop).Count
+            $events = @(Get-WinEvent -LogName $l.Log -FilterXPath $l.XPath -ErrorAction Stop)
         } catch {
             if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') {
                 'DATAPATH_CHECK_INCOMPLETE'
@@ -350,9 +396,18 @@ The block finishes within about four minutes: each wait in it has a time limit. 
                 return
             }
         }
-        if ($n -gt 0) {
+        $why = @()
+        if ($l.Pair) {
+            $why += @($events | Where-Object { $_.Id -eq 18524 -and $_.TimeCreated.ToUniversalTime() -ge $recentSince } | Select-Object -First 1 |
+                ForEach-Object { $l.Log + ' logged a VM critical-error pause (Event ID 18524) in the last 30 minutes.' })
+            $why += @(& $getPaused $events)
+        } elseif ($events.Count -gt 0) {
+            $why += $l.Log + ' logged a storage stall in the last 30 minutes.'
+        }
+        if ($why.Count -gt 0) {
             'DATAPATH_STALLS_RECENT'
-            $l.Log + ' logged a storage stall in the last 30 minutes. Nothing was changed.'
+            $why
+            'Nothing was changed.'
             return
         }
     }
@@ -434,7 +489,7 @@ The block finishes within about four minutes: each wait in it has a time limit. 
 | `CLUSTER_STATE_UNKNOWN` | The step couldn't read the cluster state. Nothing was changed. | Go to [Escalation](#escalation-and-evidence-package). |
 | `SMPHOST_STATE_UNKNOWN` | The step couldn't read the smphost service or its process. Nothing was changed. | Go to [Escalation](#escalation-and-evidence-package). |
 | `SMPHOST_NOT_RUNNING` | smphost has no process. Nothing was changed. | Go to [Rollback](#rollback) to start it, then run [Step 1](#step-1-compare-the-cluster-pool-with-the-storage-management-view) once more. If it doesn't print `SMAPI_VIEW_OK`, go to [Escalation](#escalation-and-evidence-package). |
-| `DATAPATH_STALLS_RECENT` | A storage stall was logged on this machine in the last 30 minutes. Nothing was changed. | Don't restart smphost. Go to [Escalation](#escalation-and-evidence-package). |
+| `DATAPATH_STALLS_RECENT` | A storage stall was logged on this machine in the last 30 minutes, or a VM paused for a critical error has no later resume event. The output names the log or the VM. Nothing was changed. | Don't restart smphost. Go to [Escalation](#escalation-and-evidence-package). |
 | `DATAPATH_CHECK_INCOMPLETE` | A stall log is disabled or couldn't be read. Nothing was changed. | Go to [Escalation](#escalation-and-evidence-package). |
 | `SMPHOST_START_FAILED` | smphost didn't reach Running within 30 seconds after the restart attempt. The output keeps the error. | Go to [Rollback](#rollback), then [Escalation](#escalation-and-evidence-package). |
 | `SMPHOST_SHARED_PROCESS` | Another service shares the smphost process on this machine. Nothing was changed. | Don't end the process. Go to [Escalation](#escalation-and-evidence-package). |
