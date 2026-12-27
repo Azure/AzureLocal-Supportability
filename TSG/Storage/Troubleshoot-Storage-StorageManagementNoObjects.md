@@ -296,6 +296,34 @@ An empty or hung storage management view has been seen at the same time as stora
 | `DATAPATH_STALLS_PAST` | Stall events exist in the last 24 hours, but none in the last 30 minutes, and every VM paused for a critical error was resumed. | Go to [Mitigation](#mitigation). The smphost condition can outlast the stalls, and the restart can still clear it. Also go to [Escalation](#escalation-and-evidence-package) for the past stalls: the restart doesn't fix them. |
 | `DATAPATH_STALLS_NONE` | No storage I/O stall or VM critical-error pause was logged on this machine in the last 24 hours. Event ID 18526 (VM resumed) alone doesn't count. | Go to [Mitigation](#mitigation). |
 
+#### If Step 2 found stalls: check whether Arc Resource Bridge is offline
+
+When Step 2 printed `DATAPATH_STALLS_RECENT` or `DATAPATH_STALLS_PAST`, also check whether Arc Resource Bridge reports offline. Storage stalls on the infrastructure volume can take the resource bridge offline. This block changes nothing; run it on one machine of the cluster.
+
+```powershell
+& {
+    try {
+        $faults = @(Get-HealthFault -ErrorAction Stop | Where-Object { [string]$_.FaultType -like '*ARBStatusUnhealthy*' })
+    } catch {
+        'ARB_HEALTH_UNKNOWN'
+        'Could not read the health faults: ' + $_.Exception.Message
+        return
+    }
+    if ($faults.Count -gt 0) {
+        'ARB_OFFLINE_FAULT_PRESENT'
+        $faults | ForEach-Object { [string]$_.FaultType + ': ' + [string]$_.Reason }
+    } else {
+        'ARB_OFFLINE_FAULT_NONE'
+    }
+}
+```
+
+| Result | What it means | What to do |
+| --- | --- | --- |
+| `ARB_OFFLINE_FAULT_PRESENT` | A health fault whose type contains `ARBStatusUnhealthy` is active: Arc Resource Bridge reports offline. | Don't recreate or redeploy the resource bridge yourself. Fix the storage stalls first, and contact Microsoft Support: on Azure Local, recovering Arc Resource Bridge with Arc VM workloads is a support-guided procedure (see [Arc resource bridge recovery procedure](https://learn.microsoft.com/azure/azure-arc/resource-bridge/maintenance#recovery-procedure)). Include this output in the case. |
+| `ARB_OFFLINE_FAULT_NONE` | No resource bridge offline fault is active. | Continue with the result of Step 2. |
+| `ARB_HEALTH_UNKNOWN` | The health faults couldn't be read. | Include this output when you go to [Escalation](#escalation-and-evidence-package). |
+
 ### Where this failure appears
 
 | Surface | Status | Evidence |
@@ -575,6 +603,7 @@ Escalate to Microsoft Support when any of these is true:
 - The machine left active cluster membership (Failover Clustering Event ID 1135 in the System log) or a volume was Detached while the condition was present.
 - Step 1 printed `CLUSTER_POOL_NOT_ONLINE` or `CLUSTER_STATE_UNKNOWN`.
 - Step 3 printed `SMPHOST_SHARED_PROCESS` or `SMPHOST_NOT_RESTARTED`.
+- Step 2 found stalls and Arc Resource Bridge reports offline (`ARB_OFFLINE_FAULT_PRESENT`). Don't recreate or redeploy the resource bridge yourself: on Azure Local, recovering it with Arc VM workloads is a support-guided procedure. Fix the storage stalls first, and include the output of the resource bridge check.
 
 | Escalation target | Escalate when | Evidence to include |
 | --- | --- | --- |
